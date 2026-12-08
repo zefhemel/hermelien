@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"hermelien/internal/hermes"
+
+	"hermelien/internal/rectest"
 )
 
 const (
@@ -89,7 +91,7 @@ func collectUntil(t *testing.T, ctx context.Context, c *hermes.Conn, typ string)
 }
 
 func TestFakeReplaysChat(t *testing.T) {
-	s := New(chatRec)
+	s := New(rectest.Path(t, chatRec))
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -100,7 +102,7 @@ func TestFakeReplaysChat(t *testing.T) {
 		t.Fatalf("first notification = %q, want gateway.ready", ready.Type)
 	}
 
-	calls := recordedCalls(t, chatRec, 1)
+	calls := recordedCalls(t, rectest.Path(t, chatRec), 1)
 	if len(calls) != 4 {
 		t.Fatalf("chat.jsonl has %d requests, want 4", len(calls))
 	}
@@ -145,7 +147,7 @@ func TestFakeReplaysChat(t *testing.T) {
 }
 
 func TestFakeRewritesIDsAndAnswersPing(t *testing.T) {
-	s := New(chatRec)
+	s := New(rectest.Path(t, chatRec))
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -163,7 +165,7 @@ func TestFakeRewritesIDsAndAnswersPing(t *testing.T) {
 			Title string `json:"title"`
 		} `json:"sessions"`
 	}
-	calls := recordedCalls(t, chatRec, 1)
+	calls := recordedCalls(t, rectest.Path(t, chatRec), 1)
 	if err := c.Call(ctx, calls[0].Method, calls[0].Params, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +178,7 @@ func TestFakeRewritesIDsAndAnswersPing(t *testing.T) {
 }
 
 func TestFakeUnknownMethodIsAnError(t *testing.T) {
-	s := New(chatRec)
+	s := New(rectest.Path(t, chatRec))
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -189,7 +191,7 @@ func TestFakeUnknownMethodIsAnError(t *testing.T) {
 }
 
 func TestFakeDropConnectionsAndReconnect(t *testing.T) {
-	s := New(replayRec)
+	s := New(rectest.Path(t, replayRec))
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -220,7 +222,7 @@ func TestFakeDropConnectionsAndReconnect(t *testing.T) {
 
 	// The next connection follows the recording's second connection.
 	c2 := dial(t, ctx, s)
-	for _, call := range recordedCalls(t, replayRec, 2) {
+	for _, call := range recordedCalls(t, rectest.Path(t, replayRec), 2) {
 		if err := c2.Call(ctx, call.Method, call.Params, nil); err != nil {
 			t.Fatalf("%s: %v", call.Method, err)
 		}
@@ -242,7 +244,7 @@ func TestFakeDropConnectionsAndReconnect(t *testing.T) {
 			Seq int64 `json:"seq"`
 		} `json:"events"`
 	}
-	for _, call := range recordedCalls(t, replayRec, 3) {
+	for _, call := range recordedCalls(t, rectest.Path(t, replayRec), 3) {
 		var out any
 		if call.Method == "session.events.since" {
 			out = &since
@@ -257,13 +259,13 @@ func TestFakeDropConnectionsAndReconnect(t *testing.T) {
 }
 
 func TestFakeSpeedSpacesFrames(t *testing.T) {
-	s := New(chatRec)
+	s := New(rectest.Path(t, chatRec))
 	s.Speed = 0.05 // chat.jsonl spans ~5 s after the submit → ~250 ms
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	c := dial(t, ctx, s)
-	for _, call := range recordedCalls(t, chatRec, 1) {
+	for _, call := range recordedCalls(t, rectest.Path(t, chatRec), 1) {
 		if err := c.Call(ctx, call.Method, call.Params, nil); err != nil {
 			t.Fatal(err)
 		}

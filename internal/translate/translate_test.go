@@ -16,6 +16,8 @@ import (
 
 	"hermelien/internal/hermes"
 	"hermelien/internal/protocol"
+
+	"hermelien/internal/rectest"
 )
 
 var update = flag.Bool("update", false, "rewrite golden files")
@@ -38,6 +40,7 @@ func newTest() *Translator {
 // translator ignores them anyway, see TestTranslateUnknownEventIgnored).
 func recordedEvents(t *testing.T, name string) []hermes.Event {
 	t.Helper()
+	rectest.Need(t, filepath.Join(recDir, name))
 	f, err := os.Open(filepath.Join(recDir, name))
 	if err != nil {
 		t.Fatal(err)

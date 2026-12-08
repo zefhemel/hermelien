@@ -22,6 +22,8 @@ import (
 	"hermelien/internal/hermes/fakegw"
 	"hermelien/internal/journal"
 	"hermelien/internal/protocol"
+
+	"hermelien/internal/rectest"
 )
 
 const recDir = "../hermes/testdata/recordings/"
@@ -51,6 +53,7 @@ func openJournal(t *testing.T) *journal.Journal {
 func newEnv(t *testing.T, prep func(j *journal.Journal), recordings ...string) *env {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	rectest.Need(t, recordings...)
 	gw := fakegw.New(recordings...)
 	a := hermes.NewAgent("default", func(ctx context.Context, _ hermes.AttachMode) (*hermes.Conn, error) {
 		return hermes.Dial(ctx, gw.AttachResult())

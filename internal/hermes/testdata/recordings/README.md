@@ -1,0 +1,23 @@
+# Hermes recordings
+
+The tests replay real Hermes gateway sessions captured from your own Hermes
+install. The `*.jsonl` files are **not committed** (see `.gitignore`): they
+contain private details such as your home path, your other profiles and what
+they do, the model and provider you use, and lines from your conversations.
+
+Without them the Go tests that need a recording skip, and the Playwright
+suite stops with a message pointing here.
+
+To record them, with Hermes running (the probe sends a few short test prompts
+to the `default` profile):
+
+```sh
+for s in describe chat markdown long tools history replay dupe; do
+  go run ./cmd/hermes-probe -profile default -script $s \
+    -out internal/hermes/testdata/recordings/$s.jsonl
+done
+```
+
+The translator's golden files (`internal/translate/testdata/golden/`) are
+derived from these recordings; after re-recording, regenerate them with
+`go test ./internal/translate -update`.

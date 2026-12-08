@@ -92,6 +92,14 @@ export default function globalSetup(): void {
   if (!existsSync(path.join(WEB, "dist", "index.html"))) {
     throw new Error("web/dist is missing: run `pnpm build` before `pnpm playwright test`");
   }
+  for (const r of ["chat.jsonl", "long.jsonl", "markdown.jsonl"]) {
+    if (!existsSync(path.join(RECORDINGS, r))) {
+      throw new Error(
+        `Recording ${r} is missing. The recordings are not committed (they come from your own Hermes); ` +
+          "record them with cmd/hermes-probe, see internal/hermes/testdata/recordings/README.md",
+      );
+    }
+  }
   buildServer();
   writeLongFixture();
   buildUpdateBuilds();

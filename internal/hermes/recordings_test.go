@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"hermelien/internal/rectest"
 )
 
 // recordedLine is one line of a hermes-probe recording.
@@ -32,6 +34,7 @@ type recordedFrame struct {
 
 func loadRecording(t *testing.T, path string) []recordedLine {
 	t.Helper()
+	rectest.Need(t, path)
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
@@ -68,7 +71,7 @@ func decodeFrame(t *testing.T, l recordedLine) recordedFrame {
 func TestRecordingsCoverM1(t *testing.T) {
 	files, err := filepath.Glob("testdata/recordings/*.jsonl")
 	if err != nil || len(files) == 0 {
-		t.Fatalf("no recordings found: %v", err)
+		t.Skipf("no recordings (record them with cmd/hermes-probe): %v", err)
 	}
 	recs := map[string][]recordedLine{}
 	for _, f := range files {

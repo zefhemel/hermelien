@@ -12,6 +12,8 @@ import (
 
 	"hermelien/internal/hermes"
 	"hermelien/internal/hermes/fakegw"
+
+	"hermelien/internal/rectest"
 )
 
 func writeFile(t *testing.T, content string) string {
@@ -129,7 +131,7 @@ func TestEnsureBotsMarkerRefusesNonMappingUIMeta(t *testing.T) {
 }
 
 func TestListProfilesVia(t *testing.T) {
-	s := fakegw.New("testdata/recordings/describe.jsonl")
+	s := fakegw.New(rectest.Path(t, "testdata/recordings/describe.jsonl"))
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -14,6 +14,8 @@ import (
 
 	"hermelien/internal/hermes"
 	"hermelien/internal/hermes/fakegw"
+
+	"hermelien/internal/rectest"
 )
 
 const (
@@ -97,6 +99,7 @@ func requests(s *fakegw.Server, method string) []hermes.Frame {
 // whose number is not in conns (nil keeps all).
 func subRecording(t *testing.T, src string, conns []int, keep func(conn int, method string, params json.RawMessage) bool) string {
 	t.Helper()
+	rectest.Need(t, src)
 	f, err := os.Open(src)
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +173,7 @@ func synthRecording(t *testing.T, frames ...string) string {
 }
 
 func TestAgentFindsExistingBotChat(t *testing.T) {
-	s := fakegw.New(recDir + "history.jsonl")
+	s := fakegw.New(rectest.Path(t, recDir+"history.jsonl"))
 	defer s.Close()
 	a, _ := startAgent(t, s)
 	if got := a.BotChatID(); got != botChatID {
@@ -246,7 +249,7 @@ func TestAgentNeverCreatesOnFailedLookup(t *testing.T) {
 }
 
 func TestAgentSubmitStreamsEvents(t *testing.T) {
-	s := fakegw.New(recDir + "chat.jsonl")
+	s := fakegw.New(rectest.Path(t, recDir+"chat.jsonl"))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
 	if err := a.Submit(ctx, "Reply with exactly: pong", "client-1"); err != nil {
@@ -303,7 +306,7 @@ func TestAgentSubmitStreamsEvents(t *testing.T) {
 }
 
 func TestAgentSubmitRequiresIdempotencyKey(t *testing.T) {
-	s := fakegw.New(recDir + "chat.jsonl")
+	s := fakegw.New(rectest.Path(t, recDir+"chat.jsonl"))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
 	if err := a.Submit(ctx, "hi", ""); err == nil {
@@ -435,7 +438,7 @@ func TestAgentHistoryPagesLatestFirst(t *testing.T) {
 }
 
 func TestAgentEventsCloseWhenRunReturns(t *testing.T) {
-	s := fakegw.New(recDir + "chat.jsonl")
+	s := fakegw.New(rectest.Path(t, recDir+"chat.jsonl"))
 	defer s.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	a := hermes.NewAgent("default", fakeDialer(s))
