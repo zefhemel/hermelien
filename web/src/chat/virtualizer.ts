@@ -84,10 +84,18 @@ export class Virtualizer {
     this.settle();
   }
 
-  /** Records an item's rendered height. */
-  setMeasured(i: number, h: number): void {
+  /**
+   * Records an item's rendered height. `grewAtEnd`: the item changed at its
+   * end (a reply streaming in), so if it is the anchor, its top stays put and
+   * the new text appears below the viewport. Otherwise (a re-wrap) the
+   * anchor's bottom edge keeps its distance from the viewport bottom.
+   */
+  setMeasured(i: number, h: number, opts?: { grewAtEnd?: boolean }): void {
     if (i < 0 || i >= this.measured.length || !(h >= 0)) return;
     if (this.measured[i] === h) return;
+    if (opts?.grewAtEnd && i === this.anchorIndex && !this.stickToBottom) {
+      this.anchorOffset += h - this.heightOf(i);
+    }
     this.measured[i] = h;
     this.topsDirty = true;
     this.settle();

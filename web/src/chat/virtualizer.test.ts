@@ -103,6 +103,21 @@ describe("Virtualizer", () => {
     expect(v.isAtBottom()).toBe(false);
   });
 
+  it("keeps the anchor's top in place when it grows at its end (a streaming reply, S11)", () => {
+    const v = make();
+    v.setMeasured(99, 2000); // a long reply streaming in at the bottom
+    // Scrolled up so the viewport bottom sits inside the reply.
+    v.onScroll(v.offsetOf(99) + 300 - VH);
+    expect(v.stickToBottom).toBe(false);
+    expect(v.anchor().index).toBe(99);
+    const before = screenTop(v, 99);
+    v.setMeasured(99, 2400, { grewAtEnd: true });
+    expect(screenTop(v, 99)).toBe(before);
+    // Without the hint, a re-measure keeps the bottom edge (a re-wrap).
+    v.setMeasured(99, 2000);
+    expect(screenTop(v, 99)).toBe(before + 400);
+  });
+
   it("viewport shrink at bottom keeps last item bottom-aligned", () => {
     const v = make();
     v.setViewport(300); // keyboard opens
