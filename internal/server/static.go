@@ -51,7 +51,7 @@ type staticHandler struct {
 // rebuild is live at once). Extensionless paths that accept HTML get
 // index.html (client routes); any other missing file is a plain 404, never
 // index.html, so a stale chunk fails as a missing script, not a MIME error.
-func (s *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (h *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -61,10 +61,10 @@ func (s *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if p == "/" {
 		p = "/index.html"
 	}
-	if s.serveFile(w, r, p) {
+	if h.serveFile(w, r, p) {
 		return
 	}
-	if path.Ext(p) == "" && strings.Contains(r.Header.Get("Accept"), "text/html") && s.serveFile(w, r, "/index.html") {
+	if path.Ext(p) == "" && strings.Contains(r.Header.Get("Accept"), "text/html") && h.serveFile(w, r, "/index.html") {
 		return
 	}
 	http.NotFound(w, r)
@@ -73,8 +73,8 @@ func (s *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // serveFile serves the static file at URL path p and reports whether it
 // existed. Files without a modification time (the embedded copy) get a
 // content-hash ETag instead, so no-cache revalidation still answers 304.
-func (s *staticHandler) serveFile(w http.ResponseWriter, r *http.Request, p string) bool {
-	if s.fs == nil {
+func (h *staticHandler) serveFile(w http.ResponseWriter, r *http.Request, p string) bool {
+	if h.fs == nil {
 		return false
 	}
 	for _, seg := range strings.Split(p, "/") {
@@ -86,10 +86,10 @@ func (s *staticHandler) serveFile(w http.ResponseWriter, r *http.Request, p stri
 	if !fs.ValidPath(name) {
 		return false
 	}
-	f, err := s.fs.Open(name)
+	f, err := h.fs.Open(name)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			s.log.Warn("static file", "path", p, "err", err)
+			h.log.Warn("static file", "path", p, "err", err)
 		}
 		return false
 	}
@@ -108,30 +108,30 @@ func (s *staticHandler) serveFile(w http.ResponseWriter, r *http.Request, p stri
 		}
 		content = bytes.NewReader(b)
 	}
-	h := w.Header()
+	hdr := w.Header()
 	ext := path.Ext(p)
 	ct := contentTypes[ext]
 	if ct == "" {
 		ct = mime.TypeByExtension(ext)
 	}
 	if ct != "" {
-		h.Set("Content-Type", ct)
+		hdr.Set("Content-Type", ct)
 	}
-	h.Set("X-Content-Type-Options", "nosniff")
+	hdr.Set("X-Content-Type-Options", "nosniff")
 	switch {
 	case noCacheFiles[p] || ext == ".html":
-		h.Set("Cache-Control", "no-cache")
+		hdr.Set("Cache-Control", "no-cache")
 	case strings.HasPrefix(p, "/assets/"):
-		h.Set("Cache-Control", "public, max-age=31536000, immutable")
+		hdr.Set("Cache-Control", "public, max-age=31536000, immutable")
 	default:
-		h.Set("Cache-Control", "public, max-age=86400")
+		hdr.Set("Cache-Control", "public, max-age=86400")
 	}
 	if fi.ModTime().IsZero() {
-		tag, err := s.etag(name, content)
+		tag, err := h.etag(name, content)
 		if err != nil {
 			return false
 		}
-		h.Set("ETag", tag)
+		hdr.Set("ETag", tag)
 	}
 	http.ServeContent(w, r, p, fi.ModTime(), content)
 	return true
@@ -139,8 +139,8 @@ func (s *staticHandler) serveFile(w http.ResponseWriter, r *http.Request, p stri
 
 // etag returns a strong ETag of a static file's content, hashed once: files
 // without a modification time are the embedded copy, which never changes.
-func (s *staticHandler) etag(name string, content io.ReadSeeker) (string, error) {
-	if v, ok := s.etags.Load(name); ok {
+func (h *staticHandler) etag(name string, content io.ReadSeeker) (string, error) {
+	if v, ok := h.etags.Load(name); ok {
 		return v.(string), nil
 	}
 	sum := sha256.New()
@@ -151,6 +151,6 @@ func (s *staticHandler) etag(name string, content io.ReadSeeker) (string, error)
 		return "", err
 	}
 	tag := `"` + hex.EncodeToString(sum.Sum(nil)[:12]) + `"`
-	s.etags.Store(name, tag)
+	h.etags.Store(name, tag)
 	return tag, nil
 }

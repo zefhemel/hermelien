@@ -18,11 +18,11 @@ func TestSeedMessagesJournalsOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	snap, err := j.Snapshot(-1)
+	events, _, err := j.Since(0, 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snap.Messages) != 30 {
-		t.Fatalf("%d messages, want 30", len(snap.Messages))
+	if len(events) != 30 { // upserts of one id collapse in a snapshot, so count events
+		t.Fatalf("%d events, want 30", len(events))
 	}
 }

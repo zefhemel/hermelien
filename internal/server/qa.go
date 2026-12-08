@@ -20,11 +20,10 @@ import (
 // bottom minus visual viewport bottom, px), "scrollY" (window.scrollY),
 // "jump" (unexpected list scroll jump, px), "shift" (layout-shift value),
 // "longtask" (duration, ms), "frame" (rAF gap over 20 ms, ms) and "i2p"
-// (input-to-paint latency of a send, ms). The server keeps the newest
-// metricsRing samples.
+// (input-to-paint latency of a send, ms).
 
 const (
-	metricsRing    = 10000 // samples kept by /debug/metrics
+	metricsRing    = 10000 // newest samples kept by /debug/metrics
 	metricsMaxBody = 1 << 20
 )
 
