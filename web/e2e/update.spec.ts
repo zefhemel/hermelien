@@ -103,6 +103,10 @@ test.describe("app updates", () => {
     await openOnA(page);
     const list = page.locator("main.list");
     await expect(page.locator('[data-id="seed:199"]')).toBeVisible();
+    // The cached chat is painted at the bottom (not only in the DOM).
+    await expect
+      .poll(() => list.evaluate((el) => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 2 && el.scrollTop > 0))
+      .toBe(true);
     // Scroll up a bit (the user reading back), then type a draft.
     await list.hover();
     await page.mouse.wheel(0, -1500);

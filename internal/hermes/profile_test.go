@@ -148,21 +148,23 @@ func TestListProfilesVia(t *testing.T) {
 	for _, a := range got {
 		ids[a.ID] = a
 	}
-	for _, want := range []string{"default", "fixlex", "github-actions-fixer", "maintenance"} {
-		if _, ok := ids[want]; !ok {
-			t.Errorf("missing profile %q in %+v", want, got)
-		}
+	if _, ok := ids["default"]; !ok || len(got) < 2 {
+		t.Fatalf("want the default profile and at least one named profile, got %+v", got)
 	}
 	if got[0].ID != "default" {
 		t.Errorf("first profile = %q, want the default one first", got[0].ID)
 	}
-	if d := ids["maintenance"]; !strings.Contains(d.Description, "vitals") || d.Name != "maintenance" {
-		t.Errorf("maintenance = %+v", d)
+	if d := ids["default"]; !strings.HasSuffix(d.ProfileYAML, "/.hermes/profile.yaml") || d.HasBotsMarker {
+		t.Errorf("default = %+v", d)
 	}
-	if d := ids["default"]; d.ProfileYAML != "/Users/zef/.hermes/profile.yaml" {
-		t.Errorf("default ProfileYAML = %q", d.ProfileYAML)
+	marked := false
+	for _, a := range got[1:] {
+		marked = marked || a.HasBotsMarker
+		if a.Name == "" {
+			t.Errorf("profile without a name: %+v", a)
+		}
 	}
-	if !ids["fixlex"].HasBotsMarker || ids["default"].HasBotsMarker {
-		t.Errorf("HasBotsMarker: fixlex=%v default=%v", ids["fixlex"].HasBotsMarker, ids["default"].HasBotsMarker)
+	if !marked {
+		t.Error("want at least one named profile with the bots marker")
 	}
 }

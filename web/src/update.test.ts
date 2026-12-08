@@ -357,6 +357,37 @@ describe("update machinery", () => {
     u.dispose();
   });
 
+  it("an install that fails (a deploy replaced its files mid-install) checks again soon", async () => {
+    vi.advanceTimersByTime(10_000);
+    const u = createUpdater(deps());
+    await u.start();
+    await flush();
+    const checks = () => container.reg.update.mock.calls.length;
+    const before = checks();
+    // b starts installing, then fails (its precache 404s: c is deployed now).
+    const b = new FakeWorker();
+    b.state = "installing";
+    container.reg.installing = b;
+    container.reg.dispatchEvent(new Event("updatefound"));
+    b.state = "redundant";
+    container.reg.installing = null;
+    b.dispatchEvent(new Event("statechange"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(checks()).toBe(before + 1);
+    // A worker that installed fine and was later replaced is no failure.
+    const c = new FakeWorker();
+    c.state = "installing";
+    container.reg.installing = c;
+    container.reg.dispatchEvent(new Event("updatefound"));
+    c.state = "installed";
+    c.dispatchEvent(new Event("statechange"));
+    c.state = "redundant";
+    c.dispatchEvent(new Event("statechange"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(checks()).toBe(before + 1);
+    u.dispose();
+  });
+
   it("saves draft and anchor before reload", async () => {
     vi.advanceTimersByTime(10_000);
     composer = { focused: false, text: "keep me" };
