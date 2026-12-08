@@ -9,18 +9,23 @@ import (
 	"time"
 
 	"hermelien/internal/protocol"
+	"hermelien/internal/translate"
 )
 
-// Memory bounds of the index. Each is far beyond what is looked up: the
-// translator follows a user message only while Hermes lists it, a reconcile
-// reads the last reconcileMessages of the transcript, a client retries only
-// its unacked sends.
+// Memory bounds of the index. userWindow and sendMemory are global, across
+// all agents; replyMemory is per agent. The translator follows a user
+// message only while Hermes lists it, and a client retries only its unacked
+// sends, so the user window and send states are needed only for recent
+// messages. Which id a clientId was journaled under (transcript copies, in
+// history pages and reconciles) is not bounded: past sendMemory it falls
+// back to msgTimes (see journaledAsLocked).
 const (
-	// userWindow is how many user messages past waiting are remembered
-	// (merging the translator's later news of them, SentUserAt).
+	// userWindow is how many user messages past waiting are remembered,
+	// across all agents (merging the translator's later news of them,
+	// sentUserAt).
 	userWindow = 2000
-	// sendMemory is how many sends are remembered by clientId
-	// (idempotency, transcript copies).
+	// sendMemory is how many sends' states are remembered by clientId,
+	// across all agents (idempotency of a resend).
 	sendMemory = 2000
 	// replyMemory is how many finished reply texts are remembered per agent
 	// (a reconcile recognizing replies it already has).
@@ -43,12 +48,14 @@ type msgIndex struct {
 	// agentMsgs counts journaled messages per agent.
 	agentMsgs map[string]int
 	// users is every waiting user message (queued or steering) as last
-	// journaled, by id; recent the newest userWindow other user messages.
+	// journaled, by id; recent the newest userWindow other user messages,
+	// across agents.
 	// A translator upsert of either is journaled only if it changes its
 	// state (see upsertUser).
 	users  map[string]protocol.Message
 	recent *fifo[string, recentUser]
-	// sends tracks user sends by clientId (idempotency).
+	// sends tracks the newest sendMemory user sends by clientId, across
+	// agents (idempotency).
 	sends *fifo[string, *sendState]
 	// cancels are the waiting user messages Hermelien itself cancelled in
 	// Hermes's queue, until they are journaled cancelled (then the recent
@@ -214,9 +221,9 @@ func (x *msgIndex) userLocked(id string) (protocol.Message, bool) {
 	return r.msg, ok
 }
 
-// SentUserAt is the time of user message id if it was sent (journaled
+// sentUserAt is the time of user message id if it was sent (journaled
 // complete or failed) and is in the recent window.
-func (x *msgIndex) SentUserAt(id string) (time.Time, bool) {
+func (x *msgIndex) sentUserAt(id string) (time.Time, bool) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	r, ok := x.recent.get(id)
@@ -261,7 +268,7 @@ func (x *msgIndex) upsertUser(m protocol.Message, sentAt time.Time, sent bool) (
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if m.ClientID != "" {
-		if st, ok := x.sends.get(m.ClientID); ok && st.messageID != m.ID {
+		if id := x.journaledAsLocked(m.ClientID); id != "" && id != m.ID {
 			return m, false
 		}
 	}
@@ -288,10 +295,26 @@ func (x *msgIndex) upsertUser(m protocol.Message, sentAt time.Time, sent bool) (
 func (x *msgIndex) journaledAs(clientID string) string {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	return x.journaledAsLocked(clientID)
+}
+
+// journaledAsLocked is journaledAs; callers hold mu. A clientId past
+// sendMemory was journaled under UserMessageID(clientID), the id every user
+// message with a clientId is journaled under (Hermelien's sends and the
+// translator's prompts alike), if msgTimes has it.
+func (x *msgIndex) journaledAsLocked(clientID string) string {
 	if st, ok := x.sends.get(clientID); ok {
 		return st.messageID
 	}
+	if id := translate.UserMessageID(clientID); x.hasMessageLocked(id) {
+		return id
+	}
 	return ""
+}
+
+func (x *msgIndex) hasMessageLocked(id string) bool {
+	_, ok := x.msgTimes[id]
+	return ok
 }
 
 // claimSend decides what a send frame with clientID does. It returns

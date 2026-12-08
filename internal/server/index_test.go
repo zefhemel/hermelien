@@ -59,7 +59,7 @@ func TestIndexForgetsCompletedSends(t *testing.T) {
 }
 
 // The recent window of user messages past waiting keeps the newest
-// userWindow, oldest out first, so SentUserAt answers for recent sends only.
+// userWindow, oldest out first, so sentUserAt answers for recent sends only.
 func TestRecentUserWindowIsCapped(t *testing.T) {
 	idx := newMsgIndex()
 	base := time.Now().UTC()
@@ -70,19 +70,19 @@ func TestRecentUserWindowIsCapped(t *testing.T) {
 		t.Fatalf("%d recent users, want %d", n, userWindow)
 	}
 	for i := range 10 {
-		if _, ok := idx.SentUserAt(translate.UserMessageID(fmt.Sprintf("c%d", i))); ok {
+		if _, ok := idx.sentUserAt(translate.UserMessageID(fmt.Sprintf("c%d", i))); ok {
 			t.Errorf("c%d still remembered", i)
 		}
 	}
 	last := userWindow + 9
-	if at, ok := idx.SentUserAt(translate.UserMessageID(fmt.Sprintf("c%d", last))); !ok || !at.Equal(base.Add(time.Duration(last)*time.Second)) {
+	if at, ok := idx.sentUserAt(translate.UserMessageID(fmt.Sprintf("c%d", last))); !ok || !at.Equal(base.Add(time.Duration(last)*time.Second)) {
 		t.Errorf("newest: %v %v", at, ok)
 	}
 	// Waiting and cancelled messages were not sent.
 	idx.index(userMsg("w", protocol.StateQueued, base))
 	idx.index(userMsg("x", protocol.StateCancelled, base))
 	for _, cid := range []string{"w", "x"} {
-		if _, ok := idx.SentUserAt(translate.UserMessageID(cid)); ok {
+		if _, ok := idx.sentUserAt(translate.UserMessageID(cid)); ok {
 			t.Errorf("%s counts as sent", cid)
 		}
 	}
@@ -152,4 +152,33 @@ func TestSessionWithoutHelloGetsNoBroadcast(t *testing.T) {
 		ef, ok := f.(protocol.EventsFrame)
 		return ok && len(ef.Events) == 1 && ef.Events[0].Type == protocol.TypeAgentStatus
 	})
+}
+
+// A send past the send memory still maps its transcript copy to the id it
+// was journaled under: history paging drops the copy, a merge refuses it.
+func TestOldSendsStillMatchTheirTranscriptCopies(t *testing.T) {
+	idx := newMsgIndex()
+	base := time.Now().UTC()
+	for i := range sendMemory + 10 {
+		cid := fmt.Sprintf("c%d", i)
+		at := base.Add(time.Duration(i) * time.Millisecond)
+		idx.claimSend(cid, translate.UserMessageID(cid), at)
+		idx.index(userMsg(cid, protocol.StateComplete, at))
+		idx.finishSend(cid, sendDone)
+	}
+	if got := idx.journaledAs("c0"); got != translate.UserMessageID("c0") {
+		t.Fatalf("journaledAs(c0) = %q", got)
+	}
+	copyRow := protocol.Message{ID: "r:7", AgentID: "default", ClientID: "c0", Role: protocol.RoleUser,
+		Text: "text of c0", State: protocol.StateComplete, CreatedAt: base}
+	s := &Server{idx: idx}
+	if got := s.filterHistory([]protocol.Message{copyRow}); len(got) != 0 {
+		t.Errorf("transcript copy of an old send kept: %+v", got)
+	}
+	if _, keep := idx.upsertUser(copyRow, time.Time{}, false); keep {
+		t.Error("transcript copy of an old send merged")
+	}
+	if got := idx.journaledAs("never"); got != "" {
+		t.Errorf("journaledAs(never) = %q", got)
+	}
 }
