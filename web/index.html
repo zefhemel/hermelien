@@ -36,7 +36,7 @@
         --accent-ink: #f7f4ee;
         --danger: #b3261e;
         --radius: 20px;
-        --header-h: 64px;
+        --header-h: 86px;
         --safe-top: env(safe-area-inset-top, 0px);
         --safe-bottom: env(safe-area-inset-bottom, 0px);
         --safe-left: env(safe-area-inset-left, 0px);
@@ -92,8 +92,9 @@
         transform: translateY(var(--vv-top, 0px));
         overflow: hidden;
       }
-      /* Floating header: the bot's face and name float over the top of the
-         conversation, which scrolls on underneath them (no bar). */
+      /* Floating header: the bot's face over a glass name pill, floating over
+         the top of the conversation. Under the status bar the conversation
+         fades into a soft blur instead of ending at a hard bar edge. */
       .header {
         position: absolute;
         z-index: 5;
@@ -107,24 +108,40 @@
         align-items: center;
         pointer-events: none;
       }
+      .header::before {
+        content: "";
+        position: absolute;
+        z-index: -1;
+        inset: 0 0 auto;
+        height: calc(var(--safe-top) + 44px);
+        background: linear-gradient(color-mix(in srgb, var(--bg) 70%, transparent), transparent);
+        -webkit-backdrop-filter: blur(10px);
+        backdrop-filter: blur(10px);
+        -webkit-mask-image: linear-gradient(#000 45%, transparent);
+        mask-image: linear-gradient(#000 45%, transparent);
+      }
       .header-face {
         position: relative;
-        width: 38px;
-        height: 38px;
+        z-index: 1;
+        width: 50px;
+        height: 50px;
         pointer-events: auto;
+        filter: drop-shadow(0 6px 10px rgb(0 0 0 / 0.16)) drop-shadow(0 1px 2px rgb(0 0 0 / 0.12));
       }
       .face {
         display: block;
-        width: 38px;
-        height: 38px;
+        width: 50px;
+        height: 50px;
         overflow: visible;
-        border-radius: 13px;
-        box-shadow: 0 4px 14px rgb(0 0 0 / 0.16), 0 1px 3px rgb(0 0 0 / 0.12);
         transition: opacity 300ms ease, filter 300ms ease;
       }
       .face-photo {
-        border-radius: 13px;
+        border-radius: 17px;
         object-fit: cover;
+      }
+      /* Soft volume: a light from the top left, a shade at the bottom. */
+      .face-shade {
+        pointer-events: none;
       }
       .face-body {
         fill: var(--tint, #8b5cf6);
@@ -206,10 +223,10 @@
          while connecting, grey when offline. */
       .header-dot {
         position: absolute;
-        right: -2px;
-        bottom: -2px;
-        width: 11px;
-        height: 11px;
+        right: -3px;
+        top: -1px;
+        width: 12px;
+        height: 12px;
         border-radius: 50%;
         border: 2px solid var(--bg);
         background: #34c759;
@@ -228,25 +245,30 @@
         }
       }
       .title {
-        margin: 4px 0 0;
-        padding: 0 8px;
-        border-radius: 9px;
-        background: color-mix(in srgb, var(--bg) 90%, transparent);
-        box-shadow: 0 1px 6px rgb(0 0 0 / 0.08);
-        -webkit-backdrop-filter: blur(10px);
-        backdrop-filter: blur(10px);
-        max-width: 100%;
+        position: relative;
+        margin: -9px 0 0;
+        padding: 7px 15px 6px;
+        max-width: min(100%, 22rem);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-size: 13px;
-        font-weight: 650;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--surface) 78%, transparent);
+        border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+        box-shadow:
+          0 4px 16px rgb(0 0 0 / 0.08),
+          inset 0 1px 0 rgb(255 255 255 / 0.5);
+        -webkit-backdrop-filter: blur(14px) saturate(1.4);
+        backdrop-filter: blur(14px) saturate(1.4);
+        font-size: 15px;
+        font-weight: 700;
         line-height: 18px;
-        letter-spacing: 0.01em;
+        letter-spacing: -0.01em;
+        pointer-events: auto;
       }
       .status {
         position: absolute;
-        top: calc(var(--safe-top) + 8px + 38px + 4px + 18px + 2px);
+        top: calc(var(--safe-top) + 8px + 50px - 9px + 33px + 4px);
         padding: 0 7px;
         border-radius: 7px;
         background: color-mix(in srgb, var(--bg) 90%, transparent);
@@ -785,7 +807,15 @@
       <header class="header is-online">
         <div class="header-face">
           <svg class="face" viewBox="0 0 40 40" aria-hidden="true">
+            <defs>
+              <radialGradient id="face-light" cx="0.3" cy="0.22" r="0.85">
+                <stop offset="0" stop-color="#fff" stop-opacity="0.45" />
+                <stop offset="0.55" stop-color="#fff" stop-opacity="0" />
+                <stop offset="1" stop-color="#000" stop-opacity="0.18" />
+              </radialGradient>
+            </defs>
             <rect class="face-body" x="1" y="1" width="38" height="38" rx="13" />
+            <rect class="face-shade" x="1" y="1" width="38" height="38" rx="13" fill="url(#face-light)" />
             <g class="face-eyes">
               <g class="face-blink">
                 <circle cx="14.5" cy="19" r="3.1" />
