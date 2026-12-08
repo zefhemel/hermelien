@@ -180,7 +180,7 @@ func (x *msgIndex) index(m protocol.Message) {
 }
 
 // markTurn records m among its agent's turn marks, dropping the oldest (by
-// CreatedAt) past turnMemory. Callers hold mu.
+// CreatedAt, then the smallest id) past turnMemory. Callers hold mu.
 func (x *msgIndex) markTurn(m protocol.Message) {
 	marks := x.turnMarks[m.AgentID]
 	if marks == nil {
@@ -197,7 +197,8 @@ func (x *msgIndex) markTurn(m protocol.Message) {
 	}
 	oldest, first := "", true
 	for id, mk := range marks {
-		if first || mk.createdAt.Before(marks[oldest].createdAt) {
+		o := marks[oldest].createdAt
+		if first || mk.createdAt.Before(o) || (mk.createdAt.Equal(o) && id < oldest) {
 			oldest, first = id, false
 		}
 	}

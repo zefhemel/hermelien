@@ -231,3 +231,18 @@ func TestOldSendsStillMatchTheirTranscriptCopies(t *testing.T) {
 		t.Errorf("journaledAs(never) = %q", got)
 	}
 }
+
+// Turn marks with equal CreatedAt are evicted by id, so which one goes does
+// not depend on map order.
+func TestMarkTurnTieBreaksByID(t *testing.T) {
+	at := time.Now().UTC()
+	for range 20 {
+		idx := newMsgIndex()
+		for i := range turnMemory + 1 {
+			idx.markTurn(protocol.Message{ID: fmt.Sprintf("m%04d", i), AgentID: "default", Role: protocol.RoleAgent, CreatedAt: at})
+		}
+		if _, ok := idx.turnMarks["default"]["m0000"]; ok {
+			t.Fatal("the smallest id among equal times should be evicted")
+		}
+	}
+}
