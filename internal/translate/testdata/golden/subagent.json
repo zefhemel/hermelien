@@ -8,6 +8,20 @@
         "type": "message.upserted",
         "agentId": "default",
         "data": {
+          "id": "u:778c98abc031ecf111150a5c61ea9cc6",
+          "agentId": "default",
+          "clientId": "778c98abc031ecf111150a5c61ea9cc6",
+          "role": "user",
+          "text": "Use the delegate tool to start one subagent whose goal is: list three prime numbers and report them. Then summarise its answer in one line.",
+          "state": "complete",
+          "createdAt": "2026-12-08T09:00:00Z"
+        }
+      },
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
           "id": "a:6b88ad721a4441518688ead253e7a99f",
           "agentId": "default",
           "role": "agent",

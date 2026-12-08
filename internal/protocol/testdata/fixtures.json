@@ -18,7 +18,9 @@
       ]
     },
     { "t": "task", "clientId": "c-t1", "taskId": "t:sa-2", "agentId": "default", "action": "stop" },
-    { "t": "task", "clientId": "c-t2", "taskId": "t:sa-2", "agentId": "default", "action": "steer", "text": "Only look at direct flights" }
+    { "t": "task", "clientId": "c-t2", "taskId": "t:sa-2", "agentId": "default", "action": "steer", "text": "Only look at direct flights" },
+    { "t": "queueAction", "clientId": "c-q1", "agentId": "default", "messageId": "u:c-9b1e", "action": "steer" },
+    { "t": "queueAction", "clientId": "c-q2", "agentId": "default", "messageId": "u:c-9b1e", "action": "cancel" }
   ],
   "server": [
     { "t": "pong" },
@@ -134,6 +136,39 @@
         }
       ]
     },
+    {
+      "t": "events",
+      "cursor": 10,
+      "events": [
+        {
+          "seq": 8,
+          "type": "message.upserted",
+          "agentId": "default",
+          "data": {
+            "id": "u:c-9b1e",
+            "agentId": "default",
+            "clientId": "c-9b1e",
+            "role": "user",
+            "text": "Actually, April",
+            "state": "queued",
+            "createdAt": "2026-12-08T09:00:05Z",
+            "canSteer": true
+          }
+        },
+        {
+          "seq": 9,
+          "type": "message.upserted",
+          "agentId": "default",
+          "data": { "id": "u:c-9b1e", "agentId": "default", "clientId": "c-9b1e", "role": "user", "text": "Actually, April", "state": "steering", "createdAt": "2026-12-08T09:00:05Z" }
+        },
+        {
+          "seq": 10,
+          "type": "message.upserted",
+          "agentId": "default",
+          "data": { "id": "u:desk-4", "agentId": "default", "clientId": "desk-4", "role": "user", "text": "Never mind", "state": "cancelled", "createdAt": "2026-12-08T09:00:06Z" }
+        }
+      ]
+    },
     { "t": "events", "cursor": 0, "events": [] },
     {
       "t": "snapshot",
@@ -196,6 +231,10 @@
     { "t": "ack", "clientId": "c-7f3a", "messageId": "u:c-7f3a" },
     { "t": "ack", "clientId": "c-a1", "messageId": "", "result": "resolved" },
     { "t": "ack", "clientId": "c-a2", "messageId": "", "result": "already_resolved" },
+    { "t": "ack", "clientId": "c-q1", "messageId": "", "result": "done" },
+    { "t": "ack", "clientId": "c-q2", "messageId": "", "result": "started" },
+    { "t": "ack", "clientId": "c-q3", "messageId": "", "result": "gone" },
+    { "t": "ack", "clientId": "c-q4", "messageId": "", "result": "unavailable" },
     { "t": "error", "clientId": "c-7f3a", "message": "Couldn't reach Hermes. We'll keep trying." },
     { "t": "error", "message": "Something went wrong. Try again in a moment." }
   ]

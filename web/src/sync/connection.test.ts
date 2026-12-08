@@ -11,6 +11,8 @@ import {
   prompts,
   resetChat,
   status,
+  queueAction,
+  setStatus,
   taskAction,
   tasks,
 } from "../store/chat";
@@ -124,6 +126,15 @@ describe("connection", () => {
     s.serverSend({ t: "ack", clientId: m1.clientId!, messageId: "u1" });
     await until(async () => (await getOutbox(db)).length === 1, "ack deletes outbox row");
     expect((await getOutbox(db))[0].clientId).toBe(m2.clientId);
+  });
+
+  it("a send while the agent is busy starts queued, while idle sending", () => {
+    const c = start();
+    setStatus("default", "Thinking…");
+    expect(c.send("default", "busy").state).toBe("queued");
+    setStatus("default", "");
+    expect(c.send("default", "idle").state).toBe("sending");
+    expect(c.send("other", "unknown agent").state).toBe("sending");
   });
 
   it("duplicate ack does not duplicate message", async () => {
@@ -461,6 +472,55 @@ describe("prompts and tasks", () => {
     const f = s.sent.find((x) => x.t === "task") as { clientId: string };
     s.serverSend({ t: "ack", clientId: f.clientId, messageId: "" });
     await expect(r).resolves.toBeUndefined();
+  });
+
+  it("queueAction sends a queueAction frame and does not resend after a reconnect", async () => {
+    const { s } = await online();
+    const m: Message = { id: "u-1", agentId: "default", role: "user", text: "x", state: "queued", createdAt: "2026-12-08T10:00:00Z" };
+    const r = queueAction(m, "steer");
+    await until(() => s.sent.some((f) => f.t === "queueAction"), "frame");
+    const f = s.sent.find((x) => x.t === "queueAction") as { clientId: string };
+    expect(f).toMatchObject({ t: "queueAction", agentId: "default", messageId: "u-1", action: "steer" });
+    s.serverSend({ t: "ack", clientId: f.clientId, messageId: "", result: "done" });
+    await expect(r).resolves.toBeUndefined();
+  });
+
+  it("queueAction rejects with Hermes's refusal (ack result, then the server's error frame)", async () => {
+    const { s } = await online();
+    const m: Message = { id: "u-1", agentId: "default", role: "user", text: "x", state: "queued", createdAt: "2026-12-08T10:00:00Z" };
+    const cases: [string, string | undefined, string | null][] = [
+      ["started", "It already started.", "It already started."],
+      ["unavailable", "It can't take that right now.", "It can't take that right now."],
+      ["gone", undefined, null],
+    ];
+    for (const [result, copy, want] of cases) {
+      const before = s.sent.length;
+      const r = queueAction(m, "steer");
+      const settled = r.then(
+        () => null,
+        (e: Error) => e.message,
+      );
+      await until(() => s.sent.length > before, "frame");
+      const f = s.sent[s.sent.length - 1] as { clientId: string };
+      s.serverSend({ t: "ack", clientId: f.clientId, messageId: "", result: result as "started" });
+      if (copy) s.serverSend({ t: "error", clientId: f.clientId, message: copy });
+      expect(await settled).toBe(want);
+    }
+  });
+
+  it("a queueAction in flight when the socket drops is not resent", async () => {
+    const { s } = await online();
+    const m: Message = { id: "u-1", agentId: "default", role: "user", text: "x", state: "queued", createdAt: "2026-12-08T10:00:00Z" };
+    const r = queueAction(m, "cancel");
+    await until(() => s.sent.some((f) => f.t === "queueAction"), "frame");
+    s.serverDrop();
+    await expect(r).rejects.toThrow("Couldn't send that. Try again.");
+    await until(() => MockSocket.instances.length === 2, "reconnect");
+    const s2 = last();
+    s2.serverOpen();
+    await until(() => s2.sent.some((f) => f.t === "hello"), "hello");
+    await tick(20);
+    expect(s2.sent.filter((f) => f.t === "queueAction")).toHaveLength(0);
   });
 
   it("a steer in flight when the socket drops is not resent", async () => {

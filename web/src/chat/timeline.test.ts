@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message, Prompt } from "../protocol";
 import { task } from "./testTask";
-import { buildTimeline, calibrationKey, isPromptRow, isTaskRow } from "./timeline";
+import { buildTimeline, calibrationKey, isPromptRow, isTaskRow, lastShown } from "./timeline";
 
 const msg = (id: string, sec: number, role: "user" | "agent" = "agent"): Message => ({
   id,
@@ -71,6 +71,28 @@ describe("buildTimeline", () => {
   });
 });
 
+describe("buildTimeline waiting messages", () => {
+  const user = (id: string, sec: number, state: Message["state"]): Message => ({ ...msg(id, sec, "user"), state });
+  it("leaves out queued, steering and cancelled messages", () => {
+    const msgs = [
+      msg("a0", 0),
+      user("q1", 1, "queued"),
+      user("s1", 2, "steering"),
+      user("c1", 3, "cancelled"),
+      user("u1", 4, "complete"),
+    ];
+    expect(ids(buildTimeline(msgs, [], []))).toEqual(["a0", "u1"]);
+    expect(ids(buildTimeline(msgs, [prompt("p:1", 5)], [task({ id: "t:1", startedAt: at0(6) })]))).toEqual([
+      "a0",
+      "u1",
+      "p:1",
+      "t:1",
+    ]);
+  });
+});
+
+const at0 = (sec: number) => new Date(Date.UTC(2026, 11, 8, 10, 0, sec)).toISOString();
+
 describe("calibrationKey", () => {
   it("keeps task cards apart from prompt cards", () => {
     const p: Prompt = {
@@ -88,5 +110,15 @@ describe("calibrationKey", () => {
     };
     const rows = buildTimeline([msg("a", 0), msg("u", 2, "user")], [p], [task({ messageId: "a" })]);
     expect(rows.map(calibrationKey)).toEqual(["card", "agent", "task", "user"]);
+  });
+});
+
+describe("lastShown", () => {
+  it("skips waiting and cancelled messages, so a busy send adds no second typing row", () => {
+    const q = (id: string, sec: number, state: Message["state"]): Message => ({ ...msg(id, sec, "user"), state });
+    const list = [msg("ask", 1, "user"), q("one", 2, "queued"), q("two", 3, "steering"), q("gone", 4, "cancelled")];
+    expect(lastShown(list)?.id).toBe("ask");
+    expect(lastShown([q("one", 2, "queued")])).toBeUndefined();
+    expect(lastShown([...list, msg("reply", 5)])?.id).toBe("reply");
   });
 });

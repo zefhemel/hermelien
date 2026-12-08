@@ -8,6 +8,20 @@
         "type": "message.upserted",
         "agentId": "default",
         "data": {
+          "id": "u:051273878e29b26a9da53b9f4d9e0d3f",
+          "agentId": "default",
+          "clientId": "051273878e29b26a9da53b9f4d9e0d3f",
+          "role": "user",
+          "text": "Before doing anything else, call the clarify tool once with two questions: (1) \"Pick a colour\" with choices red, green, blue; (2) \"Pick fruits\" with multi_select true and choices apple, pear, plum. Then tell me my answers.",
+          "state": "complete",
+          "createdAt": "2026-12-08T09:00:00Z"
+        }
+      },
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
           "id": "a:ab31d9db6f414b5bad8d3704a4c9b9ab",
           "agentId": "default",
           "role": "agent",

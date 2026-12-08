@@ -9,6 +9,7 @@ package translate
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -77,8 +78,9 @@ type Translator struct {
 	prompts     map[string]*promptEntry // by prompt id ("p:…")
 	promptOrder []string                // closed prompts, oldest first (bounds the map)
 
-	inputs     map[string]bool // input ids already turned into user messages
-	inputOrder []string        // oldest first (bounds the map)
+	inputs      map[string]*waiting // user messages from Hermes's queue, by input id
+	inputOrder  []string            // oldest first (bounds the map)
+	byAdmission map[string]string   // input id by admission id, for inputs
 
 	tasks     map[string]*taskEntry // by task id ("t:…")
 	taskOrder []string              // every task, oldest first (iteration order; bounds ended ones)
@@ -95,13 +97,14 @@ type turn struct {
 // New returns a translator for agentID.
 func New(agentID string) *Translator {
 	return &Translator{
-		agentID:  agentID,
-		now:      time.Now,
-		turns:    map[string]*turn{},
-		finished: map[string]bool{},
-		inputs:   map[string]bool{},
-		prompts:  map[string]*promptEntry{},
-		tasks:    map[string]*taskEntry{},
+		agentID:     agentID,
+		now:         time.Now,
+		turns:       map[string]*turn{},
+		finished:    map[string]bool{},
+		inputs:      map[string]*waiting{},
+		byAdmission: map[string]string{},
+		prompts:     map[string]*promptEntry{},
+		tasks:       map[string]*taskEntry{},
 	}
 }
 
@@ -134,17 +137,11 @@ type toolPayload struct {
 const maxDetail = 120
 
 type sessionInfoPayload struct {
-	Running *bool `json:"running"`
-	Pending *[]struct {
-		AdmissionID string  `json:"admission_id"`
-		InputID     string  `json:"input_id"`
-		Text        string  `json:"text"`
-		Automation  bool    `json:"automation"`
-		DisplayKind *string `json:"display_kind"`
-	} `json:"pending"`
+	Running *bool                      `json:"running"`
+	Pending *[]hermes.PendingAdmission `json:"pending"`
 }
 
-// prompts remembered so a user message is emitted once per input id.
+// user messages from Hermes's queue remembered (to emit each state once).
 const inputMemory = 1000
 
 // Apply translates one Hermes event. Returned events have Seq 0; the journal
@@ -161,6 +158,7 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 		if json.Unmarshal(e.Payload, &obj) != nil {
 			return nil, nil
 		}
+		events = append(events, t.started(e.AdmissionID)...)
 		events = append(events, t.open(e.AdmissionID))
 		events = t.setStatus(events, StatusThinking)
 		// A wake-up turn for finished background work ends its task.
@@ -174,6 +172,7 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 		tr := t.turns[e.AdmissionID]
 		if tr == nil {
 			// Joined mid-turn (restart, resync): start the message here.
+			events = append(events, t.started(e.AdmissionID)...)
 			events = append(events, t.open(e.AdmissionID))
 			tr = t.turns[e.AdmissionID]
 		}
@@ -189,7 +188,20 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 			return nil, nil
 		}
 		tr := t.turns[e.AdmissionID]
+		w := t.inputs[t.byAdmission[e.AdmissionID]]
+		waitingRow := w != nil && !w.final()
+		if tr == nil && (p.Outcome == outcomeSteered ||
+			(p.Outcome == outcomeCancelled && (waitingRow || e.Generation == 0))) {
+			// A waiting message cancelled or steered (handed to the running
+			// turn): no turn of its own, and the running one goes on. A
+			// cancelled completion of a turn that ran (it has an execution
+			// generation) and that is not still waiting here, say one stopped
+			// after a restart before any of its events arrived, ends that turn
+			// below, so the status goes idle.
+			return t.settleWaiting(e.AdmissionID, p.Outcome), nil
+		}
 		if tr == nil {
+			events = append(events, t.started(e.AdmissionID)...)
 			t.open(e.AdmissionID)
 			tr = t.turns[e.AdmissionID]
 		}
@@ -214,6 +226,7 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 		}
 		tr := t.turns[e.AdmissionID]
 		if tr == nil {
+			events = append(events, t.started(e.AdmissionID)...)
 			events = append(events, t.open(e.AdmissionID))
 			tr = t.turns[e.AdmissionID]
 		}
@@ -246,9 +259,12 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 		if json.Unmarshal(e.Payload, &p) != nil {
 			return nil, nil
 		}
-		// A prompt from any client, Hermelien's own included (the server
-		// drops those: they are journaled already, under the same id).
-		events = append(events, t.userPrompts(p)...)
+		// Prompts from any client, Hermelien's own included.
+		if p.Pending != nil {
+			// Unknown running state: assume busy (show it as waiting).
+			running := p.Running == nil || *p.Running
+			events = append(events, t.userPrompts(*p.Pending, running, false)...)
+		}
 		if p.Running == nil || *p.Running || p.Pending == nil || len(t.turns) == 0 {
 			return events, nil
 		}
@@ -272,8 +288,13 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 
 	case "approval.request", "clarify.request", "approval.settled", "clarify.settled",
 		"request.cancel", "connection.request", "connection.update",
-		hermes.KindServerRequest, hermes.KindOpenPrompts:
+		hermes.KindServerRequest:
 		events = t.applyPrompt(e)
+
+	case hermes.KindOpenPrompts:
+		events = t.applyPrompt(e)
+		// The resume's queue is complete too.
+		events = append(events, t.userPrompts(e.Pending, e.Running, e.Gap)...)
 
 	case "subagent.spawn_requested", "subagent.start", "subagent.tool", "subagent.complete", "todo.updated":
 		events = t.applyTask(e)
@@ -283,38 +304,215 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 	return events, live
 }
 
-// userPrompts turns the prompts session.info lists as pending into user
-// messages, once per input id: a prompt typed into the Bot Chat from another
-// client (Hermes Desktop, the CLI) shows up in Hermelien too. Its id is
-// UserMessageID(input id), the id Hermelien gives its own sends (their input
-// id is the clientId). Automation turns (wake-ups after background work) are
-// not user messages, as in the transcript.
-func (t *Translator) userPrompts(p sessionInfoPayload) []protocol.Event {
-	if p.Pending == nil {
-		return nil
-	}
+// Hermes's completion outcomes for an admission that never ran a turn of
+// its own (docs/hermes-protocol-notes.md, "Queue (Up next tray)").
+const (
+	outcomeCancelled = "cancelled"
+	outcomeSteered   = "steered"
+)
+
+// waiting is a user message from Hermes's queue and its admission.
+type waiting struct {
+	admission string
+	msg       protocol.Message
+	// sentAt is when it was seen being sent (zero if not, or only after a gap).
+	sentAt time.Time
+}
+
+// final: the message left the queue (sent or cancelled); later rows of it
+// change nothing.
+func (w *waiting) final() bool {
+	return w.msg.State == protocol.StateComplete || w.msg.State == protocol.StateCancelled
+}
+
+// userPrompts follows the prompts Hermes lists as pending (session.info, or
+// a resume's snapshot; the list is always complete) as user messages, with
+// id UserMessageID(input id): the id Hermelien gives its own sends (their
+// input id is the clientId), so a prompt typed into the Bot Chat from
+// another client (Hermes Desktop, the CLI) shows up in Hermelien too.
+//
+// A message is queued (or steering, while handed to the running turn) until
+// it starts, which makes it complete; one that leaves the list without
+// starting was cancelled, unless it was steering (the turn took it: complete).
+// After a gap (events missed) one that left the list may have run, so it
+// counts as complete. A prompt first listed as queued while the session is
+// idle (running false, no reply open) is about to start: it is followed but
+// not shown until it starts (complete), is listed again as queued while a
+// turn runs (queued), or leaves the list (as above: cancelled, or complete
+// after a gap). An upsert is emitted on each change. Automation turns
+// (wake-ups after background work) and other non-typed rows are not user
+// messages, as in the transcript.
+func (t *Translator) userPrompts(rows []hermes.PendingAdmission, running, gap bool) []protocol.Event {
 	var events []protocol.Event
-	for _, q := range *p.Pending {
-		if q.InputID == "" || strings.TrimSpace(q.Text) == "" || q.Automation || (q.DisplayKind != nil && *q.DisplayKind != "") || t.inputs[q.InputID] {
+	listed := map[string]bool{}
+	for _, q := range rows {
+		if q.InputID == "" || strings.TrimSpace(q.Text) == "" || q.Automation || q.DisplayKind != "" {
 			continue
 		}
-		t.inputs[q.InputID] = true
-		t.inputOrder = append(t.inputOrder, q.InputID)
-		if len(t.inputOrder) > inputMemory {
-			delete(t.inputs, t.inputOrder[0])
-			t.inputOrder = t.inputOrder[1:]
+		listed[q.InputID] = true
+		state := protocol.StateQueued
+		switch {
+		case q.Steering:
+			state = protocol.StateSteering
+		case q.Status != "queued":
+			state = protocol.StateComplete
 		}
-		events = append(events, protocol.MessageUpserted(protocol.Message{
-			ID:        UserMessageID(q.InputID),
-			AgentID:   t.agentID,
-			ClientID:  q.InputID,
-			Role:      protocol.RoleUser,
-			Text:      q.Text,
-			State:     protocol.StateComplete,
-			CreatedAt: t.now().UTC(),
-		}))
+		w := t.inputs[q.InputID]
+		if w == nil {
+			w = t.addWaiting(q.InputID, q.AdmissionID)
+		} else if w.final() {
+			continue
+		}
+		if state == protocol.StateQueued && w.msg.State == "" && !running && len(t.turns) == 0 {
+			// Listed as queued while the session is idle: Hermes is about
+			// to start it (an idle send is listed like this for an
+			// instant). Not shown as waiting; its start makes it complete.
+			w.msg.Text = q.Text
+			continue
+		}
+		m := w.msg
+		if state == protocol.StateComplete && !gap && m.State != protocol.StateComplete {
+			// Listed as started (not seen queued first, or reordered): sent
+			// now, as started would stamp it. After a gap the moment it ran
+			// is unknown, so it keeps its time (see the gap branch below).
+			m.CreatedAt = t.now().UTC()
+			w.sentAt = m.CreatedAt
+		}
+		m.Text, m.State = q.Text, state
+		m.CanSteer = state == protocol.StateQueued && slices.Contains(q.Controls, "steer")
+		events = append(events, t.updateWaiting(w, m)...)
+	}
+	for _, id := range t.inputOrder {
+		w := t.inputs[id]
+		if listed[id] || w.final() {
+			continue
+		}
+		switch {
+		case gap:
+			// It may have run while events were missed: sent, keeping its
+			// time, so it stays before the reply the transcript brings.
+			events = append(events, t.setWaiting(w, protocol.StateComplete)...)
+		case w.msg.State == protocol.StateSteering:
+			// The running turn took it.
+			events = append(events, t.sendWaiting(w)...)
+		case w.msg.State == "":
+			// An idle send, followed but never shown as waiting: Hermes
+			// took it (its start may come later, or was folded in). Not a
+			// cancel, which would undo the send a client journaled.
+			events = append(events, t.setWaiting(w, protocol.StateComplete)...)
+		default:
+			events = append(events, t.setWaiting(w, protocol.StateCancelled)...)
+		}
 	}
 	return events
+}
+
+// addWaiting starts following the user message of input id inputID.
+func (t *Translator) addWaiting(inputID, admissionID string) *waiting {
+	w := &waiting{admission: admissionID, msg: protocol.Message{
+		ID:        UserMessageID(inputID),
+		AgentID:   t.agentID,
+		ClientID:  inputID,
+		Role:      protocol.RoleUser,
+		CreatedAt: t.now().UTC(),
+	}}
+	t.inputs[inputID] = w
+	t.byAdmission[admissionID] = inputID
+	t.inputOrder = append(t.inputOrder, inputID)
+	if len(t.inputOrder) > inputMemory {
+		old := t.inputOrder[0]
+		delete(t.byAdmission, t.inputs[old].admission)
+		delete(t.inputs, old)
+		t.inputOrder = t.inputOrder[1:]
+	}
+	return w
+}
+
+// updateWaiting sets a waiting message to m, returning its upsert if it changed.
+func (t *Translator) updateWaiting(w *waiting, m protocol.Message) []protocol.Event {
+	if m.Text == w.msg.Text && m.State == w.msg.State && m.CanSteer == w.msg.CanSteer {
+		return nil
+	}
+	w.msg = m
+	return []protocol.Event{protocol.MessageUpserted(m)}
+}
+
+// setWaiting moves a waiting message to state, keeping its time.
+func (t *Translator) setWaiting(w *waiting, state string) []protocol.Event {
+	m := w.msg
+	m.State, m.CanSteer = state, false
+	return t.updateWaiting(w, m)
+}
+
+// sendWaiting completes a waiting message seen being sent (its turn started,
+// or the running turn took a steer). It takes that moment as its time, so it
+// sits in the chat where it took effect: before the reply of the turn it
+// starts (whose message opens just after, see open), after the reply it
+// steered, after the turn it waited behind.
+func (t *Translator) sendWaiting(w *waiting) []protocol.Event {
+	m := w.msg
+	if m.State == protocol.StateQueued || m.State == protocol.StateSteering {
+		m.CreatedAt = t.now().UTC()
+		w.sentAt = m.CreatedAt
+	}
+	m.State, m.CanSteer = protocol.StateComplete, false
+	return t.updateWaiting(w, m)
+}
+
+// started: the turn of an admission starts, so its waiting message (if any)
+// is sent.
+func (t *Translator) started(admissionID string) []protocol.Event {
+	w := t.inputs[t.byAdmission[admissionID]]
+	if w == nil || w.final() {
+		return nil
+	}
+	return t.sendWaiting(w)
+}
+
+// settleWaiting: Hermes completed an admission that never ran as cancelled
+// or steered (outcome); its waiting message (if any) is cancelled or sent.
+func (t *Translator) settleWaiting(admissionID, outcome string) []protocol.Event {
+	w := t.inputs[t.byAdmission[admissionID]]
+	if w == nil || w.final() {
+		return nil
+	}
+	if outcome == outcomeSteered {
+		return t.sendWaiting(w)
+	}
+	return t.setWaiting(w, protocol.StateCancelled)
+}
+
+// AdmissionFor is the Hermes admission id of the user message messageID
+// (one Hermes listed as pending), or "" if unknown: what a cancel or steer
+// of a waiting message names.
+func (t *Translator) AdmissionFor(messageID string) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	id, ok := strings.CutPrefix(messageID, userPrefix)
+	if !ok {
+		return ""
+	}
+	if w := t.inputs[id]; w != nil {
+		return w.admission
+	}
+	return ""
+}
+
+// SentAt is when the user message messageID was seen leaving Hermes's queue
+// to run (its turn started, or a steer was taken), and false if it was not
+// (still waiting, cancelled, or completed only because a gap hid its run). A
+// journal keeping its own time for the message adopts this one.
+func (t *Translator) SentAt(messageID string) (time.Time, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	id, ok := strings.CutPrefix(messageID, userPrefix)
+	if !ok {
+		return time.Time{}, false
+	}
+	if w := t.inputs[id]; w != nil && !w.sentAt.IsZero() {
+		return w.sentAt, true
+	}
+	return time.Time{}, false
 }
 
 // OpenTurn is a reply still streaming (see OpenTurns).

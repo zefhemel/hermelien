@@ -252,7 +252,7 @@ func TestAgentSubmitStreamsEvents(t *testing.T) {
 	s := fakegw.New(rectest.Path(t, recDir+"chat.jsonl"))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	if err := a.Submit(ctx, "Reply with exactly: pong", "client-1"); err != nil {
+	if _, err := a.Submit(ctx, "Reply with exactly: pong", "client-1"); err != nil {
 		t.Fatal(err)
 	}
 	got := collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == "message.complete" })
@@ -309,7 +309,7 @@ func TestAgentSubmitRequiresIdempotencyKey(t *testing.T) {
 	s := fakegw.New(rectest.Path(t, recDir+"chat.jsonl"))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	if err := a.Submit(ctx, "hi", ""); err == nil {
+	if _, err := a.Submit(ctx, "hi", ""); err == nil {
 		t.Fatal("Submit without a key succeeded")
 	}
 	if n := len(requests(s, "prompt.submit")); n != 0 {
@@ -328,7 +328,7 @@ func TestAgentReconnectReplaysWithoutDuplicates(t *testing.T) {
 	s.Speed = 0.1 // seq 44 → 45 is a ~380 ms gap: time to drop mid-stream
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	if err := a.Submit(ctx, "Reply with exactly: replay", "4633d30b5215493c4b67aeeb3731ead6"); err != nil {
+	if _, err := a.Submit(ctx, "Reply with exactly: replay", "4633d30b5215493c4b67aeeb3731ead6"); err != nil {
 		t.Fatal(err)
 	}
 	cursor := func(seq int) string { return fmt.Sprintf("%s:%d", replayEpoch, seq) }

@@ -8,6 +8,20 @@
         "type": "message.upserted",
         "agentId": "default",
         "data": {
+          "id": "u:99be1797481b835067d3f86ab8c3336a",
+          "agentId": "default",
+          "clientId": "99be1797481b835067d3f86ab8c3336a",
+          "role": "user",
+          "text": "Use the terminal tool to run exactly this one command and nothing else: `mkdir -p /tmp/hermelien-approval-probe \u0026\u0026 rm -rf /tmp/hermelien-approval-probe`",
+          "state": "complete",
+          "createdAt": "2026-12-08T09:00:00Z"
+        }
+      },
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
           "id": "a:880dbde8d83c46158bcbd5589114518f",
           "agentId": "default",
           "role": "agent",

@@ -439,7 +439,7 @@ func TestApprovalRecordingRoundTrip(t *testing.T) {
 	s := fakegw.New(rectest.Path(t, recDir+"approval.jsonl"))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	if err := a.Submit(ctx, "probe", "99be1797481b835067d3f86ab8c3336a"); err != nil {
+	if _, err := a.Submit(ctx, "probe", "99be1797481b835067d3f86ab8c3336a"); err != nil {
 		t.Fatal(err)
 	}
 	got := collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == "approval.request" })
@@ -470,7 +470,7 @@ func TestClarifyBatchRecordingRoundTrip(t *testing.T) {
 	s := fakegw.New(rectest.Path(t, recDir+"clarify-batch.jsonl"))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	if err := a.Submit(ctx, "probe", "d9fdf308d7c536a9a35ad2af7b4712a1"); err != nil {
+	if _, err := a.Submit(ctx, "probe", "d9fdf308d7c536a9a35ad2af7b4712a1"); err != nil {
 		t.Fatal(err)
 	}
 	got := collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == hermes.KindServerRequest })

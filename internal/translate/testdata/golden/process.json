@@ -8,6 +8,20 @@
         "type": "message.upserted",
         "agentId": "default",
         "data": {
+          "id": "u:e454a5b57dd55e9ef225ee860ed2f4b0",
+          "agentId": "default",
+          "clientId": "e454a5b57dd55e9ef225ee860ed2f4b0",
+          "role": "user",
+          "text": "Start `sleep 20; echo done` as a background process with the terminal tool, tell me it started, and stop.",
+          "state": "complete",
+          "createdAt": "2026-12-08T09:00:00Z"
+        }
+      },
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
           "id": "a:e96c7db821ca47198f748fa20a453408",
           "agentId": "default",
           "role": "agent",

@@ -3,6 +3,7 @@ package server
 import (
 	"hash/fnv"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +43,12 @@ type hub struct {
 	agentMsgs map[string]int
 	// sends tracks user sends by clientId (idempotency).
 	sends map[string]*sendState
+	// users is every journaled user message as last journaled, by id: a
+	// translator upsert of one is journaled only if it changes its state.
+	users map[string]protocol.Message
+	// cancels are the user messages Hermelien itself cancelled in Hermes's
+	// queue (final: Hermes's later news of them changes nothing).
+	cancels map[string]bool
 	// statuses is each agent's latest journaled status line.
 	statuses map[string]string
 	// agentTexts holds a hash of every finished agent reply's text, per
@@ -81,6 +88,8 @@ func newHub(j *journal.Journal, log *slog.Logger) *hub {
 		msgTimes:  map[string]time.Time{},
 		agentMsgs: map[string]int{},
 		sends:     map[string]*sendState{},
+		users:     map[string]protocol.Message{},
+		cancels:   map[string]bool{},
 		statuses:  map[string]string{},
 
 		agentTexts: map[string]map[uint64]bool{},
@@ -152,6 +161,9 @@ func (h *hub) indexMessage(m protocol.Message, at time.Time) {
 		if at.After(h.lastDone[m.AgentID]) {
 			h.lastDone[m.AgentID] = at
 		}
+	}
+	if m.Role == protocol.RoleUser {
+		h.users[m.ID] = m
 	}
 	if m.Role == protocol.RoleUser && m.ClientID != "" {
 		st := h.sends[m.ClientID]
@@ -314,6 +326,74 @@ func (h *hub) messageTime(id string) (time.Time, bool) {
 func (h *hub) hasMessage(id string) bool {
 	_, ok := h.messageTime(id)
 	return ok
+}
+
+// userMessage is the user message id as last journaled.
+func (h *hub) userMessage(id string) (protocol.Message, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	m, ok := h.users[id]
+	return m, ok
+}
+
+// cancelledHere records that Hermelien cancelled user message id in Hermes's
+// queue.
+func (h *hub) cancelledHere(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.cancels[id] = true
+}
+
+// staleWaiting lists agentID's user messages journaled queued or steering
+// whose input id (clientId) is not in listed, leaving out sends still being
+// submitted (Hermes may not list them yet).
+func (h *hub) staleWaiting(agentID string, listed map[string]bool) []protocol.Message {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []protocol.Message
+	for _, m := range h.users {
+		if m.AgentID != agentID || (m.State != protocol.StateQueued && m.State != protocol.StateSteering) || listed[m.ClientID] {
+			continue
+		}
+		if st := h.sends[m.ClientID]; st != nil && st.status == sendSubmitting {
+			continue
+		}
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out
+}
+
+// mergeUser decides what of a translator upsert of user message m is
+// journaled. A message the journal lacks is journaled as is. One journaled
+// under another id (a transcript copy), one Hermelien cancelled (final,
+// whatever Hermes reports after), or one whose state and steerability are
+// unchanged is dropped. Otherwise the journaled message takes the new state
+// and steerability, keeping its text and time, except that a waiting message
+// (queued or steering) seen being sent takes sentAt, the moment it was sent
+// (see translate.Translator.SentAt), so it sits where it took effect. One
+// completed only because a gap hid its run keeps its time (sent false).
+func (h *hub) mergeUser(m protocol.Message, sentAt time.Time, sent bool) (protocol.Message, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if m.ClientID != "" {
+		if st := h.sends[m.ClientID]; st != nil && st.messageID != m.ID {
+			return m, false
+		}
+	}
+	j, ok := h.users[m.ID]
+	if !ok {
+		_, known := h.msgTimes[m.ID]
+		return m, !known
+	}
+	if h.cancels[m.ID] || (j.State == m.State && j.CanSteer == m.CanSteer) {
+		return m, false
+	}
+	if sent && m.State == protocol.StateComplete && (j.State == protocol.StateQueued || j.State == protocol.StateSteering) {
+		j.CreatedAt = sentAt
+	}
+	j.State, j.CanSteer = m.State, m.CanSteer
+	return j, true
 }
 
 // journaledAs returns the id of the user message journaled for clientID

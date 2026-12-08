@@ -37,7 +37,7 @@ import (
 // AgentPort is what the server needs from an agent connection
 // (*hermes.Agent implements it).
 type AgentPort interface {
-	Submit(ctx context.Context, text, key string) error
+	Submit(ctx context.Context, text, key string) (hermes.SubmitResult, error)
 	History(ctx context.Context, before string, limit int) ([]hermes.RawMessage, error)
 	Events() <-chan hermes.Event
 	BotChatID() string
@@ -50,6 +50,10 @@ type AgentPort interface {
 	Processes(ctx context.Context) ([]hermes.Process, error)
 	StopProcess(ctx context.Context, id string) error
 	StopTurn(ctx context.Context, generation int64) error
+
+	// Waiting messages in Hermes's queue (actions.go).
+	CancelQueued(ctx context.Context, admissionID string) (hermes.QueueResult, error)
+	SteerQueued(ctx context.Context, admissionID string) (hermes.QueueResult, error)
 }
 
 // Config configures a Server.
@@ -321,11 +325,14 @@ func (s *Server) pump(ctx context.Context, agentID string, port AgentPort) {
 		}
 		rt.mu.Lock()
 		evs, live := rt.tr.Apply(ev)
-		evs = s.dropKnownUserMessages(evs)
+		evs = s.mergeUserMessages(evs, rt.tr.SentAt)
 		if len(evs) > 0 {
 			if _, err := s.hub.append(evs...); err != nil {
 				s.log.Error("journal append failed", "agent", agentID, "err", err)
 			}
+		}
+		if ev.Kind == hermes.KindOpenPrompts && ev.Gap {
+			s.journalLocked(agentID, s.settleStaleWaiting(agentID, ev.Pending))
 		}
 		for _, l := range live {
 			s.hub.live(l)
@@ -406,7 +413,7 @@ func (s *Server) reconcile(ctx context.Context, agentID string, port AgentPort, 
 	pending := map[string]bool{}
 	if g.resumed != nil {
 		for _, adm := range g.resumed.Pending {
-			pending[adm] = true
+			pending[adm.AdmissionID] = true
 		}
 	}
 	for _, t := range g.open {
@@ -447,7 +454,12 @@ func (s *Server) reconcile(ctx context.Context, agentID string, port AgentPort, 
 		}
 		switch {
 		case m.Role == protocol.RoleUser:
-			users = append(users, m.CreatedAt)
+			// Only messages that were sent bound a turn: a waiting or
+			// cancelled one (in Hermes's queue, or never run) would split
+			// the window of the turn it sits in.
+			if m.State == protocol.StateComplete || m.State == protocol.StateFailed {
+				users = append(users, m.CreatedAt)
+			}
 		case m.State != protocol.StateStreaming:
 			replies = append(replies, m.CreatedAt)
 		}
@@ -501,24 +513,51 @@ func (s *Server) reconcile(ctx context.Context, agentID string, port AgentPort, 
 	}
 }
 
-// dropKnownUserMessages drops user messages already journaled: the
-// translator reports every prompt Hermes lists as pending, Hermelien's own
-// sends too, which were journaled (under the same id) before they were
-// submitted.
-func (s *Server) dropKnownUserMessages(evs []protocol.Event) []protocol.Event {
+// mergeUserMessages passes on the translator's user message upserts that
+// change what is journaled (see hub.mergeUser). The translator reports every
+// prompt Hermes lists as pending, Hermelien's own sends too, which were
+// journaled (under the same id) before they were submitted: their state
+// changes (queued, steering, started, cancelled) are journaled, repeats are
+// not.
+func (s *Server) mergeUserMessages(evs []protocol.Event, sentAt func(id string) (time.Time, bool)) []protocol.Event {
 	out := evs[:0]
 	for _, e := range evs {
 		if e.Type == protocol.TypeMessageUpserted {
 			if v, err := e.Decode(); err == nil {
-				if m, ok := v.(protocol.Message); ok && m.Role == protocol.RoleUser &&
-					(s.hub.hasMessage(m.ID) || (m.ClientID != "" && s.hub.journaledAs(m.ClientID) != "")) {
-					continue
+				if m, ok := v.(protocol.Message); ok && m.Role == protocol.RoleUser {
+					at, sent := sentAt(m.ID)
+					merged, keep := s.hub.mergeUser(m, at, sent)
+					if !keep {
+						continue
+					}
+					e = protocol.MessageUpserted(merged)
 				}
 			}
 		}
 		out = append(out, e)
 	}
 	return out
+}
+
+// settleStaleWaiting completes the journaled waiting messages (queued or
+// steering) that a resume after a gap no longer lists as pending: they ran
+// (or were steered in) while events were missed, say while Hermelien was
+// down, when no translator followed them. As the translator does for the
+// ones it follows, a message gone across a gap counts as sent. Call after
+// the resume's own events are journaled, with the agent's agentRT.mu held.
+func (s *Server) settleStaleWaiting(agentID string, pending []hermes.PendingAdmission) []protocol.Event {
+	listed := map[string]bool{}
+	for _, p := range pending {
+		if p.InputID != "" {
+			listed[p.InputID] = true
+		}
+	}
+	var events []protocol.Event
+	for _, m := range s.hub.staleWaiting(agentID, listed) {
+		m.State, m.CanSteer = protocol.StateComplete, false
+		events = append(events, protocol.MessageUpserted(m))
+	}
+	return events
 }
 
 // backfill journals the latest Bot Chat messages of an agent whose chat is

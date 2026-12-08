@@ -16,8 +16,12 @@ export interface Agent {
 
 export type Role = "user" | "agent";
 
-/** "sending" is client-only (an optimistic message not yet acked); the server never sends it. */
-export type MessageState = "sending" | "streaming" | "complete" | "failed";
+/**
+ * "sending" is client-only (an optimistic message not yet acked); the server never sends it.
+ * "queued", "steering" and "cancelled" are waiting messages (user messages only): held in
+ * Hermes's queue until the current reply ends, not chat bubbles until they become "complete".
+ */
+export type MessageState = "sending" | "streaming" | "complete" | "failed" | "queued" | "steering" | "cancelled";
 
 export interface Message {
   id: string;
@@ -32,6 +36,8 @@ export interface Message {
   createdAt: string;
   /** What the agent did while working on this reply (tool calls), in order. */
   activity?: Step[];
+  /** A waiting message ("queued") Hermes can hand to the running reply. */
+  canSteer?: boolean;
 }
 
 export type StepState = "running" | "done" | "failed" | "pending";
@@ -53,6 +59,8 @@ export type PromptState = "open" | "answered" | "answered_elsewhere" | "expired"
 export type ApprovalChoice = "once" | "always" | "deny";
 /** Result of an answer, carried by its ack. */
 export type AnswerResult = "resolved" | "already_resolved" | "expired";
+/** Result of a queue action, carried by its ack. */
+export type QueueResult = "done" | "started" | "gone" | "unavailable";
 
 /** Something the agent is waiting on the owner for. */
 export interface Prompt {
@@ -212,11 +220,27 @@ export interface TaskActionFrame {
   action: TaskAction;
   text?: string;
 }
+export type QueueAction = "steer" | "cancel";
+/** Steers or cancels a waiting message (`messageId`, a user message in "queued"). */
+export interface QueueActionFrame {
+  t: "queueAction";
+  clientId: string;
+  agentId: string;
+  messageId: string;
+  action: QueueAction;
+}
 /** Asks the server for a pong: is this socket still alive? */
 export interface PingFrame {
   t: "ping";
 }
-export type ClientFrame = HelloFrame | SendFrame | HistoryFrame | AnswerFrame | TaskActionFrame | PingFrame;
+export type ClientFrame =
+  | HelloFrame
+  | SendFrame
+  | HistoryFrame
+  | AnswerFrame
+  | TaskActionFrame
+  | QueueActionFrame
+  | PingFrame;
 
 /** The most UTF-8 bytes a sent message may have (the server refuses more). */
 export const MAX_SEND_BYTES = 64 * 1024;
@@ -233,12 +257,12 @@ export interface SnapshotFrame extends Snapshot {
 export interface LiveFrame extends Live {
   t: "live";
 }
-/** Acks a send (`messageId` set) or an answer (`result` set, `messageId` ""). */
+/** Acks a send (`messageId` set), or an answer or queue action (`result` set, `messageId` ""). */
 export interface AckFrame {
   t: "ack";
   clientId: string;
   messageId: string;
-  result?: AnswerResult;
+  result?: AnswerResult | QueueResult;
 }
 export interface ErrorFrame {
   t: "error";
@@ -257,6 +281,7 @@ export const CLIENT_FRAME_TYPES = [
   "history",
   "answer",
   "task",
+  "queueAction",
   "ping",
 ] as const satisfies readonly ClientFrame["t"][];
 export const SERVER_FRAME_TYPES = [
@@ -283,15 +308,24 @@ const optArr = (v: unknown, ok: (x: unknown) => boolean) =>
   v === undefined || v === null || (Array.isArray(v) && v.every(ok));
 
 const ROLES: readonly string[] = ["user", "agent"];
-const STATES: readonly string[] = ["sending", "streaming", "complete", "failed"];
+const STATES: readonly string[] = ["sending", "streaming", "complete", "failed", "queued", "steering", "cancelled"];
 const STEP_STATES: readonly string[] = ["running", "done", "failed", "pending"];
 const PROMPT_KINDS: readonly string[] = ["approval", "question", "on_computer"];
 const PROMPT_STATES: readonly string[] = ["open", "answered", "answered_elsewhere", "expired", "cancelled"];
 const APPROVAL_CHOICES: readonly string[] = ["once", "always", "deny"];
-const ANSWER_RESULTS: readonly string[] = ["resolved", "already_resolved", "expired"];
+const ACK_RESULTS: readonly string[] = [
+  "resolved",
+  "already_resolved",
+  "expired",
+  "done",
+  "started",
+  "gone",
+  "unavailable",
+];
 const TASK_KINDS: readonly string[] = ["subagent", "process", "turn"];
 const TASK_STATES: readonly string[] = ["running", "needs_you", "done", "failed", "cancelled"];
 const TASK_ACTIONS: readonly string[] = ["stop", "steer"];
+const QUEUE_ACTIONS: readonly string[] = ["steer", "cancel"];
 
 export function isStep(v: unknown): v is Step {
   return (
@@ -331,7 +365,8 @@ export function isMessage(v: unknown): v is Message {
     isStr(v.state) &&
     STATES.includes(v.state) &&
     isStr(v.createdAt) &&
-    (v.activity === undefined || v.activity === null || (Array.isArray(v.activity) && v.activity.every(isStep)))
+    (v.activity === undefined || v.activity === null || (Array.isArray(v.activity) && v.activity.every(isStep))) &&
+    (v.canSteer === undefined || isBool(v.canSteer))
   );
 }
 
@@ -444,7 +479,7 @@ export function parseServerFrame(v: unknown): ServerFrame | null {
     case "ack":
       return isStr(v.clientId) &&
         isStr(v.messageId) &&
-        (v.result === undefined || v.result === null || isOneOf(ANSWER_RESULTS, v.result))
+        (v.result === undefined || v.result === null || isOneOf(ACK_RESULTS, v.result))
         ? (v as unknown as AckFrame)
         : null;
     case "error":
@@ -482,6 +517,10 @@ export function parseClientFrame(v: unknown): ClientFrame | null {
         optStr(v.text) &&
         (v.action !== "steer" || (isStr(v.text) && v.text.trim() !== ""))
         ? (v as unknown as TaskActionFrame)
+        : null;
+    case "queueAction":
+      return isStr(v.clientId) && isStr(v.agentId) && isStr(v.messageId) && isOneOf(QUEUE_ACTIONS, v.action)
+        ? (v as unknown as QueueActionFrame)
         : null;
     case "ping":
       return { t: "ping" };

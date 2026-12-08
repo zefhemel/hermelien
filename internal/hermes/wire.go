@@ -55,14 +55,12 @@ type sessionResumeParams struct {
 }
 
 type sessionResumeResult struct {
-	SessionID       string `json:"session_id"`
-	StoredSessionID string `json:"stored_session_id"`
-	LastSequence    int64  `json:"last_sequence"`
-	ReplayEpoch     string `json:"replay_epoch"`
-	Running         bool   `json:"running"`
-	Pending         []struct {
-		AdmissionID string `json:"admission_id"`
-	} `json:"pending"`
+	SessionID       string             `json:"session_id"`
+	StoredSessionID string             `json:"stored_session_id"`
+	LastSequence    int64              `json:"last_sequence"`
+	ReplayEpoch     string             `json:"replay_epoch"`
+	Running         bool               `json:"running"`
+	Pending         []PendingAdmission `json:"pending"`
 
 	ExecutionGeneration json.RawMessage   `json:"execution_generation"`
 	Prompts             []json.RawMessage `json:"prompts"`       // open controls, shaped like their events' payloads
@@ -133,11 +131,20 @@ type promptSubmitParams struct {
 	SessionID    string `json:"session_id"`
 	Text         string `json:"text"`
 	SubmissionID string `json:"submission_id"`
+	// Queued asks Hermes to wait for a running turn instead of applying the
+	// profile's busy-input mode; an idle session runs it at once.
+	Queued bool `json:"queued,omitempty"`
 }
 
 type promptSubmitResult struct {
 	AdmissionID string `json:"admission_id"`
 	Status      string `json:"status"`
+}
+
+// queueControlParams are the params of prompt.cancel and prompt.steer_queued.
+type queueControlParams struct {
+	SessionID   string `json:"session_id"`
+	AdmissionID string `json:"admission_id"`
 }
 
 type transcriptParams struct {

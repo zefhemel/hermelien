@@ -41,12 +41,11 @@ type Event struct {
 	// The session's state at a resume (KindOpenPrompts only). Gap is set
 	// when events may be missing before it: the first resume since the
 	// agent started (nothing replays what happened while it was down) or
-	// one after a resync. Running and Pending (admission ids) say which
-	// turns the session still runs or queues; a consumer reconciles the
-	// rest with History.
+	// one after a resync. Running and Pending say which turns the session
+	// still runs or queues; a consumer reconciles the rest with History.
 	Gap     bool
 	Running bool
-	Pending []string
+	Pending []PendingAdmission
 }
 
 // RawMessage is one chat bubble of the Bot Chat transcript.
@@ -369,10 +368,10 @@ func (a *Agent) setup(ctx context.Context, c *Conn) error {
 	for _, p := range open {
 		a.rememberQuestions(p)
 	}
-	var pending []string
+	var pending []PendingAdmission
 	for _, p := range res.Pending {
 		if p.AdmissionID != "" {
-			pending = append(pending, p.AdmissionID)
+			pending = append(pending, p)
 		}
 	}
 	a.emit(ctx, Event{
@@ -536,30 +535,40 @@ func (a *Agent) conn(ctx context.Context, not *Conn) (*Conn, string, error) {
 	}
 }
 
-// Submit sends text to the Bot Chat. idempotencyKey (required) becomes
-// Hermes's submission_id: Hermes admits each key once, so Submit safely
-// retries on a new connection when the current one drops, and waits for a
-// connection while disconnected (bounded by ctx).
-func (a *Agent) Submit(ctx context.Context, text string, idempotencyKey string) error {
+// SubmitResult is Hermes's receipt for a submitted message.
+type SubmitResult struct {
+	// AdmissionID identifies the message in Hermes's queue and turn events.
+	AdmissionID string
+	// Queued is true when Hermes put the message behind a running turn
+	// (a session that is idle runs it at once and reports false).
+	Queued bool
+}
+
+// Submit sends text to the Bot Chat, always as a queued send: while a turn
+// runs the message waits its turn, otherwise it runs at once. idempotencyKey
+// (required) becomes Hermes's submission_id: Hermes admits each key once, so
+// Submit safely retries on a new connection when the current one drops, and
+// waits for a connection while disconnected (bounded by ctx).
+func (a *Agent) Submit(ctx context.Context, text string, idempotencyKey string) (SubmitResult, error) {
 	if idempotencyKey == "" {
-		return errors.New("hermes submit: idempotency key required")
+		return SubmitResult{}, errors.New("hermes submit: idempotency key required")
 	}
 	var prev *Conn
 	for {
 		c, sid, err := a.conn(ctx, prev)
 		if err != nil {
-			return fmt.Errorf("hermes submit: %w", err)
+			return SubmitResult{}, fmt.Errorf("hermes submit: %w", err)
 		}
 		var res promptSubmitResult
-		err = c.Call(ctx, "prompt.submit", promptSubmitParams{SessionID: sid, Text: text, SubmissionID: idempotencyKey}, &res)
+		err = c.Call(ctx, "prompt.submit", promptSubmitParams{SessionID: sid, Text: text, SubmissionID: idempotencyKey, Queued: true}, &res)
 		if err == nil {
-			return nil
+			return SubmitResult{AdmissionID: res.AdmissionID, Queued: res.Status == "queued"}, nil
 		}
 		if errors.Is(err, ErrClosed) && ctx.Err() == nil {
 			prev = c
 			continue
 		}
-		return fmt.Errorf("prompt.submit: %w", err)
+		return SubmitResult{}, fmt.Errorf("prompt.submit: %w", err)
 	}
 }
 

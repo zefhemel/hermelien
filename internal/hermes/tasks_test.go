@@ -19,7 +19,7 @@ func TestSubagentsFromRecording(t *testing.T) {
 	s := fakegw.New(rectest.Path(t, recDir+"subagent.jsonl"))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	if err := a.Submit(ctx, "probe", "778c98abc031ecf111150a5c61ea9cc6"); err != nil {
+	if _, err := a.Submit(ctx, "probe", "778c98abc031ecf111150a5c61ea9cc6"); err != nil {
 		t.Fatal(err)
 	}
 	subs, err := a.Subagents(ctx)
@@ -55,7 +55,7 @@ func TestProcessesFromRecording(t *testing.T) {
 	s := fakegw.New(rectest.Path(t, recDir+"process.jsonl"))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	if err := a.Submit(ctx, "probe", "e454a5b57dd55e9ef225ee860ed2f4b0"); err != nil {
+	if _, err := a.Submit(ctx, "probe", "e454a5b57dd55e9ef225ee860ed2f4b0"); err != nil {
 		t.Fatal(err)
 	}
 	collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == "message.complete" })
