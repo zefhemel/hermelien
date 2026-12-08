@@ -12,6 +12,8 @@ import type {
   Live,
   Message,
   Prompt,
+  QueueAction,
+  QueueActionFrame,
   QuestionAnswer,
   Task,
   TaskAction,
@@ -71,6 +73,7 @@ export function resetChat(): void {
   connection.value = "connecting";
   promptSignals.clear();
   taskSignals.clear();
+  upNextSignals.clear();
   requester = null;
 }
 
@@ -83,6 +86,27 @@ function setList(agentId: string, list: Message[]): void {
   const next = new Map(messages.value);
   next.set(agentId, list);
   messages.value = next;
+  const waiting = upNextSignals.get(agentId);
+  if (waiting) waiting.value = waitingOf(list);
+}
+
+const upNextSignals: Map<string, Signal<Message[]>> = new Map();
+
+const waitingOf = (list: Message[]): Message[] =>
+  list.filter((m) => m.role === "user" && (m.state === "queued" || m.state === "steering"));
+
+/**
+ * An agent's waiting messages (user messages Hermes holds in its queue, or is
+ * handing to the running reply), oldest first. They are not in the timeline;
+ * the up next tray shows them. Replaced on every change.
+ */
+export function upNext(agentId: string): Signal<Message[]> {
+  let s = upNextSignals.get(agentId);
+  if (!s) {
+    s = signal(waitingOf(messages.value.get(agentId) ?? []));
+    upNextSignals.set(agentId, s);
+  }
+  return s;
 }
 
 /** Inserts keeping time order; new messages almost always go at the end. */
@@ -253,7 +277,7 @@ export function promptAgents(): string[] {
 // ---- Answers and task actions ------------------------------------------------
 
 /** What the connection offers for frames that are acked by clientId. */
-export type Requester = (f: AnswerFrame | TaskActionFrame) => Promise<AckFrame>;
+export type Requester = (f: AnswerFrame | TaskActionFrame | QueueActionFrame) => Promise<AckFrame>;
 
 let requester: Requester | null = null;
 
@@ -313,7 +337,7 @@ export async function answerPrompt(
   if (a.choice) frame.choice = a.choice;
   else frame.answers = a.answers ?? [];
   const ack = await requester(frame);
-  const result: AnswerResult = ack.result ?? "resolved";
+  const result = (ack.result ?? "resolved") as AnswerResult;
   // The journaled prompt usually arrives before the ack; if it hasn't, show
   // the outcome now (the journaled copy replaces this one when it comes).
   const cur = prompts(p.agentId).value.find((x) => x.id === p.id);
@@ -332,5 +356,16 @@ export async function taskAction(t: Task, action: TaskAction, text?: string): Pr
   if (!requester) throw new Error(OFFLINE_COPY);
   const frame: TaskActionFrame = { t: "task", clientId: newClientId(), taskId: t.id, agentId: t.agentId, action };
   if (action === "steer") frame.text = text ?? "";
+  await requester(frame);
+}
+
+/**
+ * Steers or cancels a waiting message. Rejects with a message fit to show
+ * (offline, or the server's refusal). The state change arrives as an ordinary
+ * message upsert; nothing is resent after a reconnect.
+ */
+export async function queueAction(m: Message, action: QueueAction): Promise<void> {
+  if (!requester) throw new Error(OFFLINE_COPY);
+  const frame: QueueActionFrame = { t: "queueAction", clientId: newClientId(), agentId: m.agentId, messageId: m.id, action };
   await requester(frame);
 }

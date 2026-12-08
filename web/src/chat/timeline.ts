@@ -70,6 +70,8 @@ const ms = (t: string) => {
   return Number.isFinite(v) ? v : 0;
 };
 
+const isHidden = (m: Message) => m.state === "queued" || m.state === "steering" || m.state === "cancelled";
+
 const live = (t: Task) => t.state === "running" || t.state === "needs_you";
 
 /**
@@ -77,7 +79,9 @@ const live = (t: Task) => t.state === "running" || t.state === "needs_you";
  * prompt or ended task that would sit before the first loaded message is left
  * out: its place in the chat is in history not loaded yet.
  */
-export function buildTimeline(msgs: Message[], prompts: Prompt[], tasks: Task[] = []): Item[] {
+export function buildTimeline(all: Message[], prompts: Prompt[], tasks: Task[] = []): Item[] {
+  // Waiting messages live in the up next tray; a cancelled one is gone.
+  const msgs = all.some(isHidden) ? all.filter((m) => !isHidden(m)) : all;
   const shown = tasks.filter((t) => t.kind !== "turn");
   if (prompts.length === 0 && shown.length === 0) return msgs;
   const index = new Map(msgs.map((m, i) => [m.id, i]));

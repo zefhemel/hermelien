@@ -71,6 +71,28 @@ describe("buildTimeline", () => {
   });
 });
 
+describe("buildTimeline waiting messages", () => {
+  const user = (id: string, sec: number, state: Message["state"]): Message => ({ ...msg(id, sec, "user"), state });
+  it("leaves out queued, steering and cancelled messages", () => {
+    const msgs = [
+      msg("a0", 0),
+      user("q1", 1, "queued"),
+      user("s1", 2, "steering"),
+      user("c1", 3, "cancelled"),
+      user("u1", 4, "complete"),
+    ];
+    expect(ids(buildTimeline(msgs, [], []))).toEqual(["a0", "u1"]);
+    expect(ids(buildTimeline(msgs, [prompt("p:1", 5)], [task({ id: "t:1", startedAt: at0(6) })]))).toEqual([
+      "a0",
+      "u1",
+      "p:1",
+      "t:1",
+    ]);
+  });
+});
+
+const at0 = (sec: number) => new Date(Date.UTC(2026, 11, 8, 10, 0, sec)).toISOString();
+
 describe("calibrationKey", () => {
   it("keeps task cards apart from prompt cards", () => {
     const p: Prompt = {

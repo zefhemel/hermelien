@@ -21,6 +21,7 @@ import type {
   ServerFrame,
   Snapshot,
   Task,
+  QueueActionFrame,
   TaskActionFrame,
 } from "../protocol";
 import { MAX_SEND_BYTES, parseServerFrame } from "../protocol";
@@ -54,6 +55,7 @@ import {
   releaseRequester,
   setRequester,
   setStatus,
+  status,
   upsert,
   upsertAgent,
   upsertPrompt,
@@ -177,7 +179,7 @@ export interface Connection {
    * the socket drops before the ack, it is resent (same clientId, so the
    * server handles it once) when the connection comes back, until it times out.
    */
-  request(f: AnswerFrame | TaskActionFrame): Promise<AckFrame>;
+  request(f: AnswerFrame | TaskActionFrame | QueueActionFrame): Promise<AckFrame>;
   /** Reconnects now if not connected (e.g. the app became visible). */
   wake(): void;
   close(): void;
@@ -199,7 +201,7 @@ export const REQUEST_TIMEOUT_MS = 30_000;
 export const REQUEST_TIMEOUT_COPY = "Couldn't send that. Try again.";
 
 interface PendingRequest {
-  frame: AnswerFrame | TaskActionFrame;
+  frame: AnswerFrame | TaskActionFrame | QueueActionFrame;
   resolve: (a: AckFrame) => void;
   reject: (e: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -497,17 +499,18 @@ export function connect(opts: ConnectOptions): Connection {
   open();
 
   /**
-   * Steers still waiting when the socket drops are given up rather than
+   * Steers and waiting-message actions still waiting when the socket drops are given up rather than
    * resent: unlike answers (and stops, which are harmless twice), the server
    * doesn't dedupe them by clientId, so a resend could steer twice.
    */
   function giveUpSteers(): void {
     for (const [id, p] of [...pending]) {
-      if (p.frame.t === "task" && p.frame.action === "steer") settle(id)?.reject(new Error(REQUEST_TIMEOUT_COPY));
+      const steer = p.frame.t === "task" && p.frame.action === "steer";
+      if (steer || p.frame.t === "queueAction") settle(id)?.reject(new Error(REQUEST_TIMEOUT_COPY));
     }
   }
 
-  const request = (frame: AnswerFrame | TaskActionFrame): Promise<AckFrame> => {
+  const request = (frame: AnswerFrame | TaskActionFrame | QueueActionFrame): Promise<AckFrame> => {
     const s = ws;
     if (closed || !isOpen(s)) return Promise.reject(new Error(OFFLINE_COPY));
     const sent = sentOnSocket;
@@ -537,7 +540,8 @@ export function connect(opts: ConnectOptions): Connection {
         clientId,
         role: "user",
         text,
-        state: "sending",
+        // Hermes holds a send made while the agent is busy; show it waiting.
+        state: (status.value.get(agentId) ?? "") !== "" ? "queued" : "sending",
         createdAt: new Date().toISOString(),
       };
       freshIds.add(clientId);
