@@ -169,26 +169,28 @@ func (a *Agent) Answer(ctx context.Context, ans Answer) (AnswerResult, error) {
 		return "", fmt.Errorf("hermes answer: unknown prompt kind %q", ans.Kind)
 	}
 
-	c, sid, err := a.current()
-	if err != nil {
-		return "", err
-	}
 	switch ans.Kind {
 	case PromptApproval:
-		var res promptResponseResult
-		err := c.Call(ctx, "approval.respond", approvalRespondParams{
-			SessionID: sid, ExecutionGeneration: ans.Generation, PromptID: ans.PromptID, Choice: ans.Choice,
-		}, &res)
+		res, err := sessionCall[approvalRespondParams, promptResponseResult](ctx, a, noWait, "approval.respond", func(sid string) approvalRespondParams {
+			return approvalRespondParams{SessionID: sid, ExecutionGeneration: ans.Generation, PromptID: ans.PromptID, Choice: ans.Choice}
+		})
 		return controlResult("approval.respond", res, err)
 	case PromptClarify:
 		qa := ans.Answers[0]
-		var res promptResponseResult
-		err := c.Call(ctx, "clarify.respond", clarifyRespondParams{
-			SessionID: sid, ExecutionGeneration: ans.Generation, PromptID: ans.PromptID,
-			Answer: EncodeClarifyAnswer(qa, a.isMulti(ans.PromptID, qa)),
-		}, &res)
+		res, err := sessionCall[clarifyRespondParams, promptResponseResult](ctx, a, noWait, "clarify.respond", func(sid string) clarifyRespondParams {
+			return clarifyRespondParams{
+				SessionID: sid, ExecutionGeneration: ans.Generation, PromptID: ans.PromptID,
+				Answer: EncodeClarifyAnswer(qa, a.isMulti(ans.PromptID, qa)),
+			}
+		})
 		return controlResult("clarify.respond", res, err)
 	default: // PromptClarifyBatch
+		// Every question is locked on the same connection; clarify.lock
+		// names the request, not the session.
+		c, _, err := a.conn(ctx, noWait, nil)
+		if err != nil {
+			return "", fmt.Errorf("clarify.lock: %w", err)
+		}
 		for _, qa := range ans.Answers {
 			var res clarifyLockResult
 			if err := c.Call(ctx, "clarify.lock", clarifyLockParams{
@@ -209,14 +211,14 @@ func (a *Agent) Answer(ctx context.Context, ans Answer) (AnswerResult, error) {
 	}
 }
 
+// controlResult maps an answer's outcome (err already names method).
 func controlResult(method string, res promptResponseResult, err error) (AnswerResult, error) {
 	if err != nil {
-		switch rpcReason(err) {
-		case "stale_generation":
+		if asRPCError(err).HasReason("stale_generation") {
 			// The turn has ended (the prompt was settled at completion).
 			return AnswerExpired, nil
 		}
-		return "", fmt.Errorf("%s: %w", method, err)
+		return "", err
 	}
 	switch res.Status {
 	case "resolved":
@@ -225,29 +227,6 @@ func controlResult(method string, res promptResponseResult, err error) (AnswerRe
 		return AnswerAlreadyResolved, nil
 	}
 	return "", fmt.Errorf("%s: unexpected status %q", method, res.Status)
-}
-
-// rpcReason is the data.reason of a JSON-RPC error answer ("" otherwise).
-func rpcReason(err error) string {
-	var rpcErr *RPCError
-	if !errors.As(err, &rpcErr) || len(rpcErr.Data) == 0 {
-		return ""
-	}
-	var d struct {
-		Reason string `json:"reason"`
-	}
-	_ = json.Unmarshal(rpcErr.Data, &d)
-	return d.Reason
-}
-
-// current is the ready connection and Bot Chat, without waiting.
-func (a *Agent) current() (*Conn, string, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.cur == nil {
-		return nil, "", ErrNotConnected
-	}
-	return a.cur, a.botChat, nil
 }
 
 // --- remembering what Hermes asked -----------------------------------------

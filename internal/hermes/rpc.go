@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -25,14 +26,36 @@ type Frame struct {
 	Raw    json.RawMessage
 }
 
-// RPCError is a JSON-RPC error answer from the gateway.
+// RPCError is a JSON-RPC error answer from the gateway. Reason is the
+// error's data.reason, which names a refusal ("" when there is none).
 type RPCError struct {
-	Code    int             `json:"code"`
-	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data,omitempty"`
+	Code            int
+	Message, Reason string
 }
 
 func (e *RPCError) Error() string { return fmt.Sprintf("hermes rpc error %d: %s", e.Code, e.Message) }
+
+// HasReason reports whether e is a refusal with one of reasons. A nil e has
+// no reason, so asRPCError(err).HasReason(…) is safe for any err.
+func (e *RPCError) HasReason(reasons ...string) bool {
+	return e != nil && e.Reason != "" && slices.Contains(reasons, e.Reason)
+}
+
+// asRPCError is err's RPCError, or nil when err is not a gateway error answer.
+func asRPCError(err error) *RPCError {
+	var e *RPCError
+	if errors.As(err, &e) {
+		return e
+	}
+	return nil
+}
+
+// wireError is a JSON-RPC error object as sent.
+type wireError struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data"`
+}
 
 // ErrClosed is returned by Call when the connection is gone.
 var ErrClosed = errors.New("hermes connection closed")
@@ -71,7 +94,25 @@ type Conn struct {
 
 type response struct {
 	result json.RawMessage
-	err    error
+	err    *wireError
+}
+
+// decode is the call's outcome: its error answer as an *RPCError, or nil
+// with the result decoded into out (if non-nil).
+func (r response) decode(out any) error {
+	if r.err != nil {
+		var d struct {
+			Reason string `json:"reason"`
+		}
+		_ = json.Unmarshal(r.err.Data, &d)
+		return &RPCError{Code: r.err.Code, Message: r.err.Message, Reason: d.Reason}
+	}
+	if out != nil && len(r.result) > 0 {
+		if err := json.Unmarshal(r.result, out); err != nil {
+			return fmt.Errorf("decode result: %w", err)
+		}
+	}
+	return nil
 }
 
 // Dial connects to the gateway described by ar. It offers all of ar.Protocols
@@ -149,28 +190,14 @@ func (c *Conn) Call(ctx context.Context, method string, params any, out any) err
 	}
 	select {
 	case r := <-ch:
-		if r.err != nil {
-			return r.err
-		}
-		if out != nil && len(r.result) > 0 {
-			if err := json.Unmarshal(r.result, out); err != nil {
-				return fmt.Errorf("decode %s result: %w", method, err)
-			}
-		}
-		return nil
+		return r.decode(out)
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-c.done:
 		// A response may have raced the close.
 		select {
 		case r := <-ch:
-			if r.err != nil {
-				return r.err
-			}
-			if out != nil && len(r.result) > 0 {
-				return json.Unmarshal(r.result, out)
-			}
-			return nil
+			return r.decode(out)
 		default:
 		}
 		return fmt.Errorf("%w: %v", ErrClosed, c.Err())
@@ -211,7 +238,7 @@ type envelope struct {
 	Method string          `json:"method"`
 	Params json.RawMessage `json:"params"`
 	Result json.RawMessage `json:"result"`
-	Error  *RPCError       `json:"error"`
+	Error  *wireError      `json:"error"`
 }
 
 func (c *Conn) readLoop(ctx context.Context) {

@@ -499,14 +499,61 @@ func (a *Agent) clearCur(c *Conn) {
 	a.mu.Unlock()
 }
 
-// conn waits for a ready connection other than not.
-func (a *Agent) conn(ctx context.Context, not *Conn) (*Conn, string, error) {
+// callPolicy is how a session call gets its connection.
+type callPolicy int
+
+const (
+	// noWait uses the ready connection, or fails with ErrNotConnected.
+	noWait callPolicy = iota
+	// waitConn waits for a ready connection (bounded by ctx).
+	waitConn
+	// retryNewConn waits like waitConn, and sends the call again on the next
+	// connection when the current one drops under it. Only for calls Hermes
+	// treats as idempotent.
+	retryNewConn
+)
+
+// noResult discards a call's result, whatever its shape.
+type noResult struct{}
+
+func (*noResult) UnmarshalJSON([]byte) error { return nil }
+
+// sessionCall calls method with the params made for the Bot Chat's session
+// id, on a connection got by pol, and decodes its result. Errors are wrapped
+// as "method: …".
+func sessionCall[P, R any](ctx context.Context, a *Agent, pol callPolicy, method string, params func(sid string) P) (R, error) {
+	var prev *Conn
+	for {
+		var res R
+		c, sid, err := a.conn(ctx, pol, prev)
+		if err != nil {
+			return res, fmt.Errorf("%s: %w", method, err)
+		}
+		err = c.Call(ctx, method, params(sid), &res)
+		if pol == retryNewConn && errors.Is(err, ErrClosed) && ctx.Err() == nil {
+			prev = c
+			continue
+		}
+		if err != nil {
+			return res, fmt.Errorf("%s: %w", method, err)
+		}
+		return res, nil
+	}
+}
+
+// conn is a ready connection other than not, and the Bot Chat's id. With
+// noWait it fails with ErrNotConnected while there is none; otherwise it
+// waits for one.
+func (a *Agent) conn(ctx context.Context, pol callPolicy, not *Conn) (*Conn, string, error) {
 	for {
 		a.mu.Lock()
 		c, id, ch := a.cur, a.botChat, a.curChanged
 		a.mu.Unlock()
 		if c != nil && c != not {
 			return c, id, nil
+		}
+		if pol == noWait {
+			return nil, "", ErrNotConnected
 		}
 		select {
 		case <-ch:
@@ -534,23 +581,13 @@ func (a *Agent) Submit(ctx context.Context, text string, idempotencyKey string) 
 	if idempotencyKey == "" {
 		return SubmitResult{}, errors.New("hermes submit: idempotency key required")
 	}
-	var prev *Conn
-	for {
-		c, sid, err := a.conn(ctx, prev)
-		if err != nil {
-			return SubmitResult{}, fmt.Errorf("hermes submit: %w", err)
-		}
-		var res promptSubmitResult
-		err = c.Call(ctx, "prompt.submit", promptSubmitParams{SessionID: sid, Text: text, SubmissionID: idempotencyKey, Queued: true}, &res)
-		if err == nil {
-			return SubmitResult{AdmissionID: res.AdmissionID, Queued: res.Status == "queued"}, nil
-		}
-		if errors.Is(err, ErrClosed) && ctx.Err() == nil {
-			prev = c
-			continue
-		}
-		return SubmitResult{}, fmt.Errorf("prompt.submit: %w", err)
+	res, err := sessionCall[promptSubmitParams, promptSubmitResult](ctx, a, retryNewConn, "prompt.submit", func(sid string) promptSubmitParams {
+		return promptSubmitParams{SessionID: sid, Text: text, SubmissionID: idempotencyKey, Queued: true}
+	})
+	if err != nil {
+		return SubmitResult{}, err
 	}
+	return SubmitResult{AdmissionID: res.AdmissionID, Queued: res.Status == "queued"}, nil
 }
 
 const (
@@ -570,7 +607,7 @@ func (a *Agent) History(ctx context.Context, before string, limit int) ([]RawMes
 	if limit <= 0 {
 		limit = 50
 	}
-	c, sid, err := a.conn(ctx, nil)
+	c, sid, err := a.conn(ctx, waitConn, nil)
 	if err != nil {
 		return nil, fmt.Errorf("hermes history: %w", err)
 	}

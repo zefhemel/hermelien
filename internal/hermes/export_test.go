@@ -19,7 +19,7 @@ func (a *Agent) PendingServerRequests() int {
 // RoundTrip makes one call on the current connection, so every frame the
 // agent wrote before it has reached the gateway once it returns.
 func (a *Agent) RoundTrip(ctx context.Context) error {
-	c, _, err := a.conn(ctx, nil)
+	c, _, err := a.conn(ctx, waitConn, nil)
 	if err != nil {
 		return err
 	}

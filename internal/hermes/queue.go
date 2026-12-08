@@ -2,9 +2,7 @@ package hermes
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 )
 
 // PendingAdmission is one row of Hermes's prompt queue (a session.info or
@@ -46,56 +44,40 @@ const (
 // CancelQueued removes a waiting message. It is idempotent, so like Submit it
 // retries on a new connection when the current one drops.
 func (a *Agent) CancelQueued(ctx context.Context, admissionID string) (QueueResult, error) {
-	var prev *Conn
-	for {
-		c, sid, err := a.conn(ctx, prev)
-		if err != nil {
-			return "", fmt.Errorf("hermes cancel: %w", err)
-		}
-		err = c.Call(ctx, "prompt.cancel", queueControlParams{SessionID: sid, AdmissionID: admissionID}, nil)
-		if errors.Is(err, ErrClosed) && ctx.Err() == nil {
-			prev = c
-			continue
-		}
-		return queueOutcome("prompt.cancel", err)
-	}
+	_, err := sessionCall[queueControlParams, noResult](ctx, a, retryNewConn, "prompt.cancel", queueControl(admissionID))
+	return queueOutcome(err)
 }
 
 // SteerQueued hands a waiting message to the running turn. It is sent once: a
 // steer whose answer was lost with the connection may or may not have landed,
 // so it reports QueueUnavailable rather than risk a second send.
 func (a *Agent) SteerQueued(ctx context.Context, admissionID string) (QueueResult, error) {
-	c, sid, err := a.conn(ctx, nil)
-	if err != nil {
-		return "", fmt.Errorf("hermes steer: %w", err)
-	}
-	err = c.Call(ctx, "prompt.steer_queued", queueControlParams{SessionID: sid, AdmissionID: admissionID}, nil)
+	_, err := sessionCall[queueControlParams, noResult](ctx, a, waitConn, "prompt.steer_queued", queueControl(admissionID))
 	if errors.Is(err, ErrClosed) {
 		return QueueUnavailable, nil
 	}
-	return queueOutcome("prompt.steer_queued", err)
+	return queueOutcome(err)
+}
+
+func queueControl(admissionID string) func(sid string) queueControlParams {
+	return func(sid string) queueControlParams {
+		return queueControlParams{SessionID: sid, AdmissionID: admissionID}
+	}
 }
 
 // queueOutcome maps a call's error to a QueueResult. Hermes refuses with a
 // JSON-RPC error whose data.reason names the refusal.
-func queueOutcome(method string, err error) (QueueResult, error) {
-	if err == nil {
+func queueOutcome(err error) (QueueResult, error) {
+	rpc := asRPCError(err)
+	switch {
+	case err == nil:
 		return QueueDone, nil
+	case rpc.HasReason("admission_started"):
+		return QueueStarted, nil
+	case rpc.HasReason("not_found"):
+		return QueueGone, nil
+	case rpc.HasReason("steer_unavailable", "session_idle", "unsupported_control"):
+		return QueueUnavailable, nil
 	}
-	var rpc *RPCError
-	if errors.As(err, &rpc) {
-		var d struct {
-			Reason string `json:"reason"`
-		}
-		_ = json.Unmarshal(rpc.Data, &d)
-		switch d.Reason {
-		case "admission_started":
-			return QueueStarted, nil
-		case "not_found":
-			return QueueGone, nil
-		case "steer_unavailable", "session_idle", "unsupported_control":
-			return QueueUnavailable, nil
-		}
-	}
-	return "", fmt.Errorf("%s: %w", method, err)
+	return "", err
 }
