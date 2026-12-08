@@ -136,6 +136,20 @@ describe("Composer", () => {
     expect(document.activeElement).not.toBe(ta);
   });
 
+  it("the send button sends without submitting the form (S5: iOS stalls a cold form submission ~40 ms)", () => {
+    const ta = mount();
+    type(ta, "hello");
+    const submits = vi.fn();
+    host.querySelector("form")!.addEventListener("submit", submits);
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    act(() => {
+      host.querySelector<HTMLButtonElement>("button.send")!.dispatchEvent(click);
+    });
+    expect(sent).toEqual(["hello"]);
+    expect(click.defaultPrevented).toBe(true);
+    expect(submits).not.toHaveBeenCalled();
+  });
+
   it("send button is never disabled", () => {
     mount();
     expect(host.querySelector<HTMLButtonElement>("button.send")!.disabled).toBe(false);

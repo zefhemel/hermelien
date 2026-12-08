@@ -284,10 +284,13 @@ export function startQA(opts: QAOptions): QAHandle {
   );
 
   // ---- input-to-paint on sends ---------------------------------------------
-  // When the app's submit handler (the send) finished: a window listener
-  // in the bubble phase runs after the form's own.
+  // When the app's send handler finished: a window listener in the bubble
+  // phase runs after the send button's click handler (or the form's submit).
   let submitted = 0;
   on(window, "submit", (() => { submitted = now(); }) as EventListener);
+  on(window, "click", ((e: MouseEvent) => {
+    if ((e.target as Element | null)?.closest?.("[data-composer] button")) submitted = now();
+  }) as EventListener);
   const measurePaint = (start: number, input: string) => {
     // Breakdown for diagnosis: q = event queued before dispatch, h = the
     // send handler done (tap only), raf = the frame callback.

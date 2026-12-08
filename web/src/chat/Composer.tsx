@@ -7,7 +7,8 @@
 // - On touch-primary devices, until a hardware keyboard has been seen, Enter
 //   inserts a newline and only the send button sends.
 // The send button is never disabled (offline messages queue in the outbox) and
-// keeps focus in the textarea, so the keyboard stays up after sending.
+// keeps focus in the textarea, so the keyboard stays up after sending. It sends
+// from its click handler; the form's submit is only a fallback.
 
 import type { JSX } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -153,6 +154,13 @@ export function Composer({ onSend, initialText = "", onDraft }: ComposerProps) {
         aria-label="Send"
         // Keep focus (and the keyboard) in the textarea when tapping send.
         onMouseDown={(e) => e.preventDefault()}
+        // Send from the click itself, not through a form submission: on iOS
+        // the browser's submission step (before the submit event) stalls
+        // ~40 ms the first time, which delayed the bubble by two frames.
+        onClick={(e) => {
+          e.preventDefault();
+          send();
+        }}
       >
         <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
           <path fill="currentColor" d="M12 4l7 7-1.4 1.4L13 7.8V20h-2V7.8l-4.6 4.6L5 11z" />
