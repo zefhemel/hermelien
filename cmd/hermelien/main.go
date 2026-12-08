@@ -304,11 +304,7 @@ func setupAgent(ctx context.Context, log *slog.Logger, hermesBin string, info pr
 	if self == nil {
 		return info, avatar
 	}
-	info.Name, info.Title, info.Color, info.Shape = self.Name, self.Title, self.Color, self.Shape
-	avatar = server.Avatar{Data: self.Avatar, MIME: self.AvatarMIME}
-	if info.Name == "" {
-		info.Name = info.ID
-	}
+	info, avatar = profileLook(*self)
 	if !marked && self.ProfileYAML != "" {
 		changed, err := hermes.EnsureBotsMarker(self.ProfileYAML)
 		switch {
@@ -319,6 +315,13 @@ func setupAgent(ctx context.Context, log *slog.Logger, hermesBin string, info pr
 		}
 	}
 	return info, avatar
+}
+
+// profileLook is the header look of a Hermes profile; the server fills in
+// the name when the profile has none.
+func profileLook(p hermes.AgentInfo) (protocol.Agent, server.Avatar) {
+	return protocol.Agent{ID: p.ID, Name: p.Name, Title: p.Title, Color: p.Color, Shape: p.Shape},
+		server.Avatar{Data: p.Avatar, MIME: p.AvatarMIME}
 }
 
 // botEditor edits bot settings through Hermes and reads the header look the
@@ -332,8 +335,8 @@ func (b botEditor) Look(ctx context.Context, agentID string) (protocol.Agent, se
 	}
 	for _, p := range profiles {
 		if p.ID == agentID {
-			a := protocol.Agent{ID: agentID, Name: p.Name, Title: p.Title, Color: p.Color, Shape: p.Shape}
-			return a, server.Avatar{Data: p.Avatar, MIME: p.AvatarMIME}, nil
+			a, av := profileLook(p)
+			return a, av, nil
 		}
 	}
 	return protocol.Agent{}, server.Avatar{}, fmt.Errorf("no hermes profile %q", agentID)

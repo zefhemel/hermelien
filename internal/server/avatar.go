@@ -23,9 +23,7 @@ func (a Avatar) URL(id string) string {
 
 // serveAvatar answers GET /api/agents/{id}/avatar.
 func (s *Server) serveAvatar(w http.ResponseWriter, r *http.Request) {
-	s.lookMu.RLock()
-	a, ok := s.cfg.AgentAvatars[r.PathValue("id")]
-	s.lookMu.RUnlock()
+	a, ok := s.looks.avatar(r.PathValue("id"))
 	if !ok || len(a.Data) == 0 {
 		http.NotFound(w, r)
 		return

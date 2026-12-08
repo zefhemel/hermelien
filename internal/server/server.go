@@ -66,8 +66,8 @@ type Config struct {
 	StaticDir string
 	QA        bool // enables /debug/metrics
 
-	// AgentInfo describes the agents (name, title, avatar) by id. Agents
-	// without an entry are shown by id.
+	// AgentInfo describes the agents (name, title, avatar) by id, as the
+	// initial looks (read once by New). Agents without an entry are shown by id.
 	AgentInfo map[string]protocol.Agent
 	// AgentAvatars are the agents' pictures by id, served at Avatar.URL.
 	AgentAvatars map[string]Avatar
@@ -127,7 +127,7 @@ type Server struct {
 
 	etags sync.Map // static file name -> ETag (files without a mod time)
 
-	lookMu sync.RWMutex // guards cfg.AgentInfo and cfg.AgentAvatars after startup
+	looks looks // agent names, colours and pictures; Config is read-only after New
 
 	metricsMu sync.Mutex
 	metrics   []metricsBatch // oldest first
@@ -150,6 +150,7 @@ func New(cfg Config, ports map[string]AgentPort, j *journal.Journal) *Server {
 			s.agents[id] = newAgent(id, port)
 		}
 	}
+	s.looks.seed(cfg, s.agents)
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	snap, err := s.hub.load()
 	if err != nil {
@@ -259,11 +260,7 @@ func (s *Server) startup() error {
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
-		want := s.cfg.AgentInfo[id]
-		want.ID = id
-		if want.Name == "" {
-			want.Name = id
-		}
+		want := s.looks.get(id)
 		want.Status, want.Unread = "", 0
 		got, ok := have[id]
 		if !ok || got.Name != want.Name || got.Title != want.Title || got.Avatar != want.Avatar || got.Color != want.Color || got.Shape != want.Shape {

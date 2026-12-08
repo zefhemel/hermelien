@@ -5,11 +5,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"hermelien/internal/protocol"
 )
 
 func TestServeAvatar(t *testing.T) {
 	a := Avatar{Data: []byte("\x89PNG fake"), MIME: "image/png"}
-	s := &Server{cfg: Config{AgentAvatars: map[string]Avatar{"default": a}}}
+	s := &Server{}
+	s.looks.set("default", protocol.Agent{}, &a)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/agents/{id}/avatar", s.serveAvatar)
 

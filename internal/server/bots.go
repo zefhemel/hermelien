@@ -120,31 +120,11 @@ func (s *Server) refreshLook(ctx context.Context, id string) {
 		s.log.Warn("reading the bot's look failed", "agent", id, "err", err)
 		return
 	}
-	a.ID = id
-	if a.Name == "" {
-		a.Name = id
-	}
+	var pic *Avatar
 	if av.Data != nil {
-		a.Avatar = av.URL(id)
+		pic = &av
 	}
-	s.lookMu.Lock()
-	old := s.cfg.AgentInfo[id]
-	changed := old.Name != a.Name || old.Title != a.Title || old.Color != a.Color || old.Shape != a.Shape || old.Avatar != a.Avatar
-	if changed {
-		if s.cfg.AgentInfo == nil {
-			s.cfg.AgentInfo = map[string]protocol.Agent{}
-		}
-		if s.cfg.AgentAvatars == nil {
-			s.cfg.AgentAvatars = map[string]Avatar{}
-		}
-		s.cfg.AgentInfo[id] = a
-		if av.Data != nil {
-			s.cfg.AgentAvatars[id] = av
-		} else {
-			delete(s.cfg.AgentAvatars, id)
-		}
-	}
-	s.lookMu.Unlock()
+	a, changed := s.looks.set(id, a, pic)
 	if !changed {
 		return
 	}
