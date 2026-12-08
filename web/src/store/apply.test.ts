@@ -4,11 +4,11 @@ import {
   applied,
   applyAck,
   applyAgentEvent,
-  applyEvent,
-  applyPromptEvent,
-  applyTaskEvent,
   failSend,
+  messageOf,
+  promptOf,
   replaceOptimistic,
+  taskOf,
 } from "./apply";
 
 const at = (sec: number) => new Date(Date.parse("2026-12-01T00:00:00Z") + sec * 1000).toISOString();
@@ -49,26 +49,24 @@ const statusOf = (agentId: string, s: string): Event => ({ seq: 1, agentId, type
 const promptUpserted = (p: Prompt): Event => ({ seq: 1, agentId: p.agentId, type: "prompt.upserted", data: p });
 const taskUpserted = (t: Task): Event => ({ seq: 1, agentId: t.agentId, type: "task.upserted", data: t });
 
-describe("applyEvent", () => {
-  it("the server's copy replaces the earlier one", () => {
+describe("messageOf", () => {
+  it("is the server's copy of an upserted message", () => {
     const server = msg("s1", 1, { text: "edited" }) as WireMessage;
-    expect(applyEvent(msg("s1", 1), upserted(server))).toEqual(server);
-    expect(applyEvent(undefined, upserted(server))).toEqual(server);
+    expect(messageOf(upserted(server))).toEqual(server);
   });
 
-  it("other events leave a message as it was", () => {
-    const m = msg("s1", 1);
-    expect(applyEvent(m, statusOf("default", "Thinking…"))).toBe(m);
-    expect(applyEvent(undefined, agentUpserted(agent("default")))).toBeUndefined();
+  it("other events carry no message", () => {
+    expect(messageOf(statusOf("default", "Thinking…"))).toBeUndefined();
+    expect(messageOf(agentUpserted(agent("default")))).toBeUndefined();
   });
 
   it("prompts, tasks and agents take their own events", () => {
     const p = prompt("p1");
     const t = task("t1");
-    expect(applyPromptEvent(undefined, promptUpserted(p))).toEqual(p);
-    expect(applyPromptEvent(p, taskUpserted(t))).toBe(p);
-    expect(applyTaskEvent(undefined, taskUpserted(t))).toEqual(t);
-    expect(applyTaskEvent(t, promptUpserted(p))).toBe(t);
+    expect(promptOf(promptUpserted(p))).toEqual(p);
+    expect(promptOf(taskUpserted(t))).toBeUndefined();
+    expect(taskOf(taskUpserted(t))).toEqual(t);
+    expect(taskOf(promptUpserted(p))).toBeUndefined();
     expect(applyAgentEvent(undefined, agentUpserted(agent("a")))).toEqual(agent("a"));
     expect(applyAgentEvent(agent("a"), statusOf("a", "Typing…"))).toEqual(agent("a", "Typing…"));
     // A status for an agent not known yet leaves nothing to store.

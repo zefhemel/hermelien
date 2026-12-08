@@ -6,17 +6,19 @@
 import type { Agent, Event, Message, Prompt, Task } from "../protocol";
 import { timeOf } from "../time";
 
-/** The message an event leaves: the server's copy replaces any earlier one. */
-export function applyEvent(prev: Message | undefined, e: Event): Message | undefined {
-  return e.type === "message.upserted" ? e.data : prev;
+/** The message an event upserts (the server's copy replaces any earlier one), if any. */
+export function messageOf(e: Event): Message | undefined {
+  return e.type === "message.upserted" ? e.data : undefined;
 }
 
-export function applyPromptEvent(prev: Prompt | undefined, e: Event): Prompt | undefined {
-  return e.type === "prompt.upserted" ? e.data : prev;
+/** The prompt an event upserts, if any. */
+export function promptOf(e: Event): Prompt | undefined {
+  return e.type === "prompt.upserted" ? e.data : undefined;
 }
 
-export function applyTaskEvent(prev: Task | undefined, e: Event): Task | undefined {
-  return e.type === "task.upserted" ? e.data : prev;
+/** The task an event upserts, if any. */
+export function taskOf(e: Event): Task | undefined {
+  return e.type === "task.upserted" ? e.data : undefined;
 }
 
 /** The agent an event leaves. A status for an agent not known yet leaves none. */
@@ -40,11 +42,11 @@ export interface Applied {
 export function applied(events: Event[]): Applied {
   const out: Applied = { messages: [], agents: [], statuses: new Map(), prompts: [], tasks: [] };
   for (const e of events) {
-    const m = applyEvent(undefined, e);
+    const m = messageOf(e);
     if (m) out.messages.push(m);
-    const p = applyPromptEvent(undefined, e);
+    const p = promptOf(e);
     if (p) out.prompts.push(p);
-    const t = applyTaskEvent(undefined, e);
+    const t = taskOf(e);
     if (t) out.tasks.push(t);
     if (e.type === "agent.upserted") {
       out.agents.push(e.data);
