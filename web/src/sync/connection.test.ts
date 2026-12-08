@@ -216,6 +216,8 @@ describe("connection", () => {
           createdAt: new Date().toISOString(),
         },
       ],
+      prompts: [],
+      tasks: [],
     });
     await until(async () => (await getCursor(db)) === 900, "snapshot applied");
     await until(() => messages.value.get("default")?.[0]?.id === "s1", "store replaced");

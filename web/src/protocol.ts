@@ -47,6 +47,72 @@ export interface Step {
   durationMs?: number;
 }
 
+export type PromptKind = "approval" | "question" | "on_computer";
+export type PromptState = "open" | "answered" | "answered_elsewhere" | "expired" | "cancelled";
+/** Approval choices, in the order the buttons show them. */
+export type ApprovalChoice = "once" | "always" | "deny";
+/** Result of an answer, carried by its ack. */
+export type AnswerResult = "resolved" | "already_resolved" | "expired";
+
+/** Something the agent is waiting on the owner for. */
+export interface Prompt {
+  id: string;
+  agentId: string;
+  kind: PromptKind;
+  state: PromptState;
+  /** RFC 3339 timestamp. */
+  createdAt: string;
+  /** RFC 3339 timestamp; absent when the agent waits indefinitely or it is unknown. */
+  expiresAt?: string;
+  /** The agent message the prompt belongs to; "" if unknown. */
+  messageId: string;
+  /** Plain-language sentence, e.g. "Hermes wants to delete a folder". */
+  title: string;
+  /** The command or an extra line; may be "". */
+  detail: string;
+  /** The agent's safety check advised against it. */
+  cautious: boolean;
+  /** Approvals: the choices offered, a subset of once|always|deny in that order. */
+  choices?: ApprovalChoice[];
+  /** Questions: the questions asked, in order. */
+  questions?: Question[];
+  /** Human summary of the answer once answered, else "". */
+  answer: string;
+}
+
+export interface Question {
+  id: string;
+  text: string;
+  /** Absent or empty: free text only. */
+  choices?: string[];
+  /** Index of the recommended choice, -1 for none. */
+  recommended: number;
+  /** Several choices may be picked. */
+  multi: boolean;
+}
+
+export type TaskKind = "subagent" | "process" | "turn";
+export type TaskState = "running" | "needs_you" | "done" | "failed" | "cancelled";
+
+/** A piece of background work: a delegated subagent, a background process, or a long turn. */
+export interface Task {
+  id: string;
+  agentId: string;
+  kind: TaskKind;
+  state: TaskState;
+  title: string;
+  summary: string;
+  steps?: Step[];
+  /** RFC 3339 timestamp. */
+  startedAt: string;
+  /** RFC 3339 timestamp; absent while running. */
+  endedAt?: string;
+  canSteer: boolean;
+  canStop: boolean;
+  /** The agent message the task belongs to; "" if unknown. */
+  messageId: string;
+}
+
 export interface AgentStatus {
   status: string;
 }
@@ -67,7 +133,20 @@ export interface AgentStatusEvent extends EventBase {
   type: "agent.status";
   data: AgentStatus;
 }
-export type Event = AgentUpsertedEvent | MessageUpsertedEvent | AgentStatusEvent;
+export interface PromptUpsertedEvent extends EventBase {
+  type: "prompt.upserted";
+  data: Prompt;
+}
+export interface TaskUpsertedEvent extends EventBase {
+  type: "task.upserted";
+  data: Task;
+}
+export type Event =
+  | AgentUpsertedEvent
+  | MessageUpsertedEvent
+  | AgentStatusEvent
+  | PromptUpsertedEvent
+  | TaskUpsertedEvent;
 export type EventType = Event["type"];
 
 /** Streaming text delta; never journaled. */
@@ -78,11 +157,16 @@ export interface Live {
   delta: string;
 }
 
-/** Latest state of every entity; at most the last 200 messages per agent. */
+/**
+ * Latest state of every entity: at most the last 200 messages per agent, the
+ * open prompts, and running tasks plus those that ended within 24 hours.
+ */
 export interface Snapshot {
   cursor: number;
   agents: Agent[];
   messages: Message[];
+  prompts: Prompt[];
+  tasks: Task[];
 }
 
 // Client → server frames.
@@ -102,7 +186,33 @@ export interface HistoryFrame {
   before: string;
   limit: number;
 }
-export type ClientFrame = HelloFrame | SendFrame | HistoryFrame;
+/** Answer to one question: picked choices, free text ("Other"), or skipped. */
+export interface QuestionAnswer {
+  questionId: string;
+  choices?: string[];
+  other?: string;
+  skipped?: boolean;
+}
+/** Answers a prompt: `choice` for an approval, `answers` (one per question, in order) for questions. */
+export interface AnswerFrame {
+  t: "answer";
+  clientId: string;
+  promptId: string;
+  agentId: string;
+  choice?: ApprovalChoice;
+  answers?: QuestionAnswer[];
+}
+export type TaskAction = "stop" | "steer";
+/** Stops a task, or steers it with new instructions (`text`). */
+export interface TaskActionFrame {
+  t: "task";
+  clientId: string;
+  taskId: string;
+  agentId: string;
+  action: TaskAction;
+  text?: string;
+}
+export type ClientFrame = HelloFrame | SendFrame | HistoryFrame | AnswerFrame | TaskActionFrame;
 
 // Server → client frames.
 export interface EventsFrame {
@@ -116,10 +226,12 @@ export interface SnapshotFrame extends Snapshot {
 export interface LiveFrame extends Live {
   t: "live";
 }
+/** Acks a send (`messageId` set) or an answer (`result` set, `messageId` ""). */
 export interface AckFrame {
   t: "ack";
   clientId: string;
   messageId: string;
+  result?: AnswerResult;
 }
 export interface ErrorFrame {
   t: "error";
@@ -128,7 +240,13 @@ export interface ErrorFrame {
 }
 export type ServerFrame = EventsFrame | SnapshotFrame | LiveFrame | AckFrame | ErrorFrame;
 
-export const CLIENT_FRAME_TYPES = ["hello", "send", "history"] as const satisfies readonly ClientFrame["t"][];
+export const CLIENT_FRAME_TYPES = [
+  "hello",
+  "send",
+  "history",
+  "answer",
+  "task",
+] as const satisfies readonly ClientFrame["t"][];
 export const SERVER_FRAME_TYPES = [
   "events",
   "snapshot",
@@ -146,10 +264,21 @@ const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !
 const isStr = (v: unknown): v is string => typeof v === "string";
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const optStr = (v: unknown) => v === undefined || v === null || isStr(v);
+const isBool = (v: unknown): v is boolean => typeof v === "boolean";
+const isOneOf = (list: readonly string[], v: unknown): v is string => isStr(v) && list.includes(v);
+const optArr = (v: unknown, ok: (x: unknown) => boolean) =>
+  v === undefined || v === null || (Array.isArray(v) && v.every(ok));
 
 const ROLES: readonly string[] = ["user", "agent"];
 const STATES: readonly string[] = ["sending", "streaming", "complete", "failed"];
 const STEP_STATES: readonly string[] = ["running", "done", "failed"];
+const PROMPT_KINDS: readonly string[] = ["approval", "question", "on_computer"];
+const PROMPT_STATES: readonly string[] = ["open", "answered", "answered_elsewhere", "expired", "cancelled"];
+const APPROVAL_CHOICES: readonly string[] = ["once", "always", "deny"];
+const ANSWER_RESULTS: readonly string[] = ["resolved", "already_resolved", "expired"];
+const TASK_KINDS: readonly string[] = ["subagent", "process", "turn"];
+const TASK_STATES: readonly string[] = ["running", "needs_you", "done", "failed", "cancelled"];
+const TASK_ACTIONS: readonly string[] = ["stop", "steer"];
 
 export function isStep(v: unknown): v is Step {
   return (
@@ -193,6 +322,61 @@ export function isMessage(v: unknown): v is Message {
   );
 }
 
+export function isQuestion(v: unknown): v is Question {
+  return (
+    isObj(v) &&
+    isStr(v.id) &&
+    isStr(v.text) &&
+    optArr(v.choices, isStr) &&
+    isNum(v.recommended) &&
+    isBool(v.multi)
+  );
+}
+
+export function isPrompt(v: unknown): v is Prompt {
+  return (
+    isObj(v) &&
+    isStr(v.id) &&
+    isStr(v.agentId) &&
+    isOneOf(PROMPT_KINDS, v.kind) &&
+    isOneOf(PROMPT_STATES, v.state) &&
+    isStr(v.createdAt) &&
+    optStr(v.expiresAt) &&
+    isStr(v.messageId) &&
+    isStr(v.title) &&
+    isStr(v.detail) &&
+    isBool(v.cautious) &&
+    optArr(v.choices, (c) => isOneOf(APPROVAL_CHOICES, c)) &&
+    optArr(v.questions, isQuestion) &&
+    isStr(v.answer)
+  );
+}
+
+export function isTask(v: unknown): v is Task {
+  return (
+    isObj(v) &&
+    isStr(v.id) &&
+    isStr(v.agentId) &&
+    isOneOf(TASK_KINDS, v.kind) &&
+    isOneOf(TASK_STATES, v.state) &&
+    isStr(v.title) &&
+    isStr(v.summary) &&
+    optArr(v.steps, isStep) &&
+    isStr(v.startedAt) &&
+    optStr(v.endedAt) &&
+    isBool(v.canSteer) &&
+    isBool(v.canStop) &&
+    isStr(v.messageId)
+  );
+}
+
+const isQuestionAnswer = (v: unknown): v is QuestionAnswer =>
+  isObj(v) &&
+  isStr(v.questionId) &&
+  optArr(v.choices, isStr) &&
+  optStr(v.other) &&
+  (v.skipped === undefined || v.skipped === null || isBool(v.skipped));
+
 const isLive = (v: Obj) => isStr(v.agentId) && isStr(v.messageId) && isNum(v.offset) && isStr(v.delta);
 
 /**
@@ -208,6 +392,10 @@ export function parseEvent(v: unknown): Event | null | undefined {
       return isMessage(v.data) ? (v as unknown as Event) : null;
     case "agent.status":
       return isObj(v.data) && isStr(v.data.status) ? (v as unknown as Event) : null;
+    case "prompt.upserted":
+      return isPrompt(v.data) ? (v as unknown as Event) : null;
+    case "task.upserted":
+      return isTask(v.data) ? (v as unknown as Event) : null;
     default:
       return undefined;
   }
@@ -231,13 +419,21 @@ export function parseServerFrame(v: unknown): ServerFrame | null {
         Array.isArray(v.agents) &&
         v.agents.every(isAgent) &&
         Array.isArray(v.messages) &&
-        v.messages.every(isMessage)
+        v.messages.every(isMessage) &&
+        Array.isArray(v.prompts) &&
+        v.prompts.every(isPrompt) &&
+        Array.isArray(v.tasks) &&
+        v.tasks.every(isTask)
         ? (v as unknown as SnapshotFrame)
         : null;
     case "live":
       return isLive(v) ? (v as unknown as LiveFrame) : null;
     case "ack":
-      return isStr(v.clientId) && isStr(v.messageId) ? (v as unknown as AckFrame) : null;
+      return isStr(v.clientId) &&
+        isStr(v.messageId) &&
+        (v.result === undefined || v.result === null || isOneOf(ANSWER_RESULTS, v.result))
+        ? (v as unknown as AckFrame)
+        : null;
     case "error":
       return isStr(v.message) && optStr(v.clientId) ? (v as unknown as ErrorFrame) : null;
     default:
@@ -254,6 +450,24 @@ export function parseClientFrame(v: unknown): ClientFrame | null {
       return isStr(v.clientId) && isStr(v.agentId) && isStr(v.text) ? (v as unknown as SendFrame) : null;
     case "history":
       return isStr(v.agentId) && isStr(v.before) && isNum(v.limit) ? (v as unknown as HistoryFrame) : null;
+    case "answer": {
+      if (!isStr(v.clientId) || !isStr(v.promptId) || !isStr(v.agentId)) return null;
+      const hasChoice = v.choice !== undefined && v.choice !== null;
+      const hasAnswers = v.answers !== undefined && v.answers !== null;
+      if (hasChoice === hasAnswers) return null; // exactly one of the two
+      if (hasChoice && !isOneOf(APPROVAL_CHOICES, v.choice)) return null;
+      if (hasAnswers && !(Array.isArray(v.answers) && v.answers.every(isQuestionAnswer))) return null;
+      return v as unknown as AnswerFrame;
+    }
+    case "task":
+      return isStr(v.clientId) &&
+        isStr(v.taskId) &&
+        isStr(v.agentId) &&
+        isOneOf(TASK_ACTIONS, v.action) &&
+        optStr(v.text) &&
+        (v.action !== "steer" || (isStr(v.text) && v.text.trim() !== ""))
+        ? (v as unknown as TaskActionFrame)
+        : null;
     default:
       return null;
   }

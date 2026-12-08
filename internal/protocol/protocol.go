@@ -31,6 +31,8 @@ const (
 	TypeAgentUpserted   = "agent.upserted"   // Data: Agent
 	TypeMessageUpserted = "message.upserted" // Data: Message
 	TypeAgentStatus     = "agent.status"     // Data: Status
+	TypePromptUpserted  = "prompt.upserted"  // Data: Prompt
+	TypeTaskUpserted    = "task.upserted"    // Data: Task
 )
 
 // Agent is one Hermes agent (profile) as the app shows it.
@@ -82,6 +84,107 @@ type Step struct {
 	DurationMs int64  `json:"durationMs,omitempty"`
 }
 
+// Prompt kinds.
+const (
+	PromptApproval   = "approval"    // allow or refuse something the agent wants to do
+	PromptQuestion   = "question"    // one or more questions with choices and/or free text
+	PromptOnComputer = "on_computer" // needs the owner at the computer; never answered here
+)
+
+// Prompt states.
+const (
+	PromptOpen              = "open"
+	PromptAnswered          = "answered"           // answered from Hermelien
+	PromptAnsweredElsewhere = "answered_elsewhere" // answered on another device or app
+	PromptExpired           = "expired"            // the agent stopped waiting
+	PromptCancelled         = "cancelled"          // the turn was interrupted or the agent shut down
+)
+
+// Approval choices, in the order the buttons show them.
+const (
+	ChoiceOnce   = "once"
+	ChoiceAlways = "always"
+	ChoiceDeny   = "deny"
+)
+
+// Answer results carried by AckFrame.Result for an answer frame.
+const (
+	ResultResolved        = "resolved"
+	ResultAlreadyResolved = "already_resolved"
+	ResultExpired         = "expired"
+)
+
+// Prompt is something the agent is waiting on the owner for: an approval, a
+// question, or something only possible at the computer.
+type Prompt struct {
+	ID        string     `json:"id"`
+	AgentID   string     `json:"agentId"`
+	Kind      string     `json:"kind"`  // PromptApproval | PromptQuestion | PromptOnComputer
+	State     string     `json:"state"` // PromptOpen | PromptAnswered | ...
+	CreatedAt time.Time  `json:"createdAt"`
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	// MessageID is the agent message the prompt belongs to ("" if unknown).
+	MessageID string `json:"messageId"`
+	// Title is a plain-language sentence, e.g. "Hermes wants to delete a folder".
+	Title string `json:"title"`
+	// Detail is the command or an extra line; may be "".
+	Detail string `json:"detail"`
+	// Cautious is set when the agent's safety check advised against it.
+	Cautious bool `json:"cautious"`
+	// Choices are the approval choices offered: a subset of once|always|deny,
+	// in that order. Approvals only.
+	Choices []string `json:"choices,omitempty"`
+	// Questions are the questions asked, in order. Questions only.
+	Questions []Question `json:"questions,omitempty"`
+	// Answer is a human summary of the answer once answered ("Allowed
+	// once", "red; apple, plum"), else "".
+	Answer string `json:"answer"`
+}
+
+// Question is one question of a question prompt.
+type Question struct {
+	ID      string   `json:"id"`
+	Text    string   `json:"text"`
+	Choices []string `json:"choices,omitempty"` // empty: free text only
+	// Recommended is the index of the recommended choice, -1 for none.
+	Recommended int  `json:"recommended"`
+	Multi       bool `json:"multi"` // several choices may be picked
+}
+
+// Task kinds.
+const (
+	TaskSubagent = "subagent"
+	TaskProcess  = "process"
+	TaskTurn     = "turn"
+)
+
+// Task states.
+const (
+	TaskRunning   = "running"
+	TaskNeedsYou  = "needs_you"
+	TaskDone      = "done"
+	TaskFailed    = "failed"
+	TaskCancelled = "cancelled"
+)
+
+// Task is a piece of background work: a delegated subagent, a background
+// process, or a long turn.
+type Task struct {
+	ID        string     `json:"id"`
+	AgentID   string     `json:"agentId"`
+	Kind      string     `json:"kind"`  // TaskSubagent | TaskProcess | TaskTurn
+	State     string     `json:"state"` // TaskRunning | TaskNeedsYou | ...
+	Title     string     `json:"title"`
+	Summary   string     `json:"summary"`
+	Steps     []Step     `json:"steps,omitempty"`
+	StartedAt time.Time  `json:"startedAt"`
+	EndedAt   *time.Time `json:"endedAt,omitempty"`
+	CanSteer  bool       `json:"canSteer"`
+	CanStop   bool       `json:"canStop"`
+	// MessageID is the agent message the task belongs to ("" if unknown).
+	MessageID string `json:"messageId"`
+}
+
 // Status is the Data of an agent.status event: the agent's one-line status
 // ("Thinking…", "Typing…", or "" when idle).
 type Status struct {
@@ -117,7 +220,13 @@ func AgentStatus(agentID, status string) Event {
 	return newEvent(TypeAgentStatus, agentID, Status{Status: status})
 }
 
-// Decode returns the event's Data as Agent, Message or Status.
+// PromptUpserted returns a prompt.upserted event for p.
+func PromptUpserted(p Prompt) Event { return newEvent(TypePromptUpserted, p.AgentID, p) }
+
+// TaskUpserted returns a task.upserted event for t.
+func TaskUpserted(t Task) Event { return newEvent(TypeTaskUpserted, t.AgentID, t) }
+
+// Decode returns the event's Data as Agent, Message, Status, Prompt or Task.
 func (e Event) Decode() (any, error) {
 	var err error
 	switch e.Type {
@@ -133,15 +242,25 @@ func (e Event) Decode() (any, error) {
 		var s Status
 		err = json.Unmarshal(e.Data, &s)
 		return s, err
+	case TypePromptUpserted:
+		var p Prompt
+		err = json.Unmarshal(e.Data, &p)
+		return p, err
+	case TypeTaskUpserted:
+		var t Task
+		err = json.Unmarshal(e.Data, &t)
+		return t, err
 	}
 	return nil, fmt.Errorf("protocol: unknown event type %q", e.Type)
 }
 
 // EntityID is the id of the entity an event upserts: the agent id for
-// agent.upserted and agent.status, the message id for message.upserted. Later
-// events with the same (Type, EntityID) supersede earlier ones.
+// agent.upserted and agent.status, the entity's own id for message.upserted,
+// prompt.upserted and task.upserted. Later events with the same (Type,
+// EntityID) supersede earlier ones.
 func (e Event) EntityID() string {
-	if e.Type == TypeMessageUpserted {
+	switch e.Type {
+	case TypeMessageUpserted, TypePromptUpserted, TypeTaskUpserted:
 		var m struct {
 			ID string `json:"id"`
 		}
@@ -164,12 +283,15 @@ type Live struct {
 }
 
 // Snapshot is the latest state of every entity, with at most the last 200
-// messages per agent. Sent instead of events when a client's cursor is older
-// than the compacted journal.
+// messages per agent, the open prompts, and the running tasks plus those that
+// ended within the last 24 hours. Sent instead of events when a client's
+// cursor is older than the compacted journal.
 type Snapshot struct {
 	Cursor   int64     `json:"cursor"`
 	Agents   []Agent   `json:"agents"`
 	Messages []Message `json:"messages"`
+	Prompts  []Prompt  `json:"prompts"`
+	Tasks    []Task    `json:"tasks"`
 }
 
 // ---- Frames ----------------------------------------------------------------
@@ -192,6 +314,38 @@ type (
 		Before  string `json:"before"`
 		Limit   int    `json:"limit"`
 	}
+	// AnswerFrame answers a prompt: Choice for an approval (once|always|deny),
+	// Answers (one per question, in order) for a question prompt.
+	AnswerFrame struct {
+		ClientID string           `json:"clientId"`
+		PromptID string           `json:"promptId"`
+		AgentID  string           `json:"agentId"`
+		Choice   string           `json:"choice,omitempty"`
+		Answers  []QuestionAnswer `json:"answers,omitempty"`
+	}
+	// TaskActionFrame stops a task or steers it with new instructions (Text).
+	TaskActionFrame struct {
+		ClientID string `json:"clientId"`
+		TaskID   string `json:"taskId"`
+		AgentID  string `json:"agentId"`
+		Action   string `json:"action"` // TaskActionStop | TaskActionSteer
+		Text     string `json:"text,omitempty"`
+	}
+)
+
+// QuestionAnswer is the answer to one question: the picked choices, free
+// text ("Other"), or skipped.
+type QuestionAnswer struct {
+	QuestionID string   `json:"questionId"`
+	Choices    []string `json:"choices,omitempty"`
+	Other      string   `json:"other,omitempty"`
+	Skipped    bool     `json:"skipped,omitempty"`
+}
+
+// Task actions.
+const (
+	TaskActionStop  = "stop"
+	TaskActionSteer = "steer"
 )
 
 // Server → client frames.
@@ -202,9 +356,12 @@ type (
 	}
 	SnapshotFrame struct{ Snapshot }
 	LiveFrame     struct{ Live }
-	AckFrame      struct {
+	// AckFrame acknowledges a send (MessageID set) or an answer (Result set,
+	// MessageID ""); task actions are acked with neither.
+	AckFrame struct {
 		ClientID  string `json:"clientId"`
 		MessageID string `json:"messageId"`
+		Result    string `json:"result,omitempty"` // ResultResolved | ResultAlreadyResolved | ResultExpired
 	}
 	ErrorFrame struct {
 		ClientID string `json:"clientId,omitempty"`
@@ -244,6 +401,16 @@ func (f HistoryFrame) MarshalJSON() ([]byte, error) {
 	return tagged("history", plain(f))
 }
 
+func (f AnswerFrame) MarshalJSON() ([]byte, error) {
+	type plain AnswerFrame
+	return tagged("answer", plain(f))
+}
+
+func (f TaskActionFrame) MarshalJSON() ([]byte, error) {
+	type plain TaskActionFrame
+	return tagged("task", plain(f))
+}
+
 func (f EventsFrame) MarshalJSON() ([]byte, error) {
 	type plain EventsFrame
 	if f.Events == nil {
@@ -259,6 +426,12 @@ func (f SnapshotFrame) MarshalJSON() ([]byte, error) {
 	}
 	if s.Messages == nil {
 		s.Messages = []Message{}
+	}
+	if s.Prompts == nil {
+		s.Prompts = []Prompt{}
+	}
+	if s.Tasks == nil {
+		s.Tasks = []Task{}
 	}
 	return tagged("snapshot", s)
 }
@@ -284,6 +457,10 @@ func FrameType(v any) string {
 		return "send"
 	case HistoryFrame:
 		return "history"
+	case AnswerFrame:
+		return "answer"
+	case TaskActionFrame:
+		return "task"
 	case EventsFrame:
 		return "events"
 	case SnapshotFrame:
@@ -318,7 +495,7 @@ func decodeInto[T any](b []byte) (T, error) {
 }
 
 // DecodeClientFrame decodes a client → server frame into HelloFrame,
-// SendFrame or HistoryFrame.
+// SendFrame, HistoryFrame, AnswerFrame or TaskActionFrame.
 func DecodeClientFrame(b []byte) (any, error) {
 	t, err := frameTag(b)
 	if err != nil {
@@ -331,6 +508,10 @@ func DecodeClientFrame(b []byte) (any, error) {
 		return decodeInto[SendFrame](b)
 	case "history":
 		return decodeInto[HistoryFrame](b)
+	case "answer":
+		return decodeInto[AnswerFrame](b)
+	case "task":
+		return decodeInto[TaskActionFrame](b)
 	}
 	return nil, fmt.Errorf("protocol: unknown client frame %q", t)
 }

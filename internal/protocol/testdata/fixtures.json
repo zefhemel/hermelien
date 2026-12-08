@@ -4,7 +4,20 @@
     { "t": "hello", "cursor": 42 },
     { "t": "send", "clientId": "c-7f3a", "agentId": "default", "text": "Reply with exactly: pong" },
     { "t": "history", "agentId": "default", "before": "r:229", "limit": 50 },
-    { "t": "history", "agentId": "default", "before": "", "limit": 50 }
+    { "t": "history", "agentId": "default", "before": "", "limit": 50 },
+    { "t": "answer", "clientId": "c-a1", "promptId": "p:3f9c2e7a1b5d4c8e9f0a1b2c3d4e5f60", "agentId": "default", "choice": "once" },
+    {
+      "t": "answer",
+      "clientId": "c-a2",
+      "promptId": "p:srq-7",
+      "agentId": "default",
+      "answers": [
+        { "questionId": "q1", "choices": ["red", "blue"], "other": "plum, \"ripe\"" },
+        { "questionId": "q2", "skipped": true }
+      ]
+    },
+    { "t": "task", "clientId": "c-t1", "taskId": "t:sa-2", "agentId": "default", "action": "stop" },
+    { "t": "task", "clientId": "c-t2", "taskId": "t:sa-2", "agentId": "default", "action": "steer", "text": "Only look at direct flights" }
   ],
   "server": [
     {
@@ -37,6 +50,88 @@
         { "seq": 3, "type": "agent.status", "agentId": "default", "data": { "status": "Typing…" } }
       ]
     },
+    {
+      "t": "events",
+      "cursor": 7,
+      "events": [
+        {
+          "seq": 4,
+          "type": "prompt.upserted",
+          "agentId": "default",
+          "data": {
+            "id": "p:3f9c2e7a1b5d4c8e9f0a1b2c3d4e5f60",
+            "agentId": "default",
+            "kind": "approval",
+            "state": "open",
+            "createdAt": "2026-12-08T09:00:00Z",
+            "expiresAt": "2026-12-08T09:05:00Z",
+            "messageId": "a:0bedcd08f9ed4a6f97b53e124c4dd217",
+            "title": "Hermes wants to delete a folder",
+            "detail": "rm -rf /tmp/hermelien-probe",
+            "cautious": true,
+            "choices": ["once", "deny"],
+            "answer": ""
+          }
+        },
+        {
+          "seq": 5,
+          "type": "prompt.upserted",
+          "agentId": "default",
+          "data": {
+            "id": "p:srq-7",
+            "agentId": "default",
+            "kind": "question",
+            "state": "answered",
+            "createdAt": "2026-12-08T09:01:00Z",
+            "messageId": "",
+            "title": "Hermes has a few questions",
+            "detail": "",
+            "cautious": false,
+            "questions": [
+              { "id": "q1", "text": "Which colours?", "choices": ["red", "green", "blue"], "recommended": 0, "multi": true },
+              { "id": "q2", "text": "Anything else?", "recommended": -1, "multi": false }
+            ],
+            "answer": "red, blue, plum; skipped"
+          }
+        },
+        {
+          "seq": 6,
+          "type": "prompt.upserted",
+          "agentId": "default",
+          "data": {
+            "id": "p:srq-8",
+            "agentId": "default",
+            "kind": "on_computer",
+            "state": "open",
+            "createdAt": "2026-12-08T09:02:00Z",
+            "messageId": "",
+            "title": "Hermes needs your computer password",
+            "detail": "Do this on the computer running Hermes.",
+            "cautious": false,
+            "answer": ""
+          }
+        },
+        {
+          "seq": 7,
+          "type": "task.upserted",
+          "agentId": "default",
+          "data": {
+            "id": "t:sa-2",
+            "agentId": "default",
+            "kind": "subagent",
+            "state": "done",
+            "title": "Find direct flights to Lisbon",
+            "summary": "Found three direct flights.",
+            "steps": [{ "id": "call_9", "tool": "web_search", "detail": "flights AMS LIS", "state": "done", "durationMs": 812 }],
+            "startedAt": "2026-12-08T09:00:30Z",
+            "endedAt": "2026-12-08T09:03:10Z",
+            "canSteer": false,
+            "canStop": false,
+            "messageId": "a:0bedcd08f9ed4a6f97b53e124c4dd217"
+          }
+        }
+      ]
+    },
     { "t": "events", "cursor": 0, "events": [] },
     {
       "t": "snapshot",
@@ -62,11 +157,43 @@
           "state": "streaming",
           "createdAt": "2026-12-08T09:00:00Z"
         }
+      ],
+      "prompts": [
+        {
+          "id": "p:3f9c2e7a1b5d4c8e9f0a1b2c3d4e5f60",
+          "agentId": "default",
+          "kind": "approval",
+          "state": "open",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "expiresAt": "2026-12-08T09:05:00Z",
+          "messageId": "a:0bedcd08f9ed4a6f97b53e124c4dd217",
+          "title": "Hermes wants to run a command that needs your OK",
+          "detail": "chmod 777 notes.txt",
+          "cautious": false,
+          "choices": ["once", "always", "deny"],
+          "answer": ""
+        }
+      ],
+      "tasks": [
+        {
+          "id": "t:proc_51",
+          "agentId": "default",
+          "kind": "process",
+          "state": "running",
+          "title": "sleep 30",
+          "summary": "",
+          "startedAt": "2026-12-08T09:00:10Z",
+          "canSteer": false,
+          "canStop": true,
+          "messageId": ""
+        }
       ]
     },
-    { "t": "snapshot", "cursor": 0, "agents": [], "messages": [] },
+    { "t": "snapshot", "cursor": 0, "agents": [], "messages": [], "prompts": [], "tasks": [] },
     { "t": "live", "agentId": "default", "messageId": "a:0bedcd08f9ed4a6f97b53e124c4dd217", "offset": 0, "delta": "po" },
     { "t": "ack", "clientId": "c-7f3a", "messageId": "u:c-7f3a" },
+    { "t": "ack", "clientId": "c-a1", "messageId": "", "result": "resolved" },
+    { "t": "ack", "clientId": "c-a2", "messageId": "", "result": "already_resolved" },
     { "t": "error", "clientId": "c-7f3a", "message": "Couldn't reach Hermes. We'll keep trying." },
     { "t": "error", "message": "Something went wrong. Try again in a moment." }
   ]

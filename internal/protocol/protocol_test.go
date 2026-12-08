@@ -81,12 +81,12 @@ func TestProtocolFixturesRoundTrip(t *testing.T) {
 		}
 	}
 
-	for _, ty := range []string{"hello", "send", "history", "events", "snapshot", "live", "ack", "error"} {
+	for _, ty := range []string{"hello", "send", "history", "answer", "task", "events", "snapshot", "live", "ack", "error"} {
 		if !seen[ty] {
 			t.Errorf("fixtures.json has no %q frame", ty)
 		}
 	}
-	for _, ty := range []string{protocol.TypeAgentUpserted, protocol.TypeMessageUpserted, protocol.TypeAgentStatus} {
+	for _, ty := range []string{protocol.TypeAgentUpserted, protocol.TypeMessageUpserted, protocol.TypeAgentStatus, protocol.TypePromptUpserted, protocol.TypeTaskUpserted} {
 		if !eventTypes[ty] {
 			t.Errorf("fixtures.json has no %q event", ty)
 		}
@@ -119,7 +119,7 @@ func TestEmptyFramesMarshalArrays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jsonEqual(t, []byte(`{"t":"snapshot","cursor":0,"agents":[],"messages":[]}`), b)
+	jsonEqual(t, []byte(`{"t":"snapshot","cursor":0,"agents":[],"messages":[],"prompts":[],"tasks":[]}`), b)
 }
 
 func TestEventConstructorsDecode(t *testing.T) {
@@ -157,5 +157,44 @@ func TestEventConstructorsDecode(t *testing.T) {
 	a := protocol.AgentUpserted(protocol.Agent{ID: "default", Name: "default"})
 	if a.EntityID() != "default" || a.AgentID != "default" {
 		t.Errorf("agent event %+v", a)
+	}
+}
+
+func TestPromptAndTaskEvents(t *testing.T) {
+	exp := time.Date(2026, 12, 8, 9, 5, 0, 0, time.UTC)
+	p := protocol.Prompt{
+		ID: "p:1", AgentID: "default", Kind: protocol.PromptApproval, State: protocol.PromptOpen,
+		CreatedAt: time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC), ExpiresAt: &exp,
+		Title: "Hermes wants to delete a folder", Detail: "rm -rf /tmp/x", Cautious: true,
+		Choices: []string{protocol.ChoiceOnce, protocol.ChoiceDeny},
+	}
+	e := protocol.PromptUpserted(p)
+	if e.Type != protocol.TypePromptUpserted || e.AgentID != "default" || e.EntityID() != "p:1" {
+		t.Fatalf("bad prompt event %+v (entity %q)", e, e.EntityID())
+	}
+	v, err := e.Decode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.(protocol.Prompt); !reflect.DeepEqual(got, p) {
+		t.Errorf("decoded %+v, want %+v", got, p)
+	}
+
+	tk := protocol.Task{
+		ID: "t:1", AgentID: "default", Kind: protocol.TaskSubagent, State: protocol.TaskRunning,
+		Title: "Research flights", StartedAt: time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC),
+		Steps:    []protocol.Step{{ID: "s1", Tool: "web_search", State: protocol.StepRunning}},
+		CanSteer: true, CanStop: true,
+	}
+	e = protocol.TaskUpserted(tk)
+	if e.Type != protocol.TypeTaskUpserted || e.EntityID() != "t:1" {
+		t.Fatalf("bad task event %+v (entity %q)", e, e.EntityID())
+	}
+	v, err = e.Decode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.(protocol.Task); !reflect.DeepEqual(got, tk) {
+		t.Errorf("decoded %+v, want %+v", got, tk)
 	}
 }
