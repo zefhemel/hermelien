@@ -11,7 +11,7 @@ let fetchMock: Mock;
 let qa: QAHandle | null = null;
 
 function posted(): Posted[] {
-  return fetchMock.mock.calls.map(([url, init]) => ({
+  return fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.body).map(([url, init]) => ({
     url: String(url),
     body: JSON.parse(String((init as RequestInit).body)),
   }));
@@ -63,6 +63,40 @@ describe("startQA", () => {
     // Nothing new: nothing posted.
     await vi.advanceTimersByTimeAsync(2000);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes the scenario label from the simulator driver endpoint", async () => {
+    let driver = "";
+    fetchMock.mockImplementation(async (url: string) =>
+      String(url) === "/debug/scenario"
+        ? new Response(JSON.stringify({ scenario: driver }), { status: 200 })
+        : new Response(null, { status: 204 }),
+    );
+    qa = startQA({ endpoint: "/debug/metrics", driver: "/debug/scenario", scenario: () => "default" });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(qa.scenario()).toBe("default"); // empty driver label: unchanged
+    driver = "S2-safari-iphone";
+    await vi.advanceTimersByTimeAsync(500);
+    expect(qa.scenario()).toBe("S2-safari-iphone");
+    qa.record("gap", 4);
+    await vi.advanceTimersByTimeAsync(500);
+    const metrics = posted().filter((p) => p.url === "/debug/metrics");
+    const last = metrics[metrics.length - 1];
+    expect(last.body.scenario).toBe("S2-safari-iphone");
+    expect(last.body.samples.map((x) => [x.k, x.v])).toContainEqual(["gap", 4]);
+  });
+
+  it("shows a QA badge with the build ID and scenario", async () => {
+    qa = startQA({ endpoint: "/debug/metrics", scenario: () => "default", badge: true });
+    const badge = document.querySelector<HTMLElement>("[data-qa-badge]");
+    expect(badge).not.toBeNull();
+    expect(badge!.textContent).toContain(__BUILD_ID__);
+    expect(badge!.textContent).toContain("default");
+    window.__qa!.setScenario("S5-safari-ipad");
+    expect(badge!.textContent).toContain("S5-safari-ipad");
+    qa.stop();
+    qa = null;
+    expect(document.querySelector("[data-qa-badge]")).toBeNull();
   });
 
   it("labels samples with the scenario current when recorded", async () => {

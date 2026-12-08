@@ -41,6 +41,20 @@ export interface QAOptions {
   endpoint: string;
   /** The scenario label when window.__qa.setScenario has not set one. */
   scenario: () => string;
+  /**
+   * Polled every batch for a scenario label set by a driver that can't run
+   * JavaScript in the page (the iOS Simulator): GET → { scenario }. A
+   * non-empty label different from the current one is applied with
+   * setScenario.
+   */
+  driver?: string;
+  /**
+   * Shows a small badge (top right, over the header) with the build ID and
+   * the current scenario: the "hidden QA menu" the simulator screenshots read
+   * the build from. Fixed and pointer-transparent, so it never moves the
+   * layout or takes a tap.
+   */
+  badge?: boolean;
 }
 
 export interface QAHandle {
@@ -148,7 +162,27 @@ export function startQA(opts: QAOptions): QAHandle {
     return posting;
   };
 
-  const timer = setInterval(() => void flush(), BATCH_MS);
+  let polling = false;
+  const pollDriver = async () => {
+    if (!opts.driver || polling || stopped) return;
+    polling = true;
+    try {
+      const res = await fetch(opts.driver, { cache: "no-store" });
+      if (res.ok) {
+        const { scenario: name } = (await res.json()) as { scenario?: string };
+        if (name && name !== override && !stopped) setScenario(name);
+      }
+    } catch {
+      // Server not up: try again next tick.
+    } finally {
+      polling = false;
+    }
+  };
+
+  const timer = setInterval(() => {
+    void pollDriver();
+    void flush();
+  }, BATCH_MS);
   cleanups.push(() => clearInterval(timer));
 
   // ---- visualViewport ------------------------------------------------------
@@ -365,8 +399,27 @@ export function startQA(opts: QAOptions): QAHandle {
   }) as EventListener);
   on(window, "pagehide", (() => void flush()) as EventListener);
 
+  let badgeEl: HTMLElement | null = null;
+  const renderBadge = () => {
+    if (badgeEl) badgeEl.textContent = `${__BUILD_ID__} · ${scenario()}`;
+  };
+  if (opts.badge && typeof document !== "undefined") {
+    badgeEl = document.createElement("div");
+    badgeEl.dataset.qaBadge = "";
+    badgeEl.setAttribute("aria-hidden", "true");
+    badgeEl.style.cssText =
+      "position:fixed;z-index:9999;top:calc(env(safe-area-inset-top,0px) + 2px);right:calc(env(safe-area-inset-right,0px) + 4px);" +
+      "font:10px/1.2 ui-monospace,Menlo,monospace;padding:1px 4px;border-radius:4px;background:rgba(127,127,127,.18);" +
+      "color:inherit;pointer-events:none;max-width:60vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis";
+    document.body.appendChild(badgeEl);
+    renderBadge();
+    const el = badgeEl;
+    cleanups.push(() => el.remove());
+  }
+
   const setScenario = (name: string) => {
     override = name;
+    renderBadge();
     // Start the scenario with fresh baselines so its summary has them.
     lastGap = null;
     lastScrollY = Number.NaN;

@@ -112,6 +112,9 @@ func New(cfg Config, agents map[string]AgentPort, j *journal.Journal) *Server {
 		s.mux.HandleFunc("POST /debug/metrics", s.postMetrics)
 		s.mux.HandleFunc("GET /debug/metrics", s.getMetrics)
 		s.mux.HandleFunc("GET /debug/metrics/summary", s.getMetricsSummary)
+		qs := &qaScenario{}
+		s.mux.HandleFunc("PUT /debug/scenario", qs.put)
+		s.mux.HandleFunc("GET /debug/scenario", qs.get)
 	}
 	s.mux.HandleFunc("/debug/", http.NotFound)
 	s.mux.HandleFunc("/", s.serveStatic)

@@ -17,6 +17,8 @@ function startQA(): Promise<void> {
   qaStarted ??= importWithRecovery(() => import("./qa/metrics")).then(({ startQA: start }) => {
     start({
       endpoint: "/debug/metrics",
+      driver: "/debug/scenario",
+      badge: true,
       scenario: () => new URLSearchParams(location.search).get("scenario") ?? "default",
     });
   });
