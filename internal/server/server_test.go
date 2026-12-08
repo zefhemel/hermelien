@@ -1196,6 +1196,17 @@ func states(ms []protocol.Message) []string {
 	return out
 }
 
+// waitSubmits waits until Hermes got n submits.
+func (e *env) waitSubmits(fa *fakeAgent, n int32) {
+	e.t.Helper()
+	for fa.submits.Load() < n {
+		if e.ctx.Err() != nil {
+			e.t.Fatalf("timed out waiting for %d submits (have %d)", n, fa.submits.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // busy starts a turn (admission T1), so the agent's status is no longer idle.
 func (e *env) busy(fa *fakeAgent) {
 	e.t.Helper()
@@ -1235,9 +1246,7 @@ func TestSendWhileBusyIsQueued(t *testing.T) {
 
 	c.send(protocol.SendFrame{ClientID: "idle1", AgentID: "default", Text: "now"})
 	c.ack("idle1")
-	for fa.submits.Load() < 1 {
-		time.Sleep(5 * time.Millisecond)
-	}
+	e.waitSubmits(fa, 1)
 	if got := states(upsertsOf(t, e.j, "u:idle1")); !reflect.DeepEqual(got, []string{"complete"}) {
 		t.Fatalf("idle send: %q", got)
 	}
@@ -1245,9 +1254,7 @@ func TestSendWhileBusyIsQueued(t *testing.T) {
 	e.busy(fa)
 	c.send(protocol.SendFrame{ClientID: "q1", AgentID: "default", Text: "later"})
 	c.ack("q1")
-	for fa.submits.Load() < 2 {
-		time.Sleep(5 * time.Millisecond)
-	}
+	e.waitSubmits(fa, 2)
 	time.Sleep(50 * time.Millisecond)
 	if got := states(upsertsOf(t, e.j, "u:q1")); !reflect.DeepEqual(got, []string{"queued"}) {
 		t.Fatalf("busy send: %q", got)

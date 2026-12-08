@@ -331,6 +331,9 @@ func (s *Server) pump(ctx context.Context, agentID string, port AgentPort) {
 				s.log.Error("journal append failed", "agent", agentID, "err", err)
 			}
 		}
+		if ev.Kind == hermes.KindOpenPrompts && ev.Gap {
+			s.journalLocked(agentID, s.settleStaleWaiting(agentID, ev.Pending))
+		}
 		for _, l := range live {
 			s.hub.live(l)
 		}
@@ -528,6 +531,27 @@ func (s *Server) mergeUserMessages(evs []protocol.Event) []protocol.Event {
 		out = append(out, e)
 	}
 	return out
+}
+
+// settleStaleWaiting completes the journaled waiting messages (queued or
+// steering) that a resume after a gap no longer lists as pending: they ran
+// (or were steered in) while events were missed, say while Hermelien was
+// down, when no translator followed them. As the translator does for the
+// ones it follows, a message gone across a gap counts as sent. Call after
+// the resume's own events are journaled, with the agent's agentRT.mu held.
+func (s *Server) settleStaleWaiting(agentID string, pending []hermes.PendingAdmission) []protocol.Event {
+	listed := map[string]bool{}
+	for _, p := range pending {
+		if p.InputID != "" {
+			listed[p.InputID] = true
+		}
+	}
+	var events []protocol.Event
+	for _, m := range s.hub.staleWaiting(agentID, listed) {
+		m.State, m.CanSteer = protocol.StateComplete, false
+		events = append(events, protocol.MessageUpserted(m))
+	}
+	return events
 }
 
 // backfill journals the latest Bot Chat messages of an agent whose chat is

@@ -3,6 +3,7 @@ package server
 import (
 	"hash/fnv"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +46,9 @@ type hub struct {
 	// users is every journaled user message as last journaled, by id: a
 	// translator upsert of one is journaled only if it changes its state.
 	users map[string]protocol.Message
+	// cancels are the user messages Hermelien itself cancelled in Hermes's
+	// queue (final: Hermes's later news of them changes nothing).
+	cancels map[string]bool
 	// statuses is each agent's latest journaled status line.
 	statuses map[string]string
 	// agentTexts holds a hash of every finished agent reply's text, per
@@ -85,6 +89,7 @@ func newHub(j *journal.Journal, log *slog.Logger) *hub {
 		agentMsgs: map[string]int{},
 		sends:     map[string]*sendState{},
 		users:     map[string]protocol.Message{},
+		cancels:   map[string]bool{},
 		statuses:  map[string]string{},
 
 		agentTexts: map[string]map[uint64]bool{},
@@ -331,12 +336,40 @@ func (h *hub) userMessage(id string) (protocol.Message, bool) {
 	return m, ok
 }
 
+// cancelledHere records that Hermelien cancelled user message id in Hermes's
+// queue.
+func (h *hub) cancelledHere(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.cancels[id] = true
+}
+
+// staleWaiting lists agentID's user messages journaled queued or steering
+// whose input id (clientId) is not in listed, leaving out sends still being
+// submitted (Hermes may not list them yet).
+func (h *hub) staleWaiting(agentID string, listed map[string]bool) []protocol.Message {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []protocol.Message
+	for _, m := range h.users {
+		if m.AgentID != agentID || (m.State != protocol.StateQueued && m.State != protocol.StateSteering) || listed[m.ClientID] {
+			continue
+		}
+		if st := h.sends[m.ClientID]; st != nil && st.status == sendSubmitting {
+			continue
+		}
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out
+}
+
 // mergeUser decides what of a translator upsert of user message m is
 // journaled. A message the journal lacks is journaled as is. One journaled
-// under another id (a transcript copy), one journaled cancelled (cancelled
-// here: final, whatever Hermes reports after), or one whose state and
-// steerability are unchanged is dropped. Otherwise the journaled message
-// takes the new state and steerability, keeping its text and time.
+// under another id (a transcript copy), one Hermelien cancelled (final,
+// whatever Hermes reports after), or one whose state and steerability are
+// unchanged is dropped. Otherwise the journaled message takes the new state
+// and steerability, keeping its text and time.
 func (h *hub) mergeUser(m protocol.Message) (protocol.Message, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -350,7 +383,7 @@ func (h *hub) mergeUser(m protocol.Message) (protocol.Message, bool) {
 		_, known := h.msgTimes[m.ID]
 		return m, !known
 	}
-	if j.State == protocol.StateCancelled || (j.State == m.State && j.CanSteer == m.CanSteer) {
+	if h.cancels[m.ID] || (j.State == m.State && j.CanSteer == m.CanSteer) {
 		return m, false
 	}
 	j.State, j.CanSteer = m.State, m.CanSteer

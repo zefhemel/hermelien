@@ -378,6 +378,9 @@ func (s *Server) leaveQueue(agentID, id, state string) {
 	if !ok || m.State != protocol.StateQueued {
 		return
 	}
+	if state == protocol.StateCancelled {
+		s.hub.cancelledHere(id)
+	}
 	m.State, m.CanSteer = state, false
 	s.journalLocked(agentID, []protocol.Event{protocol.MessageUpserted(m)})
 }

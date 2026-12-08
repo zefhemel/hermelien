@@ -842,6 +842,12 @@ func TestQueueActionCancel(t *testing.T) {
 	if calls := fa.actionCalls(); !reflect.DeepEqual(calls, []string{"cancel A1"}) {
 		t.Fatalf("calls %q", calls)
 	}
+	// A cancel Hermelien made is final, even against a later "complete".
+	done := got[len(got)-1]
+	done.State = protocol.StateComplete
+	if evs := e.srv.mergeUserMessages([]protocol.Event{protocol.MessageUpserted(done)}); len(evs) != 0 {
+		t.Fatalf("own cancel overridden: %+v", evs)
+	}
 	// Hermes's own news of it changes nothing.
 	e.feed(fa, hev("message.complete", "A1", 0, `{"outcome":"cancelled"}`))
 	e.feed(fa, sessionInfo(true, `{"admission_id":"T1","input_id":"x","status":"started","automation":true,"text":"t"}`))
@@ -909,9 +915,13 @@ func TestQueueActionRefusals(t *testing.T) {
 
 	// Unknown, or not waiting: Hermes is not asked.
 	c.send(queueAction("u1", "u:nope", protocol.QueueActionCancel))
-	c.errorFrame("u1")
+	if x := c.errorFrame("u1"); x.Message != errCopyBadTask {
+		t.Errorf("unknown message: %+v", x)
+	}
 	c.send(queueAction("u2", "a:A1", protocol.QueueActionCancel))
-	c.errorFrame("u2")
+	if x := c.errorFrame("u2"); x.Message != errCopyBadTask {
+		t.Errorf("not a user message: %+v", x)
+	}
 	e.feed(fa, hev("message.complete", "T1", 1, `{"text":"done","status":"complete"}`))
 	e.feed(fa, hev("message.start", "A1", 2, `{}`))
 	e.waitUpserts("u:q1", 3)
@@ -948,5 +958,77 @@ func TestQueueActionIdempotent(t *testing.T) {
 	}
 	if n := len(upsertsOf(t, e.j, "u:q1")); n != 3 {
 		t.Errorf("%d upserts", n)
+	}
+}
+
+// journalUser is a user message as journaled by an earlier run.
+func journalUser(t *testing.T, j *journal.Journal, clientID, state string, at time.Time) {
+	t.Helper()
+	m := protocol.Message{ID: "u:" + clientID, AgentID: "default", ClientID: clientID, Role: protocol.RoleUser,
+		Text: "text of " + clientID, State: state, CreatedAt: at}
+	if _, err := j.Append(protocol.MessageUpserted(m)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// resumeAfterGap is the first resume after a (re)start: Hermes's queue as it
+// is now.
+func resumeAfterGap(rows ...hermes.PendingAdmission) hermes.Event {
+	rows = append([]hermes.PendingAdmission{{AdmissionID: "T1", InputID: "x", Status: "started", Automation: true, Text: "t"}}, rows...)
+	return hermes.Event{Kind: hermes.KindOpenPrompts, Gap: true, Running: true, Pending: rows}
+}
+
+// Messages that waited when Hermelien stopped: the ones Hermes no longer
+// lists ran (or were steered in) meanwhile and are complete; the ones still
+// listed keep waiting and can be cancelled as before.
+func TestRestartSettlesStaleQueued(t *testing.T) {
+	fa := newFakeAgent()
+	at := time.Now().Add(-time.Hour).UTC()
+	e := newActionEnv(t, fa, Config{}, func(j *journal.Journal) {
+		journalUser(t, j, "q-stale", protocol.StateQueued, at)
+		journalUser(t, j, "q-steer", protocol.StateSteering, at.Add(time.Second))
+		journalUser(t, j, "q-live", protocol.StateQueued, at.Add(2*time.Second))
+	})
+	c := e.synced()
+	e.feed(fa, resumeAfterGap(hermes.PendingAdmission{AdmissionID: "A2", InputID: "q-live", Status: "queued", Text: "text of q-live", Controls: []string{"steer"}}))
+
+	for _, id := range []string{"u:q-stale", "u:q-steer"} {
+		got := e.waitUpserts(id, 2)
+		if last := got[len(got)-1]; last.State != protocol.StateComplete || last.Text != "text of "+id[2:] || !last.CreatedAt.Equal(got[0].CreatedAt) {
+			t.Fatalf("%s: %+v", id, last)
+		}
+	}
+	if s := states(e.waitUpserts("u:q-live", 2)); !reflect.DeepEqual(s, []string{"queued", "queued+steer"}) {
+		t.Fatalf("still waiting: %q", s)
+	}
+
+	c.send(queueAction("x1", "u:q-live", protocol.QueueActionCancel))
+	if a := c.ack("x1"); a.Result != protocol.ResultDone {
+		t.Fatalf("ack %+v", a)
+	}
+	if calls := fa.actionCalls(); !reflect.DeepEqual(calls, []string{"cancel A2"}) {
+		t.Fatalf("calls %q", calls)
+	}
+	if s := states(upsertsOf(t, e.j, "u:q-live")); !reflect.DeepEqual(s, []string{"queued", "queued+steer", "cancelled"}) {
+		t.Fatalf("cancelled: %q", s)
+	}
+	for _, id := range []string{"u:q-stale", "u:q-steer"} {
+		if n := len(upsertsOf(t, e.j, id)); n != 2 {
+			t.Errorf("%s: %d upserts", id, n)
+		}
+	}
+}
+
+// A cancelled the translator reported (the row left Hermes's list without a
+// start) is not final: Hermes listing it as started later makes it complete.
+func TestReportedCancelYieldsToComplete(t *testing.T) {
+	fa := newFakeAgent()
+	e := newActionEnv(t, fa, Config{}, func(j *journal.Journal) {
+		journalUser(t, j, "desk-c", protocol.StateCancelled, time.Now().Add(-time.Minute).UTC())
+	})
+	e.feed(fa, resumeAfterGap(hermes.PendingAdmission{AdmissionID: "A3", InputID: "desk-c", Status: "started", Text: "text of desk-c"}))
+	got := e.waitUpserts("u:desk-c", 2)
+	if s := states(got); !reflect.DeepEqual(s, []string{"cancelled", "complete"}) {
+		t.Fatalf("states %q", s)
 	}
 }
