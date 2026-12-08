@@ -3,6 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { computeViewportVars, installViewport, keyboardHeight } from "./viewport";
 
 describe("computeViewportVars", () => {
+  it("never reports a negative viewport height (S12: iPhone landscape with the keyboard reports -32)", () => {
+    const v = computeViewportVars({ height: -32, offsetTop: 0 }, 292);
+    expect(v.vvh).toBe(0);
+    expect(v.keyboard).toBe(292);
+  });
   it("computeViewportVars reports keyboard height", () => {
     expect(computeViewportVars({ height: 400, offsetTop: 0 }, 844)).toEqual({
       vvh: 400,

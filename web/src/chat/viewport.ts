@@ -27,10 +27,14 @@ export function computeViewportVars(
   vv: { height: number; offsetTop: number },
   layoutHeight: number,
 ): ViewportVars {
+  // iOS reports a negative height when the keyboard and its accessory bar
+  // are taller than the layout viewport (iPhone landscape); a negative
+  // --vvh is invalid CSS and the root grew to its whole content height.
+  const height = Math.max(0, vv.height);
   return {
-    vvh: Math.round(vv.height),
+    vvh: Math.round(height),
     top: Math.max(0, Math.round(vv.offsetTop)),
-    keyboard: Math.max(0, Math.round(layoutHeight - vv.height)),
+    keyboard: Math.max(0, Math.round(layoutHeight - height)),
   };
 }
 
