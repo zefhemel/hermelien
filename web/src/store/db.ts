@@ -1,0 +1,284 @@
+// IndexedDB cache: messages per agent, agents, the outbox and sync metadata.
+//
+// The cache is what the app paints from on launch, before the network. Every
+// key carries the agentId (multi-agent everywhere). Media bytes are never
+// stored here (spec: media metadata only).
+
+import { openDB as idbOpen, type DBSchema, type IDBPDatabase, type IDBPTransaction } from "idb";
+import type { Agent, Event, Message, Snapshot } from "../protocol";
+
+export const DB_NAME = "hermelien";
+export const DB_VERSION = 1;
+
+/** A cached message. `ts` is the parsed `createdAt` (ms), used for ordering. */
+export type StoredMessage = Message & { ts: number };
+
+/** A message waiting to be sent. Its optimistic copy lives in `messages` under id = clientId. */
+export interface OutboxItem {
+  clientId: string;
+  agentId: string;
+  text: string;
+  createdAt: string;
+  /** Monotonic queue order. */
+  n: number;
+}
+
+export interface MetaRow {
+  k: string;
+  v: unknown;
+}
+
+interface HermelienDB extends DBSchema {
+  messages: {
+    key: [string, string];
+    value: StoredMessage;
+    indexes: { byAgentTime: [string, number] };
+  };
+  agents: { key: string; value: Agent };
+  outbox: { key: string; value: OutboxItem };
+  meta: { key: string; value: MetaRow };
+}
+
+export type DB = IDBPDatabase<HermelienDB>;
+type StoreName = "messages" | "agents" | "outbox" | "meta";
+type RWTx<S extends StoreName[]> = IDBPTransaction<HermelienDB, S, "readwrite">;
+
+export function openDB(name: string = DB_NAME): Promise<DB> {
+  return idbOpen<HermelienDB>(name, DB_VERSION, {
+    upgrade(db) {
+      const messages = db.createObjectStore("messages", { keyPath: ["agentId", "id"] });
+      // Ordered by parsed time rather than the RFC 3339 string: Go emits a
+      // variable number of fraction digits, which does not sort as text.
+      messages.createIndex("byAgentTime", ["agentId", "ts"]);
+      db.createObjectStore("agents", { keyPath: "id" });
+      db.createObjectStore("outbox", { keyPath: "clientId" });
+      db.createObjectStore("meta", { keyPath: "k" });
+    },
+  });
+}
+
+function timeOf(createdAt: string): number {
+  const t = Date.parse(createdAt);
+  return Number.isFinite(t) ? t : 0;
+}
+
+function toStored(m: Message): StoredMessage {
+  return { ...m, ts: timeOf(m.createdAt) };
+}
+
+export function fromStored(s: StoredMessage): Message {
+  const { ts: _ts, ...m } = s;
+  return m;
+}
+
+function agentRange(agentId: string): IDBKeyRange {
+  return IDBKeyRange.bound([agentId, -Infinity], [agentId, Infinity]);
+}
+
+/** The newest `n` messages of an agent's chat, oldest first. */
+export async function loadRecent(db: DB, agentId: string, n = 50): Promise<Message[]> {
+  const out: Message[] = [];
+  let cur = await db
+    .transaction("messages")
+    .store.index("byAgentTime")
+    .openCursor(agentRange(agentId), "prev");
+  while (cur && out.length < n) {
+    out.push(fromStored(cur.value));
+    cur = await cur.continue();
+  }
+  return out.reverse();
+}
+
+/**
+ * Writes a server message. An optimistic copy stored under its clientId is
+ * dropped once the server's version (with a different id) arrives.
+ */
+async function putServerMessage(tx: RWTx<StoreName[]>, m: Message): Promise<void> {
+  const store = tx.objectStore("messages");
+  if (m.clientId && m.clientId !== m.id) {
+    const key: [string, string] = [m.agentId, m.clientId];
+    if (await store.get(key)) await store.delete(key);
+  }
+  await store.put(toStored(m));
+}
+
+/** Applies journal events and advances the cursor, in one transaction. */
+export async function applyEvents(db: DB, events: Event[], cursor: number): Promise<void> {
+  const tx = db.transaction(["messages", "agents", "meta"], "readwrite");
+  for (const e of events) {
+    switch (e.type) {
+      case "message.upserted":
+        await putServerMessage(tx as RWTx<StoreName[]>, e.data);
+        break;
+      case "agent.upserted":
+        await tx.objectStore("agents").put(e.data);
+        break;
+      case "agent.status": {
+        const agents = tx.objectStore("agents");
+        const a = await agents.get(e.agentId);
+        if (a) await agents.put({ ...a, status: e.data.status });
+        break;
+      }
+    }
+  }
+  await tx.objectStore("meta").put({ k: "cursor", v: cursor });
+  await tx.done;
+}
+
+/**
+ * Replaces the cache with a snapshot (the cursor was older than the server's
+ * compacted journal). Optimistic messages still in the outbox are kept.
+ */
+export async function applySnapshot(db: DB, s: Snapshot): Promise<void> {
+  const tx = db.transaction(["messages", "agents", "outbox", "meta"], "readwrite");
+  const pending = new Set(await tx.objectStore("outbox").getAllKeys());
+  const messages = tx.objectStore("messages");
+  let cur = await messages.openCursor();
+  while (cur) {
+    if (!pending.has(cur.value.id)) await cur.delete();
+    cur = await cur.continue();
+  }
+  const agents = tx.objectStore("agents");
+  await agents.clear();
+  for (const a of s.agents) await agents.put(a);
+  for (const m of s.messages) await putServerMessage(tx as RWTx<StoreName[]>, m);
+  await tx.objectStore("meta").put({ k: "cursor", v: s.cursor });
+  await tx.done;
+}
+
+/**
+ * Removes each agent's oldest messages beyond the newest `perAgent`. Messages
+ * waiting in the outbox are never removed. Returns the number removed.
+ */
+export async function purge(db: DB, perAgent = 2000): Promise<number> {
+  const tx = db.transaction(["messages", "outbox"], "readwrite");
+  const pending = new Set(await tx.objectStore("outbox").getAllKeys());
+  const store = tx.objectStore("messages");
+  const agentIds = new Set((await store.getAllKeys()).map((k) => k[0]));
+  const index = store.index("byAgentTime");
+  let removed = 0;
+  for (const agentId of agentIds) {
+    if ((await index.count(agentRange(agentId))) <= perAgent) continue;
+    let seen = 0;
+    let cur = await index.openCursor(agentRange(agentId), "prev");
+    while (cur) {
+      if (seen < perAgent) seen++;
+      else if (!(cur.value.clientId && pending.has(cur.value.clientId))) {
+        await cur.delete();
+        removed++;
+      }
+      cur = await cur.continue();
+    }
+  }
+  await tx.done;
+  return removed;
+}
+
+/** Runs `purge` in idle time, at least `delayMs` after boot (never during launch). */
+export function schedulePurge(db: DB, delayMs = 10_000): () => void {
+  let idle: number | undefined;
+  const timer = setTimeout(() => {
+    const run = () => void purge(db).catch(() => {});
+    if (typeof requestIdleCallback === "function") idle = requestIdleCallback(run, { timeout: 30_000 });
+    else run();
+  }, delayMs);
+  return () => {
+    clearTimeout(timer);
+    if (idle !== undefined && typeof cancelIdleCallback === "function") cancelIdleCallback(idle);
+  };
+}
+
+/** Asks the browser to keep this origin's storage (spec: after install). */
+export async function requestPersist(): Promise<boolean> {
+  const storage = typeof navigator !== "undefined" ? navigator.storage : undefined;
+  if (!storage?.persist) return false;
+  try {
+    if (await storage.persisted?.()) return true;
+    return await storage.persist();
+  } catch {
+    return false;
+  }
+}
+
+// ---- Outbox ----------------------------------------------------------------
+
+let lastN = 0;
+function nextN(): number {
+  lastN = Math.max(Date.now() * 1000, lastN + 1);
+  return lastN;
+}
+
+/** Queues an optimistic message: the outbox row plus its cached copy, atomically. */
+export async function putOutbox(db: DB, m: Message): Promise<void> {
+  if (!m.clientId) throw new Error("outbox message needs a clientId");
+  const tx = db.transaction(["outbox", "messages"], "readwrite");
+  await tx.objectStore("outbox").put({
+    clientId: m.clientId,
+    agentId: m.agentId,
+    text: m.text,
+    createdAt: m.createdAt,
+    n: nextN(),
+  });
+  await tx.objectStore("messages").put(toStored(m));
+  await tx.done;
+}
+
+/** Outbox rows in the order they were queued. */
+export async function getOutbox(db: DB): Promise<OutboxItem[]> {
+  const rows = await db.getAll("outbox");
+  return rows.sort((a, b) => a.n - b.n);
+}
+
+/**
+ * Handles an `ack`: drops the outbox row and moves the optimistic copy to the
+ * server's id. Returns the acked message, or null for a duplicate/unknown ack.
+ */
+export async function applyAck(
+  db: DB,
+  clientId: string,
+  messageId: string,
+): Promise<{ removedId: string; message: Message } | null> {
+  const tx = db.transaction(["outbox", "messages"], "readwrite");
+  const outbox = tx.objectStore("outbox");
+  const item = await outbox.get(clientId);
+  if (!item) {
+    await tx.done;
+    return null;
+  }
+  await outbox.delete(clientId);
+  const messages = tx.objectStore("messages");
+  const localKey: [string, string] = [item.agentId, clientId];
+  const local = await messages.get(localKey);
+  const server = await messages.get([item.agentId, messageId]);
+  let result: Message;
+  if (server) {
+    result = fromStored(server);
+  } else {
+    const base: Message = local
+      ? fromStored(local)
+      : { id: clientId, agentId: item.agentId, clientId, role: "user", text: item.text, state: "sending", createdAt: item.createdAt };
+    result = { ...base, id: messageId, state: base.state === "sending" ? "complete" : base.state };
+    await messages.put(toStored(result));
+  }
+  if (local && messageId !== clientId) await messages.delete(localKey);
+  await tx.done;
+  return { removedId: clientId, message: result };
+}
+
+// ---- Meta ------------------------------------------------------------------
+
+export async function getMeta<T>(db: DB, k: string): Promise<T | undefined> {
+  return (await db.get("meta", k))?.v as T | undefined;
+}
+
+export async function setMeta(db: DB, k: string, v: unknown): Promise<void> {
+  await db.put("meta", { k, v });
+}
+
+export async function getCursor(db: DB): Promise<number> {
+  return (await getMeta<number>(db, "cursor")) ?? 0;
+}
+
+export async function getAgents(db: DB): Promise<Agent[]> {
+  return db.getAll("agents");
+}
