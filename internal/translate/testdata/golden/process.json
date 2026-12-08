@@ -238,7 +238,7 @@
           "agentId": "default",
           "kind": "process",
           "state": "done",
-          "title": "Running a command in the background",
+          "title": "Ran a command in the background",
           "summary": "Finished",
           "steps": [
             {

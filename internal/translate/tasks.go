@@ -45,6 +45,7 @@ const maxSummary = 280
 // Exact task copy (the client shows it verbatim).
 const (
 	titleProcess      = "Running a command in the background"
+	titleProcessEnded = "Ran a command in the background"
 	titleChecklist    = "Working through a checklist"
 	titleSubagent     = "A helper task"
 	summaryFinished   = "Finished"
@@ -124,7 +125,7 @@ func (t *Translator) applyTask(e hermes.Event) []protocol.Event {
 			}
 			return nil
 		}
-		title := firstLine(p.Goal, maxTitle)
+		title := plainTitle(p.Goal, maxTitle)
 		if title == "" {
 			title = titleSubagent
 		}
@@ -352,7 +353,7 @@ func (t *Translator) wakeUp(admissionID string, payload json.RawMessage) []proto
 		if t.tasks[id] != nil {
 			return nil
 		}
-		title := firstLine(strings.TrimSpace(strings.TrimPrefix(p.DisplayText, "Subagent Task Completed:")), maxTitle)
+		title := plainTitle(strings.TrimSpace(strings.TrimPrefix(p.DisplayText, "Subagent Task Completed:")), maxTitle)
 		if title == "" {
 			title = titleSubagent
 		}
@@ -411,6 +412,9 @@ func (t *Translator) endTask(te *taskEntry, state, summary string) []protocol.Ev
 		finishSteps(te.t.Steps, stepState) // a checklist keeps its own states
 	}
 	te.t.State = state
+	if te.t.Kind == protocol.TaskProcess && te.t.Title == titleProcess {
+		te.t.Title = titleProcessEnded
+	}
 	if summary != "" {
 		te.t.Summary = summary
 	}
@@ -497,10 +501,22 @@ func finishSteps(steps []protocol.Step, state string) {
 	}
 }
 
-// firstLine is the first non-empty line of s, cut to max runes.
-func firstLine(s string, max int) string {
+var (
+	headingMarks = regexp.MustCompile(`^#{1,6}\s+`)
+	strongMarks  = regexp.MustCompile(`\*\*|__`)
+	emphasis     = regexp.MustCompile(`(^|[\s(\[])[*_]([^*_\s](?:[^*_]*[^*_\s])?)[*_]($|[\s.,;:!?)\]])`)
+)
+
+// plainTitle is the first non-empty line of s without its markdown (code
+// spans, emphasis, heading marks), cut to max runes. Agents write goals in
+// markdown; a title shows it as text.
+func plainTitle(s string, max int) string {
 	for _, l := range strings.Split(s, "\n") {
-		if l = strings.TrimSpace(l); l != "" {
+		l = headingMarks.ReplaceAllString(strings.TrimSpace(l), "")
+		l = strings.ReplaceAll(l, "`", "")
+		l = strongMarks.ReplaceAllString(l, "")
+		l = emphasis.ReplaceAllString(l, "$1$2$3")
+		if l = strings.Join(strings.Fields(l), " "); l != "" {
 			return cut(l, max)
 		}
 	}

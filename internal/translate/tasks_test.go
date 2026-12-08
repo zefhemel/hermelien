@@ -294,3 +294,51 @@ func TestReconcileTasks(t *testing.T) {
 		t.Fatalf("want only sa-2 running: %v %v", sub, proc)
 	}
 }
+
+// Task titles are plain text: a goal's markdown (code spans, emphasis,
+// heading marks) is not shown raw.
+func TestTaskTitlesArePlain(t *testing.T) {
+	cases := map[string]string{
+		"Run `sleep 90` with the terminal tool, then report": "Run sleep 90 with the terminal tool, then report",
+		"## **Find** the _cheapest_ flight":                  "Find the cheapest flight",
+		"Rename snake_case_names in `a_b.go`":                "Rename snake_case_names in a_b.go",
+		"Compute 2 * 3 * 4":                                  "Compute 2 * 3 * 4",
+		"``":                                                 "",
+	}
+	for in, want := range cases {
+		if got := plainTitle(in, maxTitle); got != want {
+			t.Errorf("plainTitle(%q) = %q, want %q", in, got, want)
+		}
+	}
+	tr := newTest()
+	evs, _ := tr.Apply(ev("subagent.start", "adm", 3, `{"subagent_id":"sa-1","goal":"Run `+"`sleep 90`"+` with the terminal","delegation_id":"deleg_1"}`))
+	if ts := tasks(t, evs); len(ts) != 1 || ts[0].Title != "Run sleep 90 with the terminal" {
+		t.Fatalf("%+v", ts)
+	}
+	tr = newTest()
+	evs, _ = tr.Apply(ev("message.start", "wake", 4, `{"display_kind":"async_delegation_complete","display_text":"Subagent Task Completed: Count **sheep**","text":"[ASYNC DELEGATION BATCH COMPLETE — deleg_cd34]"}`))
+	if ts := tasks(t, evs); len(ts) != 1 || ts[0].Title != "Count sheep" {
+		t.Fatalf("%+v", ts)
+	}
+	evs, _ = tr.Apply(ev("subagent.start", "adm", 3, `{"subagent_id":"sa-2","goal":"`+"``"+`","delegation_id":"deleg_2"}`))
+	if ts := tasks(t, evs); len(ts) != 1 || ts[0].Title != titleSubagent {
+		t.Fatalf("%+v", ts)
+	}
+}
+
+// A background command that ended no longer says it is running.
+func TestEndedProcessTitle(t *testing.T) {
+	tr := newTest()
+	tr.Apply(ev("tool.complete", "adm", 3, `{"name":"terminal","tool_id":"c1","args":{"background":true,"command":"sleep 20"},"result":"{\"session_id\": \"proc_b3c8\"}"}`))
+	evs, _ := tr.Apply(ev("message.start", "wake", 4, `{"display_kind":"process_complete","display_text":"Background Process Finished: sleep 20","text":"Background process proc_b3c8 completed normally (exit code 0)."}`))
+	if ts := tasks(t, evs); len(ts) != 1 || ts[0].State != protocol.TaskDone || ts[0].Title != "Ran a command in the background" {
+		t.Fatalf("%+v", ts)
+	}
+	tr = newTest()
+	tr.Apply(ev("tool.complete", "adm", 3, `{"name":"terminal","tool_id":"c1","args":{"background":true,"command":"sleep 20"},"result":"{\"session_id\": \"proc_b3c8\"}"}`))
+	tr.ReconcileProcesses(nil)
+	evs = tr.ReconcileProcesses(nil)
+	if ts := tasks(t, evs); len(ts) != 1 || ts[0].State != protocol.TaskDone || ts[0].Title != "Ran a command in the background" {
+		t.Fatalf("reconciled %+v", ts)
+	}
+}
