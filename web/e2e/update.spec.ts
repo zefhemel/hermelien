@@ -77,7 +77,7 @@ test.describe("app updates", () => {
     await net.setOffline(true);
     await page.reload();
     await expectBuild(page, "a");
-    await expect(page.locator("main.list > [data-id]").last()).toBeVisible();
+    await expect(page.locator("main.list .list-content > [data-id]").last()).toBeVisible();
     expect(w.loads).toBe(2);
     expect(w.errors).toEqual([]);
   });
@@ -143,7 +143,7 @@ test.describe("app updates", () => {
     const page = await context.newPage();
     await page.goto("/");
     await expectBuild(page, "b");
-    await expect(page.locator("main.list > [data-id]").last()).toBeVisible();
+    await expect(page.locator("main.list .list-content > [data-id]").last()).toBeVisible();
     const assets = await loadedAssets(page);
     expect(assets.length).toBeGreaterThan(0);
     const b = new Set(precacheManifest("b"));
@@ -177,7 +177,7 @@ test.describe("app updates", () => {
     await net.setOffline(true);
     await page.reload();
     await expectBuild(page, "b");
-    await expect(page.locator("main.list > [data-id]").last()).toBeVisible();
+    await expect(page.locator("main.list .list-content > [data-id]").last()).toBeVisible();
   });
 
   test("U7 two tabs both move to new build without errors", async ({ context, deployment }) => {
@@ -261,7 +261,7 @@ test.describe("app updates", () => {
     await net.setOffline(true);
     await page.reload();
     await expectBuild(page, "a");
-    await expect(page.locator("main.list > [data-id]").last()).toBeVisible();
+    await expect(page.locator("main.list .list-content > [data-id]").last()).toBeVisible();
     expect(w.errors).toEqual([]);
   });
 
@@ -285,7 +285,7 @@ test.describe("app updates", () => {
       )
       .toEqual({ controlled: false, registrations: 0, caches: 0 });
     expect(await builds(page)).toEqual({ page: "a", meta: "a", worker: null });
-    await expect(page.locator("main.list > [data-id]").last()).toBeVisible();
+    await expect(page.locator("main.list .list-content > [data-id]").last()).toBeVisible();
     await page.waitForTimeout(2_000);
     expect(w.loads).toBe(2); // no reload loop
   });
@@ -319,7 +319,7 @@ async function anchorAtBottom(page: Page): Promise<{ id: string; offset: number 
     const lr = list.getBoundingClientRect();
     const cs = getComputedStyle(list);
     const bottom = lr.bottom - parseFloat(cs.paddingBottom || "0");
-    const rows = [...list.querySelectorAll<HTMLElement>(":scope > [data-id]")];
+    const rows = [...list.querySelectorAll<HTMLElement>(".list-content > [data-id]")];
     for (let i = rows.length - 1; i >= 0; i--) {
       const r = rows[i].getBoundingClientRect();
       if (r.top < bottom) return { id: rows[i].dataset.id!, offset: Math.round(r.bottom - bottom) };
