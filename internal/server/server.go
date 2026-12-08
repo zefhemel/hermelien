@@ -105,7 +105,7 @@ type Server struct {
 
 	initSnap protocol.Snapshot
 
-	answers *claims // answer and queueAction frames, handled once per clientId
+	claims *claims // answer and queueAction frames, handled once per clientId
 
 	looks looks // agent names, colours and pictures; Config is read-only after New
 }
@@ -117,7 +117,7 @@ func New(cfg Config, ports map[string]AgentPort, j *journal.Journal) *Server {
 		log = slog.Default()
 	}
 	idx := newMsgIndex()
-	s := &Server{cfg: cfg, agents: map[string]*agent{}, j: j, log: log, hub: newHub(j, log, idx), idx: idx, answers: newClaims()}
+	s := &Server{cfg: cfg, agents: map[string]*agent{}, j: j, log: log, hub: newHub(j, log, idx), idx: idx, claims: newClaims()}
 	for id, port := range ports {
 		if port != nil {
 			s.agents[id] = newAgent(id, port)

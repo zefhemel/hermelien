@@ -77,19 +77,19 @@ func (s *Server) handleAnswer(sess *session, f protocol.AnswerFrame) {
 	if !ok {
 		return
 	}
-	if !s.answers.claim(sess, f.ClientID) {
+	if !s.claims.claim(sess, f.ClientID) {
 		return
 	}
 	ans, err := a.tr.BeginAnswer(f.PromptID, f.Choice, f.Answers)
 	switch {
 	case errors.Is(err, translate.ErrPromptClosed):
-		s.answers.succeed(f.ClientID, string(protocol.ResultAlreadyResolved), "")
+		s.claims.succeed(f.ClientID, string(protocol.ResultAlreadyResolved), "")
 		return
 	case errors.Is(err, translate.ErrPromptUnavailable):
-		s.answers.fail(f.ClientID, errCopyAnswer)
+		s.claims.fail(f.ClientID, errCopyAnswer)
 		return
 	case err != nil:
-		s.answers.fail(f.ClientID, errCopyBadAnswer)
+		s.claims.fail(f.ClientID, errCopyBadAnswer)
 		return
 	}
 
@@ -97,7 +97,7 @@ func (s *Server) handleAnswer(sess *session, f protocol.AnswerFrame) {
 		res, err := a.port.Answer(ctx, ans)
 		if err != nil {
 			a.commit(s, func(tr *translate.Translator) []protocol.Event { return tr.AbortAnswer(f.PromptID) })
-			s.answers.fail(f.ClientID, errCopyAnswer)
+			s.claims.fail(f.ClientID, errCopyAnswer)
 			return err
 		}
 		var events []protocol.Event
@@ -105,7 +105,7 @@ func (s *Server) handleAnswer(sess *session, f protocol.AnswerFrame) {
 			events = tr.FinishAnswer(f.PromptID, res)
 			return events
 		})
-		s.answers.succeed(f.ClientID, string(ackResult(f.PromptID, events, res)), "")
+		s.claims.succeed(f.ClientID, string(ackResult(f.PromptID, events, res)), "")
 		return nil
 	}, "agent", f.AgentID)
 }
@@ -208,20 +208,20 @@ func (s *Server) handleQueueAction(sess *session, f protocol.QueueActionFrame) {
 	if !ok {
 		return
 	}
-	if !s.answers.claim(sess, f.ClientID) {
+	if !s.claims.claim(sess, f.ClientID) {
 		return
 	}
 	admission := a.tr.AdmissionFor(f.MessageID)
 	msg, known := s.idx.userMessage(f.MessageID)
 	switch {
 	case admission == "" || !known || msg.AgentID != f.AgentID:
-		s.answers.fail(f.ClientID, errCopyBadTask)
+		s.claims.fail(f.ClientID, errCopyBadTask)
 		return
 	case msg.State == protocol.StateComplete || msg.State == protocol.StateSteering:
-		s.answers.fail(f.ClientID, errCopyStarted)
+		s.claims.fail(f.ClientID, errCopyStarted)
 		return
 	case msg.State != protocol.StateQueued:
-		s.answers.fail(f.ClientID, errCopyTaskGone)
+		s.claims.fail(f.ClientID, errCopyTaskGone)
 		return
 	}
 
@@ -237,16 +237,16 @@ func (s *Server) handleQueueAction(sess *session, f protocol.QueueActionFrame) {
 		}
 		switch {
 		case err != nil:
-			s.answers.fail(f.ClientID, errCopyTaskAction)
+			s.claims.fail(f.ClientID, errCopyTaskAction)
 		case res == hermes.QueueDone:
 			s.leaveQueue(a, f.MessageID, state)
-			s.answers.succeed(f.ClientID, string(protocol.ResultDone), "")
+			s.claims.succeed(f.ClientID, string(protocol.ResultDone), "")
 		case res == hermes.QueueStarted:
-			s.answers.succeed(f.ClientID, string(protocol.ResultStarted), errCopyStarted)
+			s.claims.succeed(f.ClientID, string(protocol.ResultStarted), errCopyStarted)
 		case res == hermes.QueueGone:
-			s.answers.succeed(f.ClientID, string(protocol.ResultGone), "")
+			s.claims.succeed(f.ClientID, string(protocol.ResultGone), "")
 		default:
-			s.answers.succeed(f.ClientID, string(protocol.ResultUnavailable), errCopyQueueBusy)
+			s.claims.succeed(f.ClientID, string(protocol.ResultUnavailable), errCopyQueueBusy)
 		}
 		return err
 	}, "agent", f.AgentID, "action", f.Action)

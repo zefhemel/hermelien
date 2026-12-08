@@ -29,7 +29,7 @@ func (s *Server) startup() error {
 		want := s.looks.get(id)
 		want.Status, want.Unread = "", 0
 		got, ok := have[id]
-		if !ok || got.Name != want.Name || got.Title != want.Title || got.Avatar != want.Avatar || got.Color != want.Color || got.Shape != want.Shape {
+		if !ok || !sameLook(got, want) {
 			events = append(events, protocol.AgentUpserted(want))
 		} else if got.Status != "" {
 			events = append(events, protocol.AgentStatus(id, ""))

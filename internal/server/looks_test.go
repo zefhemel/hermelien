@@ -82,3 +82,25 @@ func TestLooksSet(t *testing.T) {
 		t.Errorf("unknown: %+v", g)
 	}
 }
+
+func TestSameLookIgnoresStatusAndUnread(t *testing.T) {
+	a := protocol.Agent{ID: "a", Name: "A", Title: "t", Avatar: "/x", Color: "red", Shape: "circle"}
+	b := a
+	b.Status, b.Unread = "working", 3
+	if !sameLook(a, b) {
+		t.Error("status and unread must not count")
+	}
+	for _, change := range []func(*protocol.Agent){
+		func(x *protocol.Agent) { x.Name = "B" },
+		func(x *protocol.Agent) { x.Title = "u" },
+		func(x *protocol.Agent) { x.Avatar = "/y" },
+		func(x *protocol.Agent) { x.Color = "blue" },
+		func(x *protocol.Agent) { x.Shape = "square" },
+	} {
+		c := a
+		change(&c)
+		if sameLook(a, c) {
+			t.Errorf("%+v should differ from %+v", c, a)
+		}
+	}
+}

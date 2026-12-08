@@ -31,7 +31,7 @@ func (l *looks) set(id string, a protocol.Agent, av *Avatar) (protocol.Agent, bo
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	old, had := l.info[id]
-	changed := !had || old.Name != a.Name || old.Title != a.Title || old.Color != a.Color || old.Shape != a.Shape || old.Avatar != a.Avatar
+	changed := !had || !sameLook(old, a)
 	if changed {
 		if l.info == nil {
 			l.info = map[string]protocol.Agent{}
@@ -77,4 +77,10 @@ func (l *looks) seed(cfg Config, agents map[string]*agent) {
 		}
 		l.set(id, cfg.AgentInfo[id], av)
 	}
+}
+
+// sameLook reports whether a and b look the same: name, title, avatar,
+// color and shape (not status or unread).
+func sameLook(a, b protocol.Agent) bool {
+	return a.Name == b.Name && a.Title == b.Title && a.Avatar == b.Avatar && a.Color == b.Color && a.Shape == b.Shape
 }
