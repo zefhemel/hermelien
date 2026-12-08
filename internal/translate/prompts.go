@@ -65,16 +65,23 @@ var (
 )
 
 type promptEntry struct {
-	p      protocol.Prompt
-	src    hermes.OpenPrompt // how to answer it
-	hasSrc bool              // false for a prompt restored from the journal until Hermes lists it
+	p protocol.Prompt
+	// src is how to answer it: nil for a prompt restored from the journal
+	// until Hermes lists it.
+	src *hermes.OpenPrompt
+	// answer is this server's answer in flight, nil if none.
+	answer *inFlight
+}
 
-	answering bool   // an answer from this server is in flight
-	summary   string // its human summary
-	pending   string // a closing state learned while answering ("" none)
+// inFlight is an answer from this server that Hermes has not taken yet.
+type inFlight struct {
+	summary string // its human summary
+	held    string // a closing state learned meanwhile ("" none)
 }
 
 func (pe *promptEntry) open() bool { return pe.p.State == protocol.PromptOpen }
+
+func (pe *promptEntry) ended() bool { return !pe.open() }
 
 // openPrompt shows a prompt Hermes opened (t.mu held). A prompt of a turn
 // (it has an admission) belongs to that turn's message, and a control
@@ -85,17 +92,17 @@ func (t *Translator) openPrompt(e hermes.Event, src hermes.OpenPrompt) []protoco
 	case src.ID == "":
 		return nil
 	case e.AdmissionID != "":
-		return t.addPrompt(src, MessageIDForAdmission(e.AdmissionID), true)
+		return t.addPrompt(src, MessageIDForAdmission(e.AdmissionID))
 	case src.Kind == hermes.PromptApproval || src.Kind == hermes.PromptClarify:
-		return t.addPrompt(src, "", false)
+		return t.addPrompt(src, "")
 	}
-	return t.addPrompt(src, t.activeMessage(), true)
+	return t.addPrompt(src, t.activeMessage())
 }
 
 // promptClosed closes a prompt Hermes no longer has open (t.mu held).
 func (t *Translator) promptClosed(c hermes.PromptClosed) []protocol.Event {
-	pe := t.prompts[PromptID(c.ID)]
-	if pe == nil || !pe.open() {
+	pe, ok := t.prompts.live(PromptID(c.ID))
+	if !ok {
 		return nil
 	}
 	state := cancelState(c.Reason)
@@ -120,11 +127,11 @@ func (t *Translator) resumePrompts(open []hermes.OpenPrompt) []protocol.Event {
 			continue
 		}
 		listed[PromptID(src.ID)] = true
-		events = append(events, t.addPrompt(src, t.activeMessage(), true)...)
+		events = append(events, t.addPrompt(src, t.activeMessage())...)
 	}
-	for _, id := range t.openPromptIDs() {
-		if !listed[id] {
-			events = append(events, t.closePrompt(t.prompts[id], protocol.PromptExpired)...)
+	for _, pe := range t.openPrompts() {
+		if !listed[pe.p.ID] {
+			events = append(events, t.closePrompt(pe, protocol.PromptExpired)...)
 		}
 	}
 	return events
@@ -144,7 +151,7 @@ func cancelState(reason hermes.CloseReason) string {
 // activeMessage is the message of the turn in progress ("" if none): server
 // requests and resume snapshots carry no admission id.
 func (t *Translator) activeMessage() string {
-	if t.latest != "" && t.turns[t.latest] != nil {
+	if _, ok := t.turns.live(t.latest); ok {
 		return MessageIDForAdmission(t.latest)
 	}
 	return ""
@@ -153,16 +160,13 @@ func (t *Translator) activeMessage() string {
 // addPrompt shows a prompt Hermes reports as open. A known prompt is not
 // shown again (a closed one stays closed); one restored from the journal
 // becomes answerable.
-func (t *Translator) addPrompt(src hermes.OpenPrompt, messageID string, hasMessage bool) []protocol.Event {
+func (t *Translator) addPrompt(src hermes.OpenPrompt, messageID string) []protocol.Event {
 	id := PromptID(src.ID)
-	if pe := t.prompts[id]; pe != nil {
-		if pe.open() && !pe.hasSrc {
-			pe.src, pe.hasSrc = src, true
+	if pe, ok := t.prompts.get(id); ok {
+		if pe.open() && pe.src == nil {
+			pe.src = &src
 		}
 		return nil
-	}
-	if !hasMessage {
-		messageID = ""
 	}
 	now := t.now().UTC()
 	p := protocol.Prompt{
@@ -206,9 +210,9 @@ func (t *Translator) addPrompt(src hermes.OpenPrompt, messageID string, hasMessa
 			p.Title = fmt.Sprintf(titleQuestionsFormat, n)
 		}
 	}
-	t.prompts[id] = &promptEntry{p: p, src: src, hasSrc: true}
+	t.prompts.add(id, &promptEntry{p: p, src: &src})
 	events := []protocol.Event{protocol.PromptUpserted(p)}
-	return append(events, t.refreshNeedsYou(messageID)...)
+	return append(events, t.syncNeedsYou(messageID)...)
 }
 
 // approvalChoices are the buttons offered, in button order; "session" is
@@ -272,39 +276,28 @@ func onComputerTitle(src hermes.OpenPrompt) string {
 // closePrompt moves an open prompt to a closed state. While this server's
 // answer is in flight the state is held until the answer's result.
 func (t *Translator) closePrompt(pe *promptEntry, state string) []protocol.Event {
-	if pe.answering {
-		if pe.pending == "" {
-			pe.pending = state
+	if pe.answer != nil {
+		if pe.answer.held == "" {
+			pe.answer.held = state
 		}
 		return nil
 	}
 	pe.p.State = state
-	t.rememberClosed(pe.p.ID)
+	t.prompts.end(pe.p.ID)
 	events := []protocol.Event{protocol.PromptUpserted(pe.p)}
-	return append(events, t.refreshNeedsYou(pe.p.MessageID)...)
+	return append(events, t.syncNeedsYou(pe.p.MessageID)...)
 }
 
-func (t *Translator) rememberClosed(id string) {
-	t.promptOrder = append(t.promptOrder, id)
-	for len(t.promptOrder) > closedPromptMemory {
-		old := t.promptOrder[0]
-		t.promptOrder = t.promptOrder[1:]
-		if pe := t.prompts[old]; pe != nil && !pe.open() {
-			delete(t.prompts, old)
-		}
-	}
-}
-
-// openPromptIDs lists the open prompts in a stable order.
-func (t *Translator) openPromptIDs() []string {
-	var ids []string
-	for id, pe := range t.prompts {
+// openPrompts lists the open prompts in a stable (id) order.
+func (t *Translator) openPrompts() []*promptEntry {
+	var open []*promptEntry
+	for _, pe := range t.prompts.each {
 		if pe.open() {
-			ids = append(ids, id)
+			open = append(open, pe)
 		}
 	}
-	slices.Sort(ids)
-	return ids
+	slices.SortFunc(open, func(a, b *promptEntry) int { return strings.Compare(a.p.ID, b.p.ID) })
+	return open
 }
 
 // openPromptFor reports whether a prompt of the agent message messageID is open.
@@ -312,7 +305,7 @@ func (t *Translator) openPromptFor(messageID string) bool {
 	if messageID == "" {
 		return false
 	}
-	for _, pe := range t.prompts {
+	for _, pe := range t.prompts.each {
 		if pe.open() && pe.p.MessageID == messageID {
 			return true
 		}
@@ -320,42 +313,15 @@ func (t *Translator) openPromptFor(messageID string) bool {
 	return false
 }
 
-// Restore makes the translator aware of prompts and tasks journaled before a
-// restart: open prompts are closed (expired) if the next resume does not list
-// them, and become answerable once it does; running subagent and process
-// tasks keep receiving updates. Running turn (checklist) tasks are ended as
-// failed, like the restart fails their turns' messages: the translator no
-// longer knows the turn, so nothing else would end them (a turn still running
-// starts its task again with its next todo.updated). The returned events
-// journal that. Closed prompts and ended tasks are ignored.
-func (t *Translator) Restore(prompts []protocol.Prompt, tasks []protocol.Task) []protocol.Event {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	var events []protocol.Event
+// restorePrompts follows the open prompts journaled before a restart (see
+// Restore): not answerable until Hermes lists them again.
+func (t *Translator) restorePrompts(prompts []protocol.Prompt) {
 	for _, p := range prompts {
-		if p.State != protocol.PromptOpen || p.AgentID != t.agentID || t.prompts[p.ID] != nil {
+		if _, ok := t.prompts.get(p.ID); ok || p.State != protocol.PromptOpen || p.AgentID != t.agentID {
 			continue
 		}
-		t.prompts[p.ID] = &promptEntry{p: p}
+		t.prompts.add(p.ID, &promptEntry{p: p})
 	}
-	for _, tk := range tasks {
-		if tk.AgentID != t.agentID || t.tasks[tk.ID] != nil {
-			continue
-		}
-		if tk.State != protocol.TaskRunning && tk.State != protocol.TaskNeedsYou {
-			continue
-		}
-		te := restoredTask(tk)
-		if tk.Kind == protocol.TaskTurn {
-			// Not tracked: a later todo.updated of the same turn starts it anew.
-			te.t.State = protocol.TaskRunning
-			ended := t.endTask(te, protocol.TaskFailed, "")
-			events = append(events, ended...)
-			continue
-		}
-		t.addTask(te)
-	}
-	return events
 }
 
 // BeginAnswer checks the owner's answer to a prompt and turns it into the
@@ -367,14 +333,14 @@ func (t *Translator) Restore(prompts []protocol.Prompt, tasks []protocol.Task) [
 func (t *Translator) BeginAnswer(promptID, choice string, answers []protocol.QuestionAnswer) (hermes.Answer, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	pe := t.prompts[promptID]
-	if pe == nil || !pe.open() || pe.answering {
+	pe, ok := t.prompts.live(promptID)
+	if !ok || pe.answer != nil {
 		return hermes.Answer{}, ErrPromptClosed
 	}
 	if pe.p.Kind == protocol.PromptOnComputer {
 		return hermes.Answer{}, fmt.Errorf("%w: answered on the computer", ErrInvalidAnswer)
 	}
-	if !pe.hasSrc {
+	if pe.src == nil {
 		return hermes.Answer{}, ErrPromptUnavailable
 	}
 	ans := hermes.Answer{PromptID: pe.src.ID, Kind: pe.src.Kind, Generation: pe.src.Generation}
@@ -400,7 +366,7 @@ func (t *Translator) BeginAnswer(promptID, choice string, answers []protocol.Que
 	default:
 		return hermes.Answer{}, fmt.Errorf("%w: unknown prompt kind", ErrInvalidAnswer)
 	}
-	pe.answering, pe.summary, pe.pending = true, summary, ""
+	pe.answer = &inFlight{summary: summary}
 	return ans, nil
 }
 
@@ -464,27 +430,19 @@ func questionAnswers(qs []protocol.Question, answers []protocol.QuestionAnswer) 
 func (t *Translator) FinishAnswer(promptID string, res hermes.AnswerResult) []protocol.Event {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	pe := t.prompts[promptID]
-	if pe == nil || !pe.answering {
+	pe, ok := t.prompts.get(promptID)
+	if !ok || pe.answer == nil {
 		return nil
 	}
-	pe.answering = false
-	state := pe.pending
 	switch res {
 	case hermes.AnswerResolved:
-		state = protocol.PromptAnswered
-		pe.p.Answer = pe.summary
+		pe.p.Answer = pe.answer.summary
+		pe.answer.held = "" // answered here, whatever Hermes said meanwhile
+		return t.resolveAnswer(pe, protocol.PromptAnswered)
 	case hermes.AnswerAlreadyResolved:
-		if state == "" {
-			state = protocol.PromptAnsweredElsewhere
-		}
-	default:
-		if state == "" {
-			state = protocol.PromptExpired
-		}
+		return t.resolveAnswer(pe, protocol.PromptAnsweredElsewhere)
 	}
-	pe.pending = ""
-	return t.closePrompt(pe, state)
+	return t.resolveAnswer(pe, protocol.PromptExpired)
 }
 
 // AbortAnswer ends an answer that did not reach Hermes (an error): the
@@ -492,13 +450,22 @@ func (t *Translator) FinishAnswer(promptID string, res hermes.AnswerResult) []pr
 func (t *Translator) AbortAnswer(promptID string) []protocol.Event {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	pe := t.prompts[promptID]
-	if pe == nil || !pe.answering {
+	pe, ok := t.prompts.get(promptID)
+	if !ok || pe.answer == nil {
 		return nil
 	}
-	pe.answering = false
-	state := pe.pending
-	pe.pending = ""
+	return t.resolveAnswer(pe, "")
+}
+
+// resolveAnswer ends the answer in flight of pe and closes the prompt in the
+// state Hermes's events held meanwhile, or else in fallback ("" leaves it
+// open).
+func (t *Translator) resolveAnswer(pe *promptEntry, fallback string) []protocol.Event {
+	state := pe.answer.held
+	pe.answer = nil
+	if state == "" {
+		state = fallback
+	}
 	if state == "" {
 		return nil
 	}

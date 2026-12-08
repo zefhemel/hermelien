@@ -36,7 +36,7 @@ func only(t *testing.T, evs []protocol.Event) protocol.Message {
 
 func wantPhase(t *testing.T, q *inputQueue, id string, p inputPhase) {
 	t.Helper()
-	if in := q.byID[id]; in == nil || in.phase != p {
+	if in, _ := q.inputs.get(id); in == nil || in.phase != p {
 		t.Fatalf("input %q: %+v, want phase %d", id, in, p)
 	}
 }
@@ -232,19 +232,20 @@ func TestInputIgnoredRows(t *testing.T) {
 	if evs := list(q, false, false, auto, kind, row("C", "", "queued", false, "x"), row("D", "d", "queued", false, "  ")); len(evs) != 0 {
 		t.Fatalf("ignored rows emitted %v", evs)
 	}
-	if len(q.byID) != 0 {
-		t.Errorf("followed %v", q.byID)
+	if q.inputs.len() != 0 {
+		t.Errorf("followed %v", q.inputs.byKey)
 	}
 }
 
-// The queue remembers at most inputMemory inputs.
+// The queue remembers at most inputMemory inputs that left the queue (the
+// registry keeps the ones still waiting).
 func TestInputMemoryBound(t *testing.T) {
 	q, _ := queueClock()
 	for i := range inputMemory + 1 {
 		id := fmt.Sprint("i", i)
-		q.add(id, "adm"+id)
+		q.set(q.add(id, "adm"+id), phaseSent)
 	}
-	if len(q.byID) != inputMemory || len(q.byAdmission) != inputMemory || len(q.order) != inputMemory {
-		t.Errorf("remembered %d/%d/%d", len(q.byID), len(q.byAdmission), len(q.order))
+	if q.inputs.len() != inputMemory || len(q.byAdmission) != inputMemory || len(q.inputs.order) != inputMemory {
+		t.Errorf("remembered %d/%d/%d", q.inputs.len(), len(q.byAdmission), len(q.inputs.order))
 	}
 }

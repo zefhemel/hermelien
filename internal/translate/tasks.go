@@ -3,7 +3,6 @@ package translate
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -72,12 +71,14 @@ func (te *taskEntry) running() bool {
 	return te.t.State == protocol.TaskRunning || te.t.State == protocol.TaskNeedsYou
 }
 
+func (te *taskEntry) ended() bool { return !te.running() }
+
 // TaskTarget returns how to act on the task taskID in Hermes.
 func (t *Translator) TaskTarget(taskID string) (TaskTarget, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	te := t.tasks[taskID]
-	if te == nil {
+	te, ok := t.tasks.get(taskID)
+	if !ok {
 		return TaskTarget{}, false
 	}
 	tg := te.target
@@ -89,10 +90,10 @@ func (t *Translator) TaskTarget(taskID string) (TaskTarget, bool) {
 // held).
 func (t *Translator) applySubagent(admissionID string, p hermes.SubagentEvent) []protocol.Event {
 	id := taskPrefix + p.ID
-	te := t.tasks[id]
+	te, known := t.tasks.get(id)
 	switch p.Phase {
 	case hermes.SubagentStarted:
-		if te != nil {
+		if known {
 			if te.delegation == "" {
 				te.delegation = p.DelegationID
 			}
@@ -112,7 +113,7 @@ func (t *Translator) applySubagent(admissionID string, p hermes.SubagentEvent) [
 		})
 
 	case hermes.SubagentTool:
-		if te == nil || !te.running() {
+		if !known || !te.running() {
 			return nil
 		}
 		finishSteps(te.t.Steps, protocol.StepDone)
@@ -130,15 +131,12 @@ func (t *Translator) applySubagent(admissionID string, p hermes.SubagentEvent) [
 		return []protocol.Event{protocol.TaskUpserted(te.snapshot())}
 
 	case hermes.SubagentComplete:
-		if te == nil || !te.running() {
+		if !known || !te.running() {
 			return nil
 		}
-		state := protocol.TaskFailed
-		switch p.Status {
-		case hermes.SubagentStatusCompleted:
-			state = protocol.TaskDone
-		case hermes.SubagentStatusInterrupted:
-			state = protocol.TaskCancelled
+		state, ok := subagentEnd(p.Status)
+		if !ok {
+			state = protocol.TaskFailed // it completed, and not as a success
 		}
 		summary := p.Summary
 		if summary == "" {
@@ -149,9 +147,32 @@ func (t *Translator) applySubagent(admissionID string, p hermes.SubagentEvent) [
 	return nil
 }
 
+// subagentEnd is the task state a subagent's status ends it in, and false
+// while the status does not say it ended.
+func subagentEnd(status hermes.SubagentStatus) (state string, ended bool) {
+	switch status {
+	case hermes.SubagentStatusCompleted:
+		return protocol.TaskDone, true
+	case hermes.SubagentStatusInterrupted:
+		return protocol.TaskCancelled, true
+	case hermes.SubagentStatusFailed:
+		return protocol.TaskFailed, true
+	}
+	return "", false
+}
+
+// processEnd is how a background command that exited with exit (nil: not
+// said) ends its task.
+func processEnd(exit *int) (state, summary string) {
+	if exit != nil && *exit != 0 {
+		return protocol.TaskFailed, fmt.Sprintf(summaryExitFormat, *exit)
+	}
+	return protocol.TaskDone, summaryFinished
+}
+
 // applyTodos makes a turn's checklist its task's steps.
 func (t *Translator) applyTodos(e hermes.Event, p hermes.TodoList) []protocol.Event {
-	if e.AdmissionID == "" || t.finished[e.AdmissionID] {
+	if e.AdmissionID == "" || t.turnEnded(e.AdmissionID) {
 		return nil
 	}
 	steps := []protocol.Step{}
@@ -170,8 +191,8 @@ func (t *Translator) applyTodos(e hermes.Event, p hermes.TodoList) []protocol.Ev
 		steps = append(steps, protocol.Step{ID: td.ID, Tool: "todo", Detail: shortDetail(td.Content), State: state})
 	}
 	id := turnTaskPrefix + e.AdmissionID
-	te := t.tasks[id]
-	if te == nil {
+	te, ok := t.tasks.get(id)
+	if !ok {
 		return t.addTask(&taskEntry{
 			t: protocol.Task{
 				ID: id, Kind: protocol.TaskTurn, Title: titleChecklist, Steps: steps,
@@ -192,8 +213,8 @@ func (t *Translator) applyTodos(e hermes.Event, p hermes.TodoList) []protocol.Ev
 
 // endTurnTask ends a turn's checklist task when the turn ends.
 func (t *Translator) endTurnTask(admissionID string, failed bool) []protocol.Event {
-	te := t.tasks[turnTaskPrefix+admissionID]
-	if te == nil || !te.running() {
+	te, ok := t.tasks.live(turnTaskPrefix + admissionID)
+	if !ok {
 		return nil
 	}
 	state := protocol.TaskDone
@@ -206,7 +227,7 @@ func (t *Translator) endTurnTask(admissionID string, failed bool) []protocol.Eve
 // processStarted makes a task of a command the terminal tool started in the
 // background.
 func (t *Translator) processStarted(admissionID string, p hermes.BackgroundStarted) []protocol.Event {
-	if t.tasks[taskPrefix+p.ProcID] != nil {
+	if _, ok := t.tasks.get(taskPrefix + p.ProcID); ok {
 		return nil
 	}
 	return t.addTask(newProcessTask(p.ProcID, p.Command, t.messageFor(admissionID)))
@@ -224,85 +245,78 @@ func newProcessTask(procID, command, messageID string) *taskEntry {
 	}
 }
 
-// wakeUp ends the background work a wake-up turn reports (or records it as
-// finished when it was never seen running).
-func (t *Translator) wakeUp(admissionID string, w hermes.WakeUp) []protocol.Event {
-	msg := MessageIDForAdmission(admissionID)
-	switch {
-	case w.Process != nil:
-		command := w.Process.Command
-		state, summary := protocol.TaskDone, summaryFinished
-		if code := w.Process.ExitCode; code != nil && *code != 0 {
-			state, summary = protocol.TaskFailed, fmt.Sprintf(summaryExitFormat, *code)
-		}
-		var te *taskEntry
-		procID := w.Process.ProcID
-		if procID != "" {
-			te = t.tasks[taskPrefix+procID]
-		} else {
-			for _, id := range t.taskOrder {
-				if c := t.tasks[id]; c != nil && c.t.Kind == protocol.TaskProcess && c.running() && c.command == command {
-					te = c
-					break
-				}
+// endProcessByWake ends the background command a wake-up turn (admission
+// adm) reports, or records it as finished when it was never seen running.
+// A command the wake-up does not name is the running one with its command.
+func (t *Translator) endProcessByWake(adm string, p hermes.ProcEnd) []protocol.Event {
+	var te *taskEntry
+	procID := p.ProcID
+	if procID != "" {
+		te, _ = t.tasks.get(taskPrefix + procID)
+	} else {
+		for _, c := range t.tasks.each {
+			if c.t.Kind == protocol.TaskProcess && c.running() && c.command == p.Command {
+				te = c
+				break
 			}
 		}
-		if te == nil {
-			if procID == "" {
-				procID = "wake:" + admissionID
-			}
-			te = newProcessTask(procID, command, msg)
-			t.track(te)
-		}
-		if !te.running() {
-			return nil
-		}
-		return t.endTask(te, state, summary)
-
-	case w.Delegation != nil:
-		goal := w.Delegation.Text
-		end := func(te *taskEntry) []protocol.Event {
-			if w.Delegation.Interrupted {
-				return t.endTask(te, protocol.TaskCancelled, "")
-			}
-			return t.endTask(te, protocol.TaskDone, finishedSummary(te))
-		}
-		deleg := w.Delegation.ID
-		var events []protocol.Event
-		known := false
-		for _, id := range t.taskOrder {
-			te := t.tasks[id]
-			if te == nil || te.t.Kind != protocol.TaskSubagent || deleg == "" || te.delegation != deleg {
-				continue
-			}
-			known = true
-			if te.running() {
-				events = append(events, end(te)...)
-			}
-		}
-		if known {
-			return events
-		}
-		id := taskPrefix + deleg
-		if deleg == "" {
-			id = taskPrefix + "wake:" + admissionID
-		}
-		if t.tasks[id] != nil {
-			return nil
-		}
-		title := plainTitle(goal, maxTitle)
-		if title == "" {
-			title = titleSubagent
-		}
-		te := &taskEntry{
-			t:          protocol.Task{ID: id, Kind: protocol.TaskSubagent, Title: title, MessageID: msg},
-			target:     TaskTarget{Kind: protocol.TaskSubagent},
-			delegation: deleg,
-		}
-		t.track(te)
-		return end(te)
 	}
-	return nil
+	if te == nil {
+		if procID == "" {
+			procID = "wake:" + adm
+		}
+		te = newProcessTask(procID, p.Command, MessageIDForAdmission(adm))
+		t.track(te)
+	}
+	if !te.running() {
+		return nil
+	}
+	state, summary := processEnd(p.ExitCode)
+	return t.endTask(te, state, summary)
+}
+
+// endDelegationByWake ends the subagents of the background delegation a
+// wake-up turn (admission adm) reports, or records it as finished when none
+// was seen.
+func (t *Translator) endDelegationByWake(adm string, d hermes.DelegEnd) []protocol.Event {
+	end := func(te *taskEntry) []protocol.Event {
+		if d.Interrupted {
+			return t.endTask(te, protocol.TaskCancelled, "")
+		}
+		return t.endTask(te, protocol.TaskDone, finishedSummary(te))
+	}
+	var events []protocol.Event
+	known := false
+	for _, te := range t.tasks.each {
+		if te.t.Kind != protocol.TaskSubagent || d.ID == "" || te.delegation != d.ID {
+			continue
+		}
+		known = true
+		if te.running() {
+			events = append(events, end(te)...)
+		}
+	}
+	if known {
+		return events
+	}
+	id := taskPrefix + d.ID
+	if d.ID == "" {
+		id = taskPrefix + "wake:" + adm
+	}
+	if _, ok := t.tasks.get(id); ok {
+		return nil
+	}
+	title := plainTitle(d.Text, maxTitle)
+	if title == "" {
+		title = titleSubagent
+	}
+	te := &taskEntry{
+		t:          protocol.Task{ID: id, Kind: protocol.TaskSubagent, Title: title, MessageID: MessageIDForAdmission(adm)},
+		target:     TaskTarget{Kind: protocol.TaskSubagent},
+		delegation: d.ID,
+	}
+	t.track(te)
+	return end(te)
 }
 
 // messageFor is the message of the turn admissionID ("" if unknown).
@@ -335,8 +349,7 @@ func (t *Translator) track(te *taskEntry) {
 	if te.t.State == "" {
 		te.t.State = protocol.TaskRunning
 	}
-	t.tasks[te.t.ID] = te
-	t.taskOrder = append(t.taskOrder, te.t.ID)
+	t.tasks.add(te.t.ID, te)
 }
 
 // endTask ends a running task. summary "" keeps the current one.
@@ -358,33 +371,13 @@ func (t *Translator) endTask(te *taskEntry, state, summary string) []protocol.Ev
 	now := t.now().UTC()
 	te.t.EndedAt = &now
 	te.t.CanStop, te.t.CanSteer = false, false
-	t.forgetEnded()
+	t.tasks.end(te.t.ID)
 	return []protocol.Event{protocol.TaskUpserted(te.snapshot())}
 }
 
-// forgetEnded bounds the memory of ended tasks.
-func (t *Translator) forgetEnded() {
-	ended := 0
-	for _, id := range t.taskOrder {
-		if te := t.tasks[id]; te != nil && !te.running() {
-			ended++
-		}
-	}
-	for i := 0; ended > endedTaskMemory && i < len(t.taskOrder); {
-		id := t.taskOrder[i]
-		if te := t.tasks[id]; te != nil && !te.running() {
-			delete(t.tasks, id)
-			t.taskOrder = append(t.taskOrder[:i], t.taskOrder[i+1:]...)
-			ended--
-			continue
-		}
-		i++
-	}
-}
-
-// refreshNeedsYou updates the tasks of the agent message messageID: a running
+// syncNeedsYou updates the tasks of the agent message messageID: a running
 // task is needs_you while one of its turn's prompts is open.
-func (t *Translator) refreshNeedsYou(messageID string) []protocol.Event {
+func (t *Translator) syncNeedsYou(messageID string) []protocol.Event {
 	if messageID == "" {
 		return nil
 	}
@@ -393,13 +386,35 @@ func (t *Translator) refreshNeedsYou(messageID string) []protocol.Event {
 		want = protocol.TaskNeedsYou
 	}
 	var events []protocol.Event
-	for _, id := range t.taskOrder {
-		te := t.tasks[id]
-		if te == nil || !te.running() || te.t.MessageID != messageID || te.t.State == want {
+	for _, te := range t.tasks.each {
+		if !te.running() || te.t.MessageID != messageID || te.t.State == want {
 			continue
 		}
 		te.t.State = want
 		events = append(events, protocol.TaskUpserted(te.snapshot()))
+	}
+	return events
+}
+
+// restoreTasks follows the running tasks journaled before a restart (see
+// Restore), and ends the turn (checklist) tasks among them as failed.
+func (t *Translator) restoreTasks(tasks []protocol.Task) []protocol.Event {
+	var events []protocol.Event
+	for _, tk := range tasks {
+		if _, ok := t.tasks.get(tk.ID); ok || tk.AgentID != t.agentID {
+			continue
+		}
+		if tk.State != protocol.TaskRunning && tk.State != protocol.TaskNeedsYou {
+			continue
+		}
+		te := restoredTask(tk)
+		if tk.Kind == protocol.TaskTurn {
+			// Not tracked: a later todo.updated of the same turn starts it anew.
+			te.t.State = protocol.TaskRunning
+			events = append(events, t.endTask(te, protocol.TaskFailed, "")...)
+			continue
+		}
+		t.addTask(te)
 	}
 	return events
 }
@@ -477,9 +492,8 @@ func cut(s string, max int) string {
 func (t *Translator) RunningWork() (subagents, processes bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for _, id := range t.taskOrder {
-		te := t.tasks[id]
-		if te == nil || !te.running() || te.target.HermesID == "" {
+	for _, te := range t.tasks.each {
+		if !te.running() || te.target.HermesID == "" {
 			continue
 		}
 		switch te.t.Kind {
@@ -497,43 +511,20 @@ func (t *Translator) RunningWork() (subagents, processes bool) {
 // (finished subagents leave the list) and one that no longer accepts
 // steering loses its steer action. Only changes are returned.
 func (t *Translator) ReconcileSubagents(list []hermes.Subagent) []protocol.Event {
-	t.mu.Lock()
-	defer t.mu.Unlock()
 	byID := map[string]hermes.Subagent{}
 	for _, s := range list {
 		byID[s.ID] = s
 	}
-	var events []protocol.Event
-	for _, id := range slices.Clone(t.taskOrder) {
-		te := t.tasks[id]
-		if te == nil || !te.running() || te.t.Kind != protocol.TaskSubagent || te.target.HermesID == "" {
-			continue
-		}
-		s, ok := byID[te.target.HermesID]
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.reconcileKind(protocol.TaskSubagent, func(id string) (taskVerdict, bool) {
+		s, ok := byID[id]
 		if !ok {
-			if te.missed++; te.missed >= reconcileMisses {
-				events = append(events, t.endTask(te, protocol.TaskDone, finishedSummary(te))...)
-			}
-			continue
+			return taskVerdict{state: protocol.TaskDone}, false
 		}
-		te.missed = 0
-		switch s.Status {
-		case hermes.SubagentStatusCompleted:
-			events = append(events, t.endTask(te, protocol.TaskDone, finishedSummary(te))...)
-			continue
-		case hermes.SubagentStatusInterrupted:
-			events = append(events, t.endTask(te, protocol.TaskCancelled, "")...)
-			continue
-		case hermes.SubagentStatusFailed:
-			events = append(events, t.endTask(te, protocol.TaskFailed, "")...)
-			continue
-		}
-		if te.t.CanSteer != s.AcceptingSteer {
-			te.t.CanSteer = s.AcceptingSteer
-			events = append(events, protocol.TaskUpserted(te.snapshot()))
-		}
-	}
-	return events
+		state, _ := subagentEnd(s.Status)
+		return taskVerdict{state: state, canSteer: &s.AcceptingSteer}, true
+	})
 }
 
 // ReconcileProcesses settles running process tasks against process.list: an
@@ -541,33 +532,65 @@ func (t *Translator) ReconcileSubagents(list []hermes.Subagent) []protocol.Event
 // missing from reconcileMisses lists in a row has finished. Only changes are
 // returned.
 func (t *Translator) ReconcileProcesses(list []hermes.Process) []protocol.Event {
-	t.mu.Lock()
-	defer t.mu.Unlock()
 	byID := map[string]hermes.Process{}
 	for _, p := range list {
 		byID[p.ID] = p
 	}
-	var events []protocol.Event
-	for _, id := range slices.Clone(t.taskOrder) {
-		te := t.tasks[id]
-		if te == nil || !te.running() || te.t.Kind != protocol.TaskProcess || te.target.HermesID == "" {
-			continue
-		}
-		p, ok := byID[te.target.HermesID]
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.reconcileKind(protocol.TaskProcess, func(id string) (taskVerdict, bool) {
+		p, ok := byID[id]
 		if !ok {
-			if te.missed++; te.missed >= reconcileMisses {
-				events = append(events, t.endTask(te, protocol.TaskDone, summaryFinished)...)
-			}
-			continue
+			state, summary := processEnd(nil)
+			return taskVerdict{state: state, summary: summary}, false
 		}
-		te.missed = 0
 		if p.Status != "exited" {
+			return taskVerdict{}, true
+		}
+		state, summary := processEnd(p.ExitCode)
+		return taskVerdict{state: state, summary: summary}, true
+	})
+}
+
+// taskVerdict is what a Hermes list says of a running task.
+type taskVerdict struct {
+	// state is the state it ended in ("" still running). The verdict of a
+	// task missing from the list is applied once it missed reconcileMisses
+	// lists in a row.
+	state string
+	// summary is its summary; "" keeps the task's own, and says it
+	// finished when it is done and has none.
+	summary string
+	// canSteer: whether it takes steering now (nil: the list does not say).
+	canSteer *bool
+}
+
+// reconcileKind settles the running tasks of kind against a Hermes list:
+// lookup is the verdict on the task hermesID, and false if the list does not
+// have it. Only changes are returned.
+func (t *Translator) reconcileKind(kind string, lookup func(hermesID string) (taskVerdict, bool)) []protocol.Event {
+	var events []protocol.Event
+	for _, te := range t.tasks.each {
+		if !te.running() || te.t.Kind != kind || te.target.HermesID == "" {
 			continue
 		}
-		if p.ExitCode != nil && *p.ExitCode != 0 {
-			events = append(events, t.endTask(te, protocol.TaskFailed, fmt.Sprintf(summaryExitFormat, *p.ExitCode))...)
-		} else {
-			events = append(events, t.endTask(te, protocol.TaskDone, summaryFinished)...)
+		v, listed := lookup(te.target.HermesID)
+		if listed {
+			te.missed = 0
+		} else if te.missed++; te.missed < reconcileMisses {
+			continue
+		}
+		if v.state != "" {
+			summary := v.summary
+			if summary == "" && v.state == protocol.TaskDone {
+				summary = finishedSummary(te)
+			}
+			events = append(events, t.endTask(te, v.state, summary)...)
+			continue
+		}
+		if v.canSteer != nil && te.t.CanSteer != *v.canSteer {
+			te.t.CanSteer = *v.canSteer
+			events = append(events, protocol.TaskUpserted(te.snapshot()))
 		}
 	}
 	return events

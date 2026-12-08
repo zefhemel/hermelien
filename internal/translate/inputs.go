@@ -9,7 +9,7 @@ import (
 	"hermelien/internal/protocol"
 )
 
-// inputMemory bounds how many user messages from Hermes's queue are
+// inputMemory bounds how many user messages that left Hermes's queue are
 // remembered (to emit each state once).
 const inputMemory = 1000
 
@@ -48,6 +48,9 @@ func (p inputPhase) state() string {
 
 // terminal: the message left the queue; later stimuli change nothing.
 func (p inputPhase) terminal() bool { return p == phaseSent || p == phaseCancelled }
+
+// ended: the message left the queue (registry).
+func (in *input) ended() bool { return in.phase.terminal() }
 
 // waiting: shown as waiting (queued or steering).
 func (p inputPhase) waiting() bool { return p == phaseQueued || p == phaseSteering }
@@ -95,19 +98,24 @@ type inputQueue struct {
 	agentID string
 	now     func() time.Time
 
-	byID        map[string]*input // by input id
-	order       []string          // input ids, oldest first (bounds the map)
-	byAdmission map[string]string // input id by admission id
-	listing     map[string]bool   // input ids in the latest listing
+	inputs      *registry[string, *input] // by input id
+	byAdmission map[string]string         // input id by admission id
+	listing     map[string]bool           // input ids in the latest listing
 }
 
 func newInputQueue(agentID string, now func() time.Time) *inputQueue {
-	return &inputQueue{
+	q := &inputQueue{
 		agentID:     agentID,
 		now:         now,
-		byID:        map[string]*input{},
+		inputs:      newRegistry[string, *input](inputMemory),
 		byAdmission: map[string]string{},
 	}
+	q.inputs.evicted = func(id string, in *input) {
+		if q.byAdmission[in.admission] == id {
+			delete(q.byAdmission, in.admission)
+		}
+	}
+	return q
 }
 
 // listed applies Hermes's complete list of pending rows. idle: the session
@@ -129,10 +137,10 @@ func (q *inputQueue) listed(rows []hermes.PendingAdmission, idle, gap bool) []pr
 		case r.Status != "queued":
 			phase = phaseSent
 		}
-		in := q.byID[r.InputID]
-		if in == nil {
+		in, ok := q.inputs.get(r.InputID)
+		if !ok {
 			in = q.add(r.InputID, r.AdmissionID)
-		} else if in.phase.terminal() {
+		} else if in.ended() {
 			continue
 		}
 		if phase == phaseQueued && in.phase == phaseHidden && idle {
@@ -156,9 +164,8 @@ func (q *inputQueue) listed(rows []hermes.PendingAdmission, idle, gap bool) []pr
 // unlisted settles the messages the latest listing left out (see listed).
 func (q *inputQueue) unlisted(gap bool) []protocol.Event {
 	var events []protocol.Event
-	for _, id := range q.order {
-		in := q.byID[id]
-		if q.listing[id] || in.phase.terminal() {
+	for id, in := range q.inputs.each {
+		if q.listing[id] || in.ended() {
 			continue
 		}
 		switch {
@@ -209,11 +216,7 @@ func (q *inputQueue) settled(adm string, o hermes.Outcome, gen int64) (handled b
 // live is the message of admission adm, or nil if there is none or it is
 // terminal.
 func (q *inputQueue) live(adm string) *input {
-	id, ok := q.byAdmission[adm]
-	if !ok {
-		return nil
-	}
-	if in := q.byID[id]; in != nil && !in.phase.terminal() {
+	if in, ok := q.inputs.live(q.byAdmission[adm]); ok {
 		return in
 	}
 	return nil
@@ -226,7 +229,7 @@ func (q *inputQueue) sentAt(msgID string) (time.Time, bool) {
 	if !ok {
 		return time.Time{}, false
 	}
-	if in := q.byID[id]; in != nil && in.witnessed {
+	if in, ok := q.inputs.get(id); ok && in.witnessed {
 		return in.sentAt, true
 	}
 	return time.Time{}, false
@@ -238,7 +241,7 @@ func (q *inputQueue) admissionOf(msgID string) string {
 	if !ok {
 		return ""
 	}
-	if in := q.byID[id]; in != nil {
+	if in, ok := q.inputs.get(id); ok {
 		return in.admission
 	}
 	return ""
@@ -253,15 +256,8 @@ func (q *inputQueue) add(inputID, admissionID string) *input {
 		Role:      protocol.RoleUser,
 		CreatedAt: q.now().UTC(),
 	}}
-	q.byID[inputID] = in
+	q.inputs.add(inputID, in)
 	q.byAdmission[admissionID] = inputID
-	q.order = append(q.order, inputID)
-	if len(q.order) > inputMemory {
-		old := q.order[0]
-		delete(q.byAdmission, q.byID[old].admission)
-		delete(q.byID, old)
-		q.order = q.order[1:]
-	}
 	return in
 }
 
@@ -288,6 +284,9 @@ func (q *inputQueue) set(in *input, phase inputPhase) []protocol.Event {
 func (q *inputQueue) update(in *input, phase inputPhase, m protocol.Message) []protocol.Event {
 	m.State = phase.state()
 	in.phase = phase
+	if in.ended() {
+		q.inputs.end(in.msg.ClientID)
+	}
 	if m.Text == in.msg.Text && m.State == in.msg.State && m.CanSteer == in.msg.CanSteer {
 		return nil
 	}
