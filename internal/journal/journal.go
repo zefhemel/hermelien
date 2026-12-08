@@ -52,7 +52,7 @@ func Open(path string) (*Journal, error) {
 	if err != nil {
 		return nil, fmt.Errorf("journal: open %s: %w", path, err)
 	}
-	if _, err := db.Exec(schema + sessionsSchema); err != nil {
+	if _, err := db.Exec(schema + sessionsSchema + pushSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("journal: init %s: %w", path, err)
 	}
