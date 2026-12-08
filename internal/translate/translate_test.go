@@ -516,40 +516,6 @@ func TestTranslateOtherClientsPromptBecomesUserMessage(t *testing.T) {
 	}
 }
 
-// After a gap (events missed), the server settles turns that are still open
-// from the transcript: a completed one gets its final text, one the session
-// no longer runs fails.
-func TestTranslateSettleAndAbandonOpenTurns(t *testing.T) {
-	tr := newTest()
-	tr.Apply(ev("message.start", "E", 0, `{}`))
-	tr.Apply(delta("E", "Half a rep", 0, 0))
-	tr.Apply(ev("message.start", "F", 0, `{}`))
-	open := tr.OpenTurns()
-	if len(open) != 2 || open[0].AdmissionID != "E" || open[0].Text != "Half a rep" || !open[0].CreatedAt.Equal(fixedNow) {
-		t.Fatalf("open turns %+v", open)
-	}
-	evs := tr.Settle("E", "Half a reply, then the rest.")
-	msgs := messages(t, evs)
-	if len(msgs) != 1 || msgs[0].ID != MessageIDForAdmission("E") || msgs[0].State != protocol.StateComplete || msgs[0].Text != "Half a reply, then the rest." {
-		t.Fatalf("settled %+v", msgs)
-	}
-	evs = tr.Abandon("F")
-	msgs = messages(t, evs)
-	if len(msgs) != 1 || msgs[0].State != protocol.StateFailed {
-		t.Fatalf("abandoned %+v", msgs)
-	}
-	if got := statuses(t, evs); len(got) != 1 || got[0] != "" {
-		t.Errorf("statuses %q, want idle once no turn is open", got)
-	}
-	if len(tr.OpenTurns()) != 0 || len(tr.Settle("E", "x")) != 0 || len(tr.Abandon("nope")) != 0 {
-		t.Error("settling a closed or unknown turn did something")
-	}
-	// A late event of a settled turn changes nothing.
-	if evs, live := tr.Apply(delta("E", "more", 0, 10)); len(evs) != 0 || len(live) != 0 {
-		t.Errorf("late delta: %v %v", evs, live)
-	}
-}
-
 // Waiting messages (Hermes's prompt queue). Rows as session.info lists them.
 
 func pendingInfo(running bool, rows ...string) hermes.Event {
@@ -740,7 +706,7 @@ func TestQueueCompletionSettlesWaitingMessage(t *testing.T) {
 	if len(agentMessages(t, evs)) != 0 || len(statuses(t, evs)) != 0 {
 		t.Errorf("steer completion touched the reply: %v", evs)
 	}
-	if open := tr.OpenTurns(); len(open) != 1 || open[0].AdmissionID != "R" {
+	if open := tr.GapMark().open; len(open) != 1 || open[0].admissionID != "R" {
 		t.Errorf("open turns %+v, want the running one", open)
 	}
 	// An unknown admission's queue completion: nothing at all.
@@ -959,7 +925,7 @@ func TestCancelledCompletionOfUnseenTurnEndsIt(t *testing.T) {
 	if len(agentMessages(t, evs)) == 0 {
 		t.Errorf("the stopped turn's reply was not closed: %v", evs)
 	}
-	if open := tr.OpenTurns(); len(open) != 0 {
+	if open := tr.GapMark().open; len(open) != 0 {
 		t.Errorf("open turns %+v", open)
 	}
 

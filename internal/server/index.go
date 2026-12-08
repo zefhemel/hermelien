@@ -30,6 +30,10 @@ const (
 	// replyMemory is how many finished reply texts are remembered per agent
 	// (a reconcile recognizing replies it already has).
 	replyMemory = 2000
+	// turnMemory is how many of an agent's newest messages (by CreatedAt)
+	// a reconcile sees as turn bounds and replies: as many as a snapshot
+	// carries.
+	turnMemory = snapshotPerAgent
 )
 
 // msgIndex is the read model of the journal: what the server looks up about
@@ -68,6 +72,20 @@ type msgIndex struct {
 	// texts: a reconcile with the transcript after a gap recognizes replies
 	// it already has (see Server.reconcile).
 	agentTexts map[string]*fifo[uint64, struct{}]
+	// turnMarks holds each agent's newest turnMemory messages (by
+	// CreatedAt) as turn marks, by id: the sent user messages that bound a
+	// turn and the finished replies that answer it (see journalView).
+	turnMarks map[string]map[string]turnMark
+}
+
+// turnMark is a journaled message as a reconcile reads turns from it.
+type turnMark struct {
+	createdAt time.Time
+	// sentUser: a user message journaled complete or failed (a waiting or
+	// cancelled one does not bound a turn).
+	sentUser bool
+	// reply: an agent message not streaming.
+	reply bool
 }
 
 // recentUser is a user message past waiting, as last journaled.
@@ -101,6 +119,7 @@ func newMsgIndex() *msgIndex {
 		cancels:    map[string]bool{},
 		statuses:   map[string]string{},
 		agentTexts: map[string]*fifo[uint64, struct{}]{},
+		turnMarks:  map[string]map[string]turnMark{},
 	}
 }
 
@@ -122,6 +141,7 @@ func (x *msgIndex) index(m protocol.Message) {
 		x.agentMsgs[m.AgentID]++
 	}
 	x.msgTimes[m.ID] = m.CreatedAt
+	x.markTurn(m)
 	if m.Role == protocol.RoleAgent && m.State != protocol.StateStreaming && m.Text != "" {
 		texts := x.agentTexts[m.AgentID]
 		if texts == nil {
@@ -157,6 +177,78 @@ func (x *msgIndex) index(m protocol.Message) {
 			st.status = sendFailed
 		}
 	}
+}
+
+// markTurn records m among its agent's turn marks, dropping the oldest (by
+// CreatedAt) past turnMemory. Callers hold mu.
+func (x *msgIndex) markTurn(m protocol.Message) {
+	marks := x.turnMarks[m.AgentID]
+	if marks == nil {
+		marks = map[string]turnMark{}
+		x.turnMarks[m.AgentID] = marks
+	}
+	marks[m.ID] = turnMark{
+		createdAt: m.CreatedAt,
+		sentUser:  m.Role == protocol.RoleUser && (m.State == protocol.StateComplete || m.State == protocol.StateFailed),
+		reply:     m.Role != protocol.RoleUser && m.State != protocol.StateStreaming,
+	}
+	if len(marks) <= turnMemory {
+		return
+	}
+	oldest, first := "", true
+	for id, mk := range marks {
+		if first || mk.createdAt.Before(marks[oldest].createdAt) {
+			oldest, first = id, false
+		}
+	}
+	delete(marks, oldest)
+}
+
+// view is agentID's journal as a reconcile reads it.
+func (x *msgIndex) view(agentID string) translate.JournalView {
+	return journalView{x: x, agentID: agentID}
+}
+
+// journalView is msgIndex as translate.JournalView for one agent.
+type journalView struct {
+	x       *msgIndex
+	agentID string
+}
+
+// SentUserAt reads the recent window of sent user messages, then any
+// journaled message (a waiting or cancelled one too).
+func (v journalView) SentUserAt(msgID string) (time.Time, bool) {
+	if at, ok := v.x.sentUserAt(msgID); ok {
+		return at, true
+	}
+	return v.x.messageTime(msgID)
+}
+
+func (v journalView) ReplyKnown(text string) bool { return v.x.knownReply(v.agentID, text) }
+
+func (v journalView) HasMessage(id string) bool { return v.x.hasMessage(id) }
+
+func (v journalView) AnsweredBetween(from, to time.Time) bool {
+	v.x.mu.Lock()
+	defer v.x.mu.Unlock()
+	for _, mk := range v.x.turnMarks[v.agentID] {
+		if mk.reply && !mk.createdAt.Before(from) && (to.IsZero() || mk.createdAt.Before(to)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (v journalView) NextSentUser(after time.Time) (time.Time, bool) {
+	v.x.mu.Lock()
+	defer v.x.mu.Unlock()
+	var next time.Time
+	for _, mk := range v.x.turnMarks[v.agentID] {
+		if mk.sentUser && mk.createdAt.After(after) && (next.IsZero() || mk.createdAt.Before(next)) {
+			next = mk.createdAt
+		}
+	}
+	return next, !next.IsZero()
 }
 
 // setStatus records an agent's journaled status line.

@@ -1,9 +1,7 @@
 package translate
 
 import (
-	"sort"
 	"strings"
-	"time"
 	"unicode/utf16"
 
 	"hermelien/internal/hermes"
@@ -119,50 +117,6 @@ func (t *Translator) close(admissionID string, tr *turn) protocol.Event {
 	*tr = turn{done: true} // only remembered from here on
 	t.turns.end(admissionID)
 	return ev
-}
-
-// OpenTurn is a reply still streaming (see OpenTurns).
-type OpenTurn struct {
-	AdmissionID string
-	Text        string // streamed so far
-	CreatedAt   time.Time
-}
-
-// OpenTurns lists the replies still streaming, oldest first.
-func (t *Translator) OpenTurns() []OpenTurn {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	out := []OpenTurn{}
-	for adm, tr := range t.turns.each {
-		if !tr.ended() {
-			out = append(out, OpenTurn{AdmissionID: adm, Text: tr.msg.Text, CreatedAt: tr.msg.CreatedAt})
-		}
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
-			return out[i].CreatedAt.Before(out[j].CreatedAt)
-		}
-		return out[i].AdmissionID < out[j].AdmissionID
-	})
-	return out
-}
-
-// Settle completes a reply still streaming with its final text, found in the
-// transcript after its message.complete was missed (a gap). Nothing if the
-// turn is not open.
-func (t *Translator) Settle(admissionID, text string) []protocol.Event {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.endTurn(admissionID, text, false)
-}
-
-// Abandon fails a reply still streaming that the session no longer runs nor
-// queues and that the transcript does not have (it was interrupted while
-// events were missed). Nothing if the turn is not open.
-func (t *Translator) Abandon(admissionID string) []protocol.Event {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.endTurn(admissionID, "", true)
 }
 
 // snapshot is the turn's message with its own copy of the activity, so a

@@ -126,6 +126,55 @@ func TestKnownRepliesAreCapped(t *testing.T) {
 	}
 }
 
+// The journal view a reconcile reads: turn bounds are sent user messages
+// (not waiting or cancelled ones), answers are agent messages not streaming,
+// per agent, among each agent's newest turnMemory messages by CreatedAt.
+func TestJournalViewReadsTurns(t *testing.T) {
+	idx := newMsgIndex()
+	base := time.Now().UTC()
+	at := func(s int) time.Time { return base.Add(time.Duration(s) * time.Second) }
+	idx.index(userMsg("u1", protocol.StateComplete, at(0)))
+	idx.index(userMsg("u2", protocol.StateCancelled, at(1)))
+	idx.index(userMsg("u3", protocol.StateQueued, at(2)))
+	idx.index(protocol.Message{ID: "a:1", AgentID: "default", Role: protocol.RoleAgent, State: protocol.StateStreaming, CreatedAt: at(3)})
+	idx.index(userMsg("u4", protocol.StateFailed, at(5)))
+	idx.index(protocol.Message{ID: "a:other", AgentID: "other", Role: protocol.RoleAgent, State: protocol.StateComplete, CreatedAt: at(4)})
+	v := idx.view("default")
+	if next, ok := v.NextSentUser(at(0)); !ok || !next.Equal(at(5)) {
+		t.Errorf("next sent user %v %v, want the failed one", next, ok)
+	}
+	if _, ok := v.NextSentUser(at(5)); ok {
+		t.Error("a next sent user after the last")
+	}
+	if v.AnsweredBetween(at(0), at(5)) {
+		t.Error("a streaming reply (or another agent's) answered the turn")
+	}
+	idx.index(protocol.Message{ID: "a:1", AgentID: "default", Role: protocol.RoleAgent, Text: "done", State: protocol.StateFailed, CreatedAt: at(3)})
+	if !v.AnsweredBetween(at(0), at(5)) || v.AnsweredBetween(at(4), at(5)) || !v.AnsweredBetween(at(3), time.Time{}) || v.AnsweredBetween(at(0), at(3)) {
+		t.Error("answered window")
+	}
+	if !v.ReplyKnown(" done ") || idx.view("other").ReplyKnown("done") || !v.HasMessage("a:1") {
+		t.Error("reply text or message lookup")
+	}
+	if got, ok := v.SentUserAt(translate.UserMessageID("u3")); !ok || !got.Equal(at(2)) {
+		t.Errorf("a journaled waiting message's time: %v %v", got, ok)
+	}
+	// Bounded: the oldest by CreatedAt goes first, whatever order it came in.
+	for i := range turnMemory {
+		idx.index(protocol.Message{ID: fmt.Sprintf("a:n%d", i), AgentID: "default", Role: protocol.RoleAgent, State: protocol.StateComplete, CreatedAt: at(10 + i)})
+	}
+	if n := len(idx.turnMarks["default"]); n != turnMemory {
+		t.Fatalf("%d marks, want %d", n, turnMemory)
+	}
+	if _, ok := v.NextSentUser(at(-1)); ok {
+		t.Error("the oldest messages were kept")
+	}
+	idx.index(protocol.Message{ID: "a:late-old", AgentID: "default", Role: protocol.RoleAgent, State: protocol.StateComplete, CreatedAt: at(1)})
+	if v.AnsweredBetween(at(0), at(5)) {
+		t.Error("an older message than every kept one was kept")
+	}
+}
+
 // A session joins the hub's broadcasts on hello, not on connect.
 func TestSessionWithoutHelloGetsNoBroadcast(t *testing.T) {
 	e := newStubEnv(t, newStubPort(0, time.Now()), nil)
