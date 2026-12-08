@@ -328,9 +328,20 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
     async start() {
       const c = d.container;
       if (!c) return;
-      for (const type of ["keydown", "input", "scroll", "wheel", "touchstart", "pointerdown"]) {
+      for (const type of ["keydown", "input", "wheel", "touchstart", "pointerdown"]) {
         listen(d.win, type, onActivity, { capture: true, passive: true });
       }
+      // A scroll is the user's only after their input (momentum, a held key).
+      // Before it, the message list scrolled itself into place on launch,
+      // which must not end the fresh-launch window (U-ios-3).
+      listen(
+        d.win,
+        "scroll",
+        () => {
+          if (interacted) lastActivity = d.now();
+        },
+        { capture: true, passive: true },
+      );
       listen(c, "controllerchange", () => {
         if (!hadController) {
           // First worker claimed a page that had none: nothing old is running.

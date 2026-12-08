@@ -181,9 +181,33 @@ describe("update machinery", () => {
     u.dispose();
   });
 
+  it("applies on launch after the list scrolled itself into place, keeping the draft (U-ios-3)", async () => {
+    composer = { focused: false, text: "draft from last time" };
+    const w = new FakeWorker();
+    w.state = "installing";
+    container.reg.update.mockImplementation(async () => {
+      container.reg.installing = w;
+      container.reg.dispatchEvent(new Event("updatefound"));
+    });
+    const u = createUpdater(deps());
+    await u.start();
+    // The message list restores its position: a scroll with no input before it.
+    win.dispatchEvent(new Event("scroll"));
+    await vi.advanceTimersByTimeAsync(4_000);
+    w.state = "installed";
+    container.reg.installing = null;
+    container.reg.waiting = w;
+    w.dispatchEvent(new Event("statechange"));
+    await flush();
+    expect(skipWaitingPosts(w)).toBe(1);
+    expect(storage.getItem(DRAFT_KEY)).toBe("draft from last time");
+    u.dispose();
+  });
+
   it("does not apply on launch when the user already typed or scrolled", async () => {
     const u = createUpdater(deps());
     await u.start();
+    win.dispatchEvent(new Event("touchstart"));
     win.dispatchEvent(new Event("scroll"));
     composer = { focused: true, text: "" };
     const w = new FakeWorker();
