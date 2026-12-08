@@ -445,7 +445,22 @@ func (p *stubPort) Submit(_ context.Context, _ string, key string) error {
 	return nil
 }
 func (p *stubPort) Events() <-chan hermes.Event { return p.events }
-func (p *stubPort) BotChatID() string           { return "stub" }
+func (p *stubPort) Answer(context.Context, hermes.Answer) (hermes.AnswerResult, error) {
+	return "", hermes.ErrNotConnected
+}
+func (p *stubPort) Subagents(context.Context) ([]hermes.Subagent, error) {
+	return nil, hermes.ErrNotConnected
+}
+func (p *stubPort) StopSubagent(context.Context, string) error { return hermes.ErrNotConnected }
+func (p *stubPort) SteerSubagent(context.Context, string, string) (bool, error) {
+	return false, hermes.ErrNotConnected
+}
+func (p *stubPort) Processes(context.Context) ([]hermes.Process, error) {
+	return nil, hermes.ErrNotConnected
+}
+func (p *stubPort) StopProcess(context.Context, string) error { return hermes.ErrNotConnected }
+func (p *stubPort) StopTurn(context.Context, int64) error     { return hermes.ErrNotConnected }
+func (p *stubPort) BotChatID() string                         { return "stub" }
 func (p *stubPort) History(_ context.Context, before string, limit int) ([]hermes.RawMessage, error) {
 	end := len(p.rows)
 	if before != "" {

@@ -87,6 +87,10 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 			}
 		case protocol.SendFrame:
 			s.handleSend(sess, f)
+		case protocol.AnswerFrame:
+			s.handleAnswer(sess, f)
+		case protocol.TaskActionFrame:
+			s.handleTaskAction(sess, f)
 		case protocol.HistoryFrame:
 			// History is paged over HTTP (/api/history); there is no server
 			// frame to answer this with.

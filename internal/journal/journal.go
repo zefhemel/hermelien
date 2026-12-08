@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"sort"
 	"sync"
+	"time"
 
 	"hermelien/internal/protocol"
 
@@ -163,13 +164,18 @@ func (j *Journal) Since(cursor int64, max int) (events []protocol.Event, gap boo
 	return events, false, nil
 }
 
+// TaskRetention is how long an ended task stays in snapshots.
+const TaskRetention = 24 * time.Hour
+
 // Snapshot folds the journal into the latest state of every entity: all
-// agents (with their latest status) and the last perAgent messages of each
-// agent, ordered by CreatedAt (ties in journal order). Cursor is the seq the
-// snapshot is current up to.
+// agents (with their latest status), the last perAgent messages of each
+// agent, ordered by CreatedAt (ties in journal order), the open prompts
+// (by CreatedAt) and the tasks that run or ended within TaskRetention (by
+// StartedAt). Cursor is the seq the snapshot is current up to.
 func (j *Journal) Snapshot(perAgent int) (protocol.Snapshot, error) {
 	ctx := context.Background()
-	snap := protocol.Snapshot{Agents: []protocol.Agent{}, Messages: []protocol.Message{}}
+	snap := protocol.Snapshot{Agents: []protocol.Agent{}, Messages: []protocol.Message{}, Prompts: []protocol.Prompt{}, Tasks: []protocol.Task{}}
+	endedSince := time.Now().Add(-TaskRetention)
 	tx, err := j.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return snap, fmt.Errorf("journal: snapshot: %w", err)
@@ -210,6 +216,16 @@ func (j *Journal) Snapshot(perAgent int) (protocol.Snapshot, error) {
 		return a
 	}
 	byAgent := map[string][]msgState{}
+	type promptState struct {
+		p     protocol.Prompt
+		first int64
+	}
+	type taskState struct {
+		t     protocol.Task
+		first int64
+	}
+	var prompts []promptState
+	var tasks []taskState
 	for rows.Next() {
 		var e protocol.Event
 		var data []byte
@@ -231,6 +247,14 @@ func (j *Journal) Snapshot(perAgent int) (protocol.Snapshot, error) {
 			a.status, a.statusSeq = d.Status, e.Seq
 		case protocol.Message:
 			byAgent[d.AgentID] = append(byAgent[d.AgentID], msgState{d, first})
+		case protocol.Prompt:
+			if d.State == protocol.PromptOpen {
+				prompts = append(prompts, promptState{d, first})
+			}
+		case protocol.Task:
+			if d.EndedAt == nil || d.EndedAt.After(endedSince) {
+				tasks = append(tasks, taskState{d, first})
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -272,6 +296,27 @@ func (j *Journal) Snapshot(perAgent int) (protocol.Snapshot, error) {
 		for _, s := range ms {
 			snap.Messages = append(snap.Messages, s.m)
 		}
+	}
+
+	sort.SliceStable(prompts, func(a, b int) bool {
+		ta, tb := prompts[a].p.CreatedAt, prompts[b].p.CreatedAt
+		if !ta.Equal(tb) {
+			return ta.Before(tb)
+		}
+		return prompts[a].first < prompts[b].first
+	})
+	for _, p := range prompts {
+		snap.Prompts = append(snap.Prompts, p.p)
+	}
+	sort.SliceStable(tasks, func(a, b int) bool {
+		ta, tb := tasks[a].t.StartedAt, tasks[b].t.StartedAt
+		if !ta.Equal(tb) {
+			return ta.Before(tb)
+		}
+		return tasks[a].first < tasks[b].first
+	})
+	for _, t := range tasks {
+		snap.Tasks = append(snap.Tasks, t.t)
 	}
 	return snap, nil
 }

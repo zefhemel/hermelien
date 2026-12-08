@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"hermelien/internal/hermes"
 	"hermelien/internal/protocol"
 )
 
@@ -232,5 +233,64 @@ func TestRestoreEndsTurnTasks(t *testing.T) {
 	evs, _ = tr.Apply(ev("todo.updated", "adm", 9, `{"revision":3,"todos":[{"id":"1","content":"Read","status":"in_progress"}]}`))
 	if ts := tasks(t, evs); len(ts) != 1 || ts[0].ID != "t:turn:adm" || ts[0].State != protocol.TaskRunning || ts[0].EndedAt != nil {
 		t.Fatalf("%+v", ts)
+	}
+}
+
+// The periodic refresh: subagent.list and process.list settle background
+// work whose own events were missed. Only changes are returned.
+func TestReconcileTasks(t *testing.T) {
+	tr := newTest()
+	if sub, proc := tr.RunningWork(); sub || proc {
+		t.Fatalf("nothing runs yet: %v %v", sub, proc)
+	}
+	tr.Apply(ev("subagent.start", "adm", 3, `{"subagent_id":"sa-1","goal":"one"}`))
+	tr.Apply(ev("subagent.start", "adm", 3, `{"subagent_id":"sa-2","goal":"two"}`))
+	for _, p := range []string{"proc_aa", "proc_bb", "proc_cc"} {
+		tr.Apply(ev("tool.complete", "adm", 3, `{"name":"terminal","tool_id":"`+p+`","args":{"background":true,"command":"sleep 9"},"result":"{\"session_id\":\"`+p+`\"}"}`))
+	}
+	if sub, proc := tr.RunningWork(); !sub || !proc {
+		t.Fatalf("running: %v %v", sub, proc)
+	}
+
+	// Listed and unchanged: nothing. sa-2 stops accepting steering.
+	evs := tr.ReconcileSubagents([]hermes.Subagent{{ID: "sa-1", Status: "running", AcceptingSteer: true}, {ID: "sa-2", Status: "running"}})
+	ts := tasks(t, evs)
+	if len(ts) != 1 || ts[0].ID != "t:sa-2" || ts[0].CanSteer || ts[0].State != protocol.TaskRunning {
+		t.Fatalf("steer change: %+v", ts)
+	}
+	// sa-1 missing once: not yet ended; twice: finished.
+	if evs := tr.ReconcileSubagents([]hermes.Subagent{{ID: "sa-2", Status: "running"}}); len(evs) != 0 {
+		t.Fatalf("ended after one miss: %+v", evs)
+	}
+	ts = tasks(t, tr.ReconcileSubagents([]hermes.Subagent{{ID: "sa-2", Status: "running"}}))
+	if len(ts) != 1 || ts[0].ID != "t:sa-1" || ts[0].State != protocol.TaskDone || ts[0].EndedAt == nil || ts[0].Summary != "Finished" {
+		t.Fatalf("missed twice: %+v", ts)
+	}
+
+	// Processes: exited 0 → done, exited 2 → failed, gone twice → finished.
+	zero, two := 0, 2
+	ts = tasks(t, tr.ReconcileProcesses([]hermes.Process{
+		{ID: "proc_aa", Status: "exited", ExitCode: &zero},
+		{ID: "proc_bb", Status: "exited", ExitCode: &two},
+		{ID: "proc_cc", Status: "running"},
+	}))
+	if len(ts) != 2 || ts[0].ID != "t:proc_aa" || ts[0].State != protocol.TaskDone ||
+		ts[1].ID != "t:proc_bb" || ts[1].State != protocol.TaskFailed || ts[1].Summary != "Finished with an error (exit code 2)" {
+		t.Fatalf("exited: %+v", ts)
+	}
+	if evs := tr.ReconcileProcesses(nil); len(evs) != 0 {
+		t.Fatalf("ended after one miss: %+v", evs)
+	}
+	ts = tasks(t, tr.ReconcileProcesses(nil))
+	if len(ts) != 1 || ts[0].ID != "t:proc_cc" || ts[0].State != protocol.TaskDone {
+		t.Fatalf("gone: %+v", ts)
+	}
+	// The wake-up turn of an already settled process adds nothing.
+	evs, _ = tr.Apply(ev("message.start", "wake", 4, `{"display_kind":"process_complete","display_text":"Background Process Finished: sleep 9","text":"Background process proc_aa completed normally (exit code 0)."}`))
+	if len(tasks(t, evs)) != 0 {
+		t.Fatalf("wake-up: %+v", evs)
+	}
+	if sub, proc := tr.RunningWork(); !sub || proc {
+		t.Fatalf("want only sa-2 running: %v %v", sub, proc)
 	}
 }

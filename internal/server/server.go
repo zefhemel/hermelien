@@ -41,6 +41,15 @@ type AgentPort interface {
 	History(ctx context.Context, before string, limit int) ([]hermes.RawMessage, error)
 	Events() <-chan hermes.Event
 	BotChatID() string
+
+	// Prompts and background work (actions.go).
+	Answer(ctx context.Context, ans hermes.Answer) (hermes.AnswerResult, error)
+	Subagents(ctx context.Context) ([]hermes.Subagent, error)
+	StopSubagent(ctx context.Context, id string) error
+	SteerSubagent(ctx context.Context, id, text string) (queued bool, err error)
+	Processes(ctx context.Context) ([]hermes.Process, error)
+	StopProcess(ctx context.Context, id string) error
+	StopTurn(ctx context.Context, generation int64) error
 }
 
 // Config configures a Server.
@@ -66,6 +75,9 @@ type Config struct {
 	// Updates serves /api/version and /api/upgrade; nil reports a dev build
 	// and turns upgrades off.
 	Updates *update.Checker
+	// TaskRefresh is how often running subagents and background processes
+	// are checked with Hermes (0: every 15 s).
+	TaskRefresh time.Duration
 	// Auth, when set, requires a login session for /ws, /api/* (except
 	// login, logout and session) and /debug/*. The PWA's static files stay
 	// public: the app shell shows the login form.
@@ -79,6 +91,7 @@ const (
 	historyMax       = 200
 	historyTimeout   = 30 * time.Second
 	historySeekPages = 10
+	taskRefreshEvery = 15 * time.Second
 	metricsRing      = 10000 // samples kept by /debug/metrics
 	metricsMaxBody   = 1 << 20
 )
@@ -98,6 +111,13 @@ type Server struct {
 	wg     sync.WaitGroup // background submits
 
 	initSnap protocol.Snapshot
+
+	// rt is each agent's translator (by agent id).
+	rt map[string]*agentRT
+
+	answersMu sync.Mutex
+	answers   map[string]string // answer frames by clientId: ack result, "" in flight
+	answerIDs []string          // clientIds of answers, oldest first (bounds the map)
 
 	etags sync.Map // static file name -> ETag (files without a mod time)
 
@@ -120,7 +140,10 @@ func New(cfg Config, agents map[string]AgentPort, j *journal.Journal) *Server {
 	if cfg.Static == nil && cfg.StaticDir != "" {
 		cfg.Static = os.DirFS(cfg.StaticDir)
 	}
-	s := &Server{cfg: cfg, agents: agents, j: j, log: log, hub: newHub(j, log)}
+	s := &Server{cfg: cfg, agents: agents, j: j, log: log, hub: newHub(j, log), rt: map[string]*agentRT{}, answers: map[string]string{}}
+	for id := range agents {
+		s.rt[id] = newAgentRT(id)
+	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	snap, err := s.hub.load()
 	if err != nil {
@@ -198,6 +221,8 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 		wg.Add(1)
 		go func() { defer wg.Done(); s.pump(s.ctx, id, port) }()
+		wg.Add(1)
+		go func() { defer wg.Done(); s.refreshTasks(s.ctx, id, port) }()
 	}
 	if s.cfg.Bots != nil {
 		wg.Add(1)
@@ -243,6 +268,11 @@ func (s *Server) startup() error {
 			events = append(events, protocol.MessageUpserted(m))
 		}
 	}
+	// Open prompts and running tasks: the translators pick them up again
+	// (the next resume settles the prompts; turn tasks end here).
+	for _, id := range ids {
+		events = append(events, s.rt[id].tr.Restore(snap.Prompts, snap.Tasks)...)
+	}
 	_, err := s.hub.append(events...)
 	return err
 }
@@ -256,7 +286,7 @@ func (s *Server) hasMessagesFor(agentID string) bool {
 // pump translates one agent's Hermes events into journaled events and live
 // deltas.
 func (s *Server) pump(ctx context.Context, agentID string, port AgentPort) {
-	tr := translate.New(agentID)
+	rt := s.rt[agentID]
 	events := port.Events()
 	for {
 		var ev hermes.Event
@@ -273,7 +303,8 @@ func (s *Server) pump(ctx context.Context, agentID string, port AgentPort) {
 			s.log.Warn("hermes events may have been missed; replies in flight complete on their next event", "agent", agentID)
 			continue
 		}
-		evs, live := tr.Apply(ev)
+		rt.mu.Lock()
+		evs, live := rt.tr.Apply(ev)
 		if len(evs) > 0 {
 			if _, err := s.hub.append(evs...); err != nil {
 				s.log.Error("journal append failed", "agent", agentID, "err", err)
@@ -282,6 +313,7 @@ func (s *Server) pump(ctx context.Context, agentID string, port AgentPort) {
 		for _, l := range live {
 			s.hub.live(l)
 		}
+		rt.mu.Unlock()
 	}
 }
 

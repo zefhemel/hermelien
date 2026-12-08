@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -26,6 +27,11 @@ const (
 	taskPrefix     = "t:"
 	turnTaskPrefix = "t:turn:"
 )
+
+// reconcileMisses is how many refreshes in a row must miss a running task
+// before it is taken as finished (a list taken just before the work shows
+// up, or a transient empty answer, must not end it).
+const reconcileMisses = 2
 
 // endedTaskMemory bounds how many ended tasks are remembered.
 const endedTaskMemory = 256
@@ -58,6 +64,7 @@ type taskEntry struct {
 	delegation string // delegation id (subagents)
 	command    string // the command (processes)
 	steps      int    // step ids issued (subagents)
+	missed     int    // consecutive refreshes whose list did not show it
 }
 
 func (te *taskEntry) running() bool {
@@ -506,4 +513,113 @@ func cut(s string, max int) string {
 		return strings.TrimSpace(string(r[:max])) + "…"
 	}
 	return s
+}
+
+// RunningWork reports whether a running subagent or process task is being
+// followed (the server refreshes them from subagent.list / process.list).
+func (t *Translator) RunningWork() (subagents, processes bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, id := range t.taskOrder {
+		te := t.tasks[id]
+		if te == nil || !te.running() || te.target.HermesID == "" {
+			continue
+		}
+		switch te.t.Kind {
+		case protocol.TaskSubagent:
+			subagents = true
+		case protocol.TaskProcess:
+			processes = true
+		}
+	}
+	return subagents, processes
+}
+
+// ReconcileSubagents settles running subagent tasks against subagent.list:
+// a subagent missing from reconcileMisses lists in a row has finished
+// (finished subagents leave the list) and one that no longer accepts
+// steering loses its steer action. Only changes are returned.
+func (t *Translator) ReconcileSubagents(list []hermes.Subagent) []protocol.Event {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	byID := map[string]hermes.Subagent{}
+	for _, s := range list {
+		byID[s.ID] = s
+	}
+	var events []protocol.Event
+	for _, id := range slices.Clone(t.taskOrder) {
+		te := t.tasks[id]
+		if te == nil || !te.running() || te.t.Kind != protocol.TaskSubagent || te.target.HermesID == "" {
+			continue
+		}
+		s, ok := byID[te.target.HermesID]
+		if !ok {
+			if te.missed++; te.missed >= reconcileMisses {
+				events = append(events, t.endTask(te, protocol.TaskDone, finishedSummary(te))...)
+			}
+			continue
+		}
+		te.missed = 0
+		switch s.Status {
+		case "completed":
+			events = append(events, t.endTask(te, protocol.TaskDone, finishedSummary(te))...)
+			continue
+		case "interrupted":
+			events = append(events, t.endTask(te, protocol.TaskCancelled, "")...)
+			continue
+		case "failed", "error", "timeout":
+			events = append(events, t.endTask(te, protocol.TaskFailed, "")...)
+			continue
+		}
+		if te.t.CanSteer != s.AcceptingSteer {
+			te.t.CanSteer = s.AcceptingSteer
+			events = append(events, protocol.TaskUpserted(te.snapshot()))
+		}
+	}
+	return events
+}
+
+// ReconcileProcesses settles running process tasks against process.list: an
+// exited process ends its task (failed on a non-zero exit code), and one
+// missing from reconcileMisses lists in a row has finished. Only changes are
+// returned.
+func (t *Translator) ReconcileProcesses(list []hermes.Process) []protocol.Event {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	byID := map[string]hermes.Process{}
+	for _, p := range list {
+		byID[p.ID] = p
+	}
+	var events []protocol.Event
+	for _, id := range slices.Clone(t.taskOrder) {
+		te := t.tasks[id]
+		if te == nil || !te.running() || te.t.Kind != protocol.TaskProcess || te.target.HermesID == "" {
+			continue
+		}
+		p, ok := byID[te.target.HermesID]
+		if !ok {
+			if te.missed++; te.missed >= reconcileMisses {
+				events = append(events, t.endTask(te, protocol.TaskDone, summaryFinished)...)
+			}
+			continue
+		}
+		te.missed = 0
+		if p.Status != "exited" {
+			continue
+		}
+		if p.ExitCode != nil && *p.ExitCode != 0 {
+			events = append(events, t.endTask(te, protocol.TaskFailed, fmt.Sprintf(summaryExitFormat, *p.ExitCode))...)
+		} else {
+			events = append(events, t.endTask(te, protocol.TaskDone, summaryFinished)...)
+		}
+	}
+	return events
+}
+
+// finishedSummary keeps a task's own summary, or says it finished.
+func finishedSummary(te *taskEntry) string {
+	if te.t.Summary != "" {
+		return ""
+	}
+	return summaryFinished
 }

@@ -2,6 +2,7 @@ package journal
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -279,5 +280,53 @@ func TestEmptyJournal(t *testing.T) {
 	snap, err := j.Snapshot(200)
 	if err != nil || snap.Cursor != 0 || len(snap.Agents) != 0 || len(snap.Messages) != 0 {
 		t.Fatalf("Snapshot on empty = %+v err=%v", snap, err)
+	}
+}
+
+// A snapshot carries the open prompts and the tasks that run or ended within
+// a day, each at its latest state, oldest first.
+func TestSnapshotPromptsAndTasks(t *testing.T) {
+	j, _ := openTemp(t)
+	now := time.Now().UTC()
+	old := now.Add(-25 * time.Hour)
+	recent := now.Add(-time.Hour)
+	prompt := func(id, state string, at time.Time) protocol.Event {
+		return protocol.PromptUpserted(protocol.Prompt{ID: id, AgentID: "default", Kind: protocol.PromptApproval,
+			State: state, CreatedAt: at, Title: id})
+	}
+	task := func(id, state string, at time.Time, ended *time.Time) protocol.Event {
+		return protocol.TaskUpserted(protocol.Task{ID: id, AgentID: "default", Kind: protocol.TaskProcess,
+			State: state, Title: id, StartedAt: at, EndedAt: ended})
+	}
+	if _, err := j.Append(
+		prompt("p:b", protocol.PromptOpen, recent),
+		prompt("p:a", protocol.PromptOpen, old),
+		prompt("p:gone", protocol.PromptOpen, recent),
+		prompt("p:gone", protocol.PromptAnswered, recent),
+		task("t:run", protocol.TaskRunning, old, nil),
+		task("t:needs", protocol.TaskNeedsYou, recent, nil),
+		task("t:recent", protocol.TaskRunning, recent, nil),
+		task("t:recent", protocol.TaskDone, recent, &recent),
+		task("t:old", protocol.TaskRunning, old, nil),
+		task("t:old", protocol.TaskFailed, old, &old),
+	); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := j.Snapshot(-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ps, ts []string
+	for _, p := range snap.Prompts {
+		ps = append(ps, p.ID+"="+p.State)
+	}
+	for _, tk := range snap.Tasks {
+		ts = append(ts, tk.ID+"="+tk.State)
+	}
+	if got, want := strings.Join(ps, ","), "p:a=open,p:b=open"; got != want {
+		t.Errorf("prompts %s, want %s", got, want)
+	}
+	if got, want := strings.Join(ts, ","), "t:run=running,t:needs=needs_you,t:recent=done"; got != want {
+		t.Errorf("tasks %s, want %s", got, want)
 	}
 }
