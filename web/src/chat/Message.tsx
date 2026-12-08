@@ -9,9 +9,9 @@
 import { effect } from "@preact/signals";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Message as ChatMessage, Step } from "../protocol";
-import { activitySummary, currentStep, detailIsCode, formatDuration, stepLabel } from "./activity";
+import { activitySummary, currentStep, formatDuration, stepDetail, stepLabel } from "./activity";
 import { freshIds, liveText, status } from "../store/chat";
-import { renderMarkdown } from "./markdown";
+import { renderMarkdown, splitBlocks } from "./markdown";
 import { revealStep } from "./reveal";
 
 export interface MessageProps {
@@ -94,11 +94,10 @@ function useRevealedText(msg: ChatMessage): string {
 /** Replies whose activity list is open; kept here so it survives rows unmounting while scrolled away. */
 const expanded = new Set<string>();
 
-/** A step's detail: code for commands and files, plain text for a question or a goal. */
+/** A step's detail when it is words (a question, a goal); commands and paths are never shown. */
 function StepDetail({ step }: { step: Step }) {
-  if (!step.detail) return null;
-  if (detailIsCode(step.tool)) return <code class="activity-detail">{step.detail}</code>;
-  return <span class="activity-detail is-text">{step.detail}</span>;
+  const text = stepDetail(step);
+  return text ? <span class="activity-detail is-text">{text}</span> : null;
 }
 
 function ActivityLine({ step }: { step: Step }) {
@@ -169,10 +168,36 @@ function TypingDots() {
   );
 }
 
+/**
+ * Renders a reply chunk by chunk (splitBlocks), reusing the HTML of chunks
+ * that did not change: a growing reply re-parses only its end.
+ */
+function renderBlocks(text: string, cache: Map<string, string>): string[] {
+  const next = new Map<string, string>();
+  const out = splitBlocks(text).map((b) => {
+    const html = cache.get(b) ?? next.get(b) ?? renderMarkdown(b);
+    next.set(b, html);
+    return html;
+  });
+  cache.clear();
+  for (const [k, v] of next) cache.set(k, v);
+  return out;
+}
+
 export function Message({ msg, onRetry }: MessageProps) {
   const text = useRevealedText(msg);
   const isAgent = msg.role === "agent";
-  const html = useMemo(() => (isAgent ? renderMarkdown(text) : ""), [isAgent, text]);
+  // A reply seen streaming renders as separate chunks, each its own element,
+  // so every frame touches only the chunk that grew, not the whole bubble
+  // (Review Focus 4: a 20k-character reply). History renders in one piece.
+  const streamedHere = useRef(false);
+  if (msg.state === "streaming") streamedHere.current = true;
+  const blockCache = useRef<Map<string, string>>(new Map());
+  const blocks = useMemo(
+    () => (isAgent && streamedHere.current ? renderBlocks(text, blockCache.current) : null),
+    [isAgent, text, streamedHere.current],
+  );
+  const html = useMemo(() => (isAgent && !blocks ? renderMarkdown(text) : ""), [isAgent, text, blocks]);
   const failed = msg.state === "failed";
   // Animate in once: messages sent from this device, and the typing placeholder.
   const [appear] = useState(
@@ -201,7 +226,13 @@ export function Message({ msg, onRetry }: MessageProps) {
       {isAgent && msg.activity && msg.activity.length > 0 && (
         <ActivitySummary id={msg.id} steps={msg.activity} />
       )}
-      {isAgent ? (
+      {isAgent && blocks ? (
+        <div class={`${cls} md`}>
+          {blocks.map((h, i) => (
+            <div key={i} class="md-block" dangerouslySetInnerHTML={{ __html: h }} />
+          ))}
+        </div>
+      ) : isAgent ? (
         <div class={`${cls} md`} dangerouslySetInnerHTML={{ __html: html }} />
       ) : (
         <div class={cls}>{text}</div>

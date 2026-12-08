@@ -36,6 +36,13 @@ describe("TaskCard", () => {
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
+  it("never shows the command or path a step runs", () => {
+    const t = task({ steps: [{ id: "1", tool: "terminal", detail: "rm -rf /tmp/x", state: "running" }] });
+    act(() => render(<TaskCard task={t} onOpen={() => {}} />, host));
+    expect(host.querySelector(".task-line")?.textContent).toBe("Running a command");
+    expect(host.querySelector("code")).toBeNull();
+  });
+
   it("ends with its summary and how long it took", () => {
     act(() =>
       render(

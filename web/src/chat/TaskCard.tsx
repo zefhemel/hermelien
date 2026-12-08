@@ -87,8 +87,6 @@ export interface TaskCardProps {
 export function TaskCard({ task, onOpen }: TaskCardProps) {
   const running = isLive(task);
   const now = useNow(running);
-  const step = task.state === "running" ? nowStep(task.steps) : undefined;
-  const code = step && step.tool !== "todo" ? step.detail : "";
   return (
     <button
       type="button"
@@ -103,7 +101,6 @@ export function TaskCard({ task, onOpen }: TaskCardProps) {
       </span>
       <span class="task-line">
         <span class="task-line-text">{taskLine(task)}</span>
-        {code && <code class="task-line-code">{code}</code>}
       </span>
     </button>
   );

@@ -14,6 +14,7 @@ import {
   taskAction,
   tasks,
 } from "../store/chat";
+import { MAX_SEND_BYTES } from "../protocol";
 import { connect, type Connection } from "./connection";
 
 class MockSocket {
@@ -475,5 +476,105 @@ describe("prompts and tasks", () => {
     await until(() => s2.sent.some((f) => f.t === "hello"), "hello");
     await tick(20);
     expect(s2.sent.filter((f) => f.t === "task")).toHaveLength(0);
+  });
+});
+
+describe("connection robustness", () => {
+  it("a send the server refuses is marked failed and leaves the outbox (not resent on every reconnect)", async () => {
+    const c = start();
+    const s = last();
+    s.serverOpen();
+    await until(() => s.sent.length === 1, "hello");
+    const m = c.send("default", "hi");
+    await until(() => sends(s).length === 1, "send");
+    s.serverSend({ t: "error", clientId: m.clientId, message: "That message couldn't be sent." });
+    await until(() => messages.value.get("default")?.[0]?.state === "failed", "failed");
+    await until(async () => (await getOutbox(db)).length === 0, "outbox cleared");
+    expect((await loadRecent(db, "default")).map((x) => x.state)).toEqual(["failed"]);
+    s.serverDrop();
+    await until(() => MockSocket.instances.length === 2, "reconnect");
+    const s2 = last();
+    s2.serverOpen();
+    await until(() => s2.sent.some((f) => f.t === "hello"), "hello 2");
+    await tick(20);
+    expect(sends(s2)).toHaveLength(0);
+  });
+
+  it("a message over the size limit fails at once and is never put on the wire", async () => {
+    const c = start();
+    const s = last();
+    s.serverOpen();
+    await until(() => s.sent.length === 1, "hello");
+    const m = c.send("default", "é".repeat(MAX_SEND_BYTES / 2 + 1));
+    expect(m.state).toBe("failed");
+    await tick(20);
+    expect(sends(s)).toHaveLength(0);
+    expect(await getOutbox(db)).toHaveLength(0);
+    expect(messages.value.get("default")?.map((x) => x.state)).toEqual(["failed"]);
+  });
+
+  it("wake pings an open socket and replaces it when no answer comes", async () => {
+    conn = connect({
+      url: "ws://test/ws",
+      db,
+      WebSocket: MockSocket as unknown as typeof WebSocket,
+      minDelayMs: 1,
+      maxDelayMs: 4,
+      pongTimeoutMs: 20,
+    });
+    const s = last();
+    s.serverOpen();
+    await until(() => s.sent.length === 1, "hello");
+    // A live socket answers: nothing changes.
+    conn.wake();
+    expect(s.sent.at(-1)).toEqual({ t: "ping" });
+    s.serverSend({ t: "pong" });
+    await tick(40);
+    expect(MockSocket.instances).toHaveLength(1);
+    expect(connection.value).toBe("online");
+    // A socket that died silently (a suspended tab): no answer, reconnect.
+    conn.wake();
+    await until(() => MockSocket.instances.length === 2, "reconnect");
+    expect(s.readyState).toBe(MockSocket.CLOSED);
+    const s2 = last();
+    s2.serverOpen();
+    await until(() => s2.sent.some((f) => f.t === "hello"), "hello 2");
+  });
+
+  it("works without IndexedDB: connects, sends, applies acks and events in memory", async () => {
+    conn = connect({
+      url: "ws://test/ws",
+      db: null,
+      WebSocket: MockSocket as unknown as typeof WebSocket,
+      minDelayMs: 1,
+      maxDelayMs: 4,
+    });
+    const m = conn.send("default", "hi");
+    const s = last();
+    s.serverOpen();
+    await until(() => sends(s).length === 1, "flush");
+    expect(s.sent[0]).toEqual({ t: "hello", cursor: 0 });
+    s.serverSend({ t: "ack", clientId: m.clientId!, messageId: "u-1" });
+    await until(() => messages.value.get("default")?.[0]?.id === "u-1", "acked");
+    expect(messages.value.get("default")?.[0]?.state).toBe("complete");
+    s.serverSend({
+      t: "events",
+      cursor: 7,
+      events: [
+        {
+          seq: 7,
+          agentId: "default",
+          type: "message.upserted",
+          data: { id: "a1", agentId: "default", role: "agent", text: "yo", state: "complete", createdAt: new Date().toISOString() },
+        },
+      ],
+    });
+    await until(() => messages.value.get("default")?.length === 2, "event applied");
+    s.serverDrop();
+    await until(() => MockSocket.instances.length === 2, "reconnect");
+    const s2 = last();
+    s2.serverOpen();
+    await until(() => s2.sent.length >= 1, "hello 2");
+    expect(s2.sent[0]).toEqual({ t: "hello", cursor: 7 });
   });
 });

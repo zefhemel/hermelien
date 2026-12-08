@@ -353,6 +353,34 @@ export async function applyAck(
   return { removedId: clientId, message: result };
 }
 
+/**
+ * The server refused a queued send (e.g. too long): drops the outbox row so it
+ * is not resent on every reconnect, and marks the cached copy failed. Returns
+ * the failed message, or null if it was not in the outbox.
+ */
+export async function failOutbox(db: DB, clientId: string): Promise<Message | null> {
+  const tx = db.transaction(["outbox", "messages"], "readwrite");
+  const item = await tx.objectStore("outbox").get(clientId);
+  if (!item) {
+    await tx.done;
+    return null;
+  }
+  await tx.objectStore("outbox").delete(clientId);
+  const messages = tx.objectStore("messages");
+  let local = await messages.get([item.agentId, clientId]);
+  // A retried message is stored under its server id while it is resent.
+  for (let c = local ? null : await messages.openCursor(idRange(item.agentId)); c && !local; c = await c.continue()) {
+    if (c.value.clientId === clientId) local = c.value;
+  }
+  const base: Message = local
+    ? fromStored(local)
+    : { id: clientId, agentId: item.agentId, clientId, role: "user", text: item.text, state: "sending", createdAt: item.createdAt };
+  const failed: Message = { ...base, state: "failed" };
+  await messages.put(toStored(failed, local?.n ?? item.n));
+  await tx.done;
+  return failed;
+}
+
 // ---- Meta ------------------------------------------------------------------
 
 export async function getMeta<T>(db: DB, k: string): Promise<T | undefined> {

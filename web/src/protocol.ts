@@ -212,7 +212,14 @@ export interface TaskActionFrame {
   action: TaskAction;
   text?: string;
 }
-export type ClientFrame = HelloFrame | SendFrame | HistoryFrame | AnswerFrame | TaskActionFrame;
+/** Asks the server for a pong: is this socket still alive? */
+export interface PingFrame {
+  t: "ping";
+}
+export type ClientFrame = HelloFrame | SendFrame | HistoryFrame | AnswerFrame | TaskActionFrame | PingFrame;
+
+/** The most UTF-8 bytes a sent message may have (the server refuses more). */
+export const MAX_SEND_BYTES = 64 * 1024;
 
 // Server → client frames.
 export interface EventsFrame {
@@ -238,7 +245,11 @@ export interface ErrorFrame {
   clientId?: string;
   message: string;
 }
-export type ServerFrame = EventsFrame | SnapshotFrame | LiveFrame | AckFrame | ErrorFrame;
+/** The answer to a ping. */
+export interface PongFrame {
+  t: "pong";
+}
+export type ServerFrame = EventsFrame | SnapshotFrame | LiveFrame | AckFrame | ErrorFrame | PongFrame;
 
 export const CLIENT_FRAME_TYPES = [
   "hello",
@@ -246,6 +257,7 @@ export const CLIENT_FRAME_TYPES = [
   "history",
   "answer",
   "task",
+  "ping",
 ] as const satisfies readonly ClientFrame["t"][];
 export const SERVER_FRAME_TYPES = [
   "events",
@@ -253,6 +265,7 @@ export const SERVER_FRAME_TYPES = [
   "live",
   "ack",
   "error",
+  "pong",
 ] as const satisfies readonly ServerFrame["t"][];
 
 // ---- Runtime validation ----------------------------------------------------
@@ -436,6 +449,8 @@ export function parseServerFrame(v: unknown): ServerFrame | null {
         : null;
     case "error":
       return isStr(v.message) && optStr(v.clientId) ? (v as unknown as ErrorFrame) : null;
+    case "pong":
+      return { t: "pong" };
     default:
       return null;
   }
@@ -468,6 +483,8 @@ export function parseClientFrame(v: unknown): ClientFrame | null {
         (v.action !== "steer" || (isStr(v.text) && v.text.trim() !== ""))
         ? (v as unknown as TaskActionFrame)
         : null;
+    case "ping":
+      return { t: "ping" };
     default:
       return null;
   }

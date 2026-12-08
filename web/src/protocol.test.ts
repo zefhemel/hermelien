@@ -94,6 +94,8 @@ const FIELDS: Record<string, readonly string[]> = {
   live: keys<Live & { t: "live" }>()(["t", "agentId", "messageId", "offset", "delta"]),
   ack: keys<Extract<ServerFrame, { t: "ack" }>>()(["t", "clientId", "messageId", "result"]),
   error: keys<Extract<ServerFrame, { t: "error" }>>()(["t", "clientId", "message"]),
+  ping: keys<Extract<ClientFrame, { t: "ping" }>>()(["t"]),
+  pong: keys<Extract<ServerFrame, { t: "pong" }>>()(["t"]),
 };
 
 /** Asserts obj has exactly the TS fields of `kind` (optional ones may be absent). */
@@ -166,6 +168,8 @@ function describeServer(f: ServerFrame): string {
       return `ack ${f.clientId}->${f.messageId} ${f.result ?? ""}`;
     case "error":
       return `error ${f.message}`;
+    case "pong":
+      return "pong";
   }
 }
 
@@ -181,6 +185,8 @@ function describeClient(f: ClientFrame): string {
       return `answer ${f.promptId} ${f.choice ?? ""} ${f.answers?.length ?? 0}`;
     case "task":
       return `task ${f.taskId} ${f.action}`;
+    case "ping":
+      return "ping";
   }
 }
 

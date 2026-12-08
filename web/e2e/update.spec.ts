@@ -270,7 +270,7 @@ test.describe("app updates", () => {
     await openOnA(page);
     deployment.deployKillSwitch("a");
     await checkForUpdate(page);
-    await expect.poll(() => w.loads, { timeout: 15_000 }).toBe(2);
+    await expect.poll(() => w.loads, { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
     await expect
       .poll(
         () =>
@@ -286,8 +286,13 @@ test.describe("app updates", () => {
       .toEqual({ controlled: false, registrations: 0, caches: 0 });
     expect(await builds(page)).toEqual({ page: "a", meta: "a", worker: null });
     await expect(page.locator("main.list .list-content > [data-id]").last()).toBeVisible();
+    // No reload loop. Firefox loads once more: the app's own reload on
+    // controllerchange is caught by the still-activating kill switch, which
+    // then navigates that page too (sw-reset.js).
+    const settled = w.loads;
+    expect(settled).toBeLessThanOrEqual(3);
     await page.waitForTimeout(2_000);
-    expect(w.loads).toBe(2); // no reload loop
+    expect(w.loads).toBe(settled);
   });
 
   test("U12 dev server registers no worker", async ({ page }) => {

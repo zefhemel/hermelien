@@ -76,6 +76,27 @@ describe("Message", () => {
     expect(liveText.get("a1")!.value).toBe("Hello **world**");
   });
 
+  it("re-renders only the growing end of a long streaming reply, not its settled blocks", () => {
+    const m = msg({ state: "streaming", text: "" });
+    upsert(m);
+    act(() => render(<Message msg={m} />, host));
+    const first = "# Otters\n\nOtters are playful.\n\n";
+    act(() => applyLive({ agentId: "default", messageId: "a1", offset: 0, delta: first + "They swim" }));
+    flushAllFrames();
+    const h1 = host.querySelector(".bubble h1")!;
+    const p1 = host.querySelector(".bubble p")!;
+    expect(h1.textContent).toBe("Otters");
+    act(() => applyLive({ agentId: "default", messageId: "a1", offset: first.length + 9, delta: " and dive." }));
+    flushAllFrames();
+    // The settled blocks are the very same nodes: not rebuilt every frame.
+    expect(host.querySelector(".bubble h1")).toBe(h1);
+    expect(host.querySelector(".bubble p")).toBe(p1);
+    expect(host.querySelector(".bubble")!.textContent).toContain("They swim and dive.");
+    act(() => render(<Message msg={msg({ text: first + "They swim and dive." })} />, host));
+    flushAllFrames();
+    expect(host.querySelector(".bubble h1")).toBe(h1);
+  });
+
   it("reveals a burst over several frames, not in one", () => {
     const m = msg({ state: "streaming", text: "" });
     upsert(m);
@@ -146,7 +167,9 @@ describe("Message activity", () => {
     act(() => render(<Message msg={msg({ state: "streaming", activity: steps })} />, host));
     expect(host.querySelector(".typing")).not.toBeNull();
     const line = host.querySelector(".activity-line")!;
-    expect(line.textContent).toBe("Running a commanddate");
+    // The command itself is machinery: never shown (spec: no machinery leaks).
+    expect(line.textContent).toBe("Running a command");
+    expect(line.querySelector("code")).toBeNull();
     expect(line.classList.contains("is-running")).toBe(true);
     expect(host.querySelector(".activity-chip")).toBeNull();
   });
@@ -165,7 +188,7 @@ describe("Message activity", () => {
     flushAllFrames();
     expect(host.querySelector(".activity-chip")).not.toBeNull();
     // The running step still shows under the text.
-    expect(host.querySelector(".activity-line")?.textContent).toBe("Running a commanddate");
+    expect(host.querySelector(".activity-line")?.textContent).toBe("Running a command");
   });
 
   it("folds into a summary above the finished reply that opens on tap", () => {
@@ -177,7 +200,8 @@ describe("Message activity", () => {
     expect(chip.getAttribute("aria-expanded")).toBe("false");
     act(() => chip.click());
     const items = [...host.querySelectorAll(".activity-list li")].map((li) => li.textContent);
-    expect(items).toEqual(["Searched the web2.1s", "Ran a commanddate"]);
+    expect(items).toEqual(["Searched the web2.1s", "Ran a command"]);
+    expect(host.querySelector(".activity-list code")).toBeNull();
     // Stays open when the row remounts (scrolled away and back).
     act(() => render(null, host));
     act(() => render(<Message msg={msg({ id: "a-sum", text: "ok", activity: done })} />, host));

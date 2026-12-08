@@ -332,6 +332,9 @@ type (
 		Action   string `json:"action"` // TaskActionStop | TaskActionSteer
 		Text     string `json:"text,omitempty"`
 	}
+	// PingFrame asks for a PongFrame: a client checks that its socket is
+	// still alive (a suspended phone tab can keep a dead one).
+	PingFrame struct{}
 )
 
 // QuestionAnswer is the answer to one question: the picked choices, free
@@ -368,6 +371,8 @@ type (
 		ClientID string `json:"clientId,omitempty"`
 		Message  string `json:"message"` // friendly copy, never raw Hermes errors
 	}
+	// PongFrame answers a PingFrame.
+	PongFrame struct{}
 )
 
 func tagged(t string, v any) ([]byte, error) {
@@ -411,6 +416,10 @@ func (f TaskActionFrame) MarshalJSON() ([]byte, error) {
 	type plain TaskActionFrame
 	return tagged("task", plain(f))
 }
+
+func (f PingFrame) MarshalJSON() ([]byte, error) { return []byte(`{"t":"ping"}`), nil }
+
+func (f PongFrame) MarshalJSON() ([]byte, error) { return []byte(`{"t":"pong"}`), nil }
 
 func (f EventsFrame) MarshalJSON() ([]byte, error) {
 	type plain EventsFrame
@@ -462,6 +471,10 @@ func FrameType(v any) string {
 		return "answer"
 	case TaskActionFrame:
 		return "task"
+	case PingFrame:
+		return "ping"
+	case PongFrame:
+		return "pong"
 	case EventsFrame:
 		return "events"
 	case SnapshotFrame:
@@ -496,7 +509,7 @@ func decodeInto[T any](b []byte) (T, error) {
 }
 
 // DecodeClientFrame decodes a client → server frame into HelloFrame,
-// SendFrame, HistoryFrame, AnswerFrame or TaskActionFrame.
+// SendFrame, HistoryFrame, AnswerFrame, TaskActionFrame or PingFrame.
 func DecodeClientFrame(b []byte) (any, error) {
 	t, err := frameTag(b)
 	if err != nil {
@@ -513,12 +526,14 @@ func DecodeClientFrame(b []byte) (any, error) {
 		return decodeInto[AnswerFrame](b)
 	case "task":
 		return decodeInto[TaskActionFrame](b)
+	case "ping":
+		return PingFrame{}, nil
 	}
 	return nil, fmt.Errorf("protocol: unknown client frame %q", t)
 }
 
 // DecodeServerFrame decodes a server → client frame into EventsFrame,
-// SnapshotFrame, LiveFrame, AckFrame or ErrorFrame.
+// SnapshotFrame, LiveFrame, AckFrame, ErrorFrame or PongFrame.
 func DecodeServerFrame(b []byte) (any, error) {
 	t, err := frameTag(b)
 	if err != nil {
@@ -537,6 +552,8 @@ func DecodeServerFrame(b []byte) (any, error) {
 		return decodeInto[AckFrame](b)
 	case "error":
 		return decodeInto[ErrorFrame](b)
+	case "pong":
+		return PongFrame{}, nil
 	}
 	return nil, fmt.Errorf("protocol: unknown server frame %q", t)
 }

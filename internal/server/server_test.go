@@ -863,3 +863,10 @@ func TestHistoryDropsOnlyCopiesOfLiveSends(t *testing.T) {
 		t.Fatalf("history: %s", got)
 	}
 }
+
+func TestPingGetsPong(t *testing.T) {
+	e := newStubEnv(t, newStubPort(0, time.Now()), nil)
+	c := e.dial()
+	c.send(protocol.PingFrame{})
+	c.until(func(f any) bool { _, ok := f.(protocol.PongFrame); return ok })
+}

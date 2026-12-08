@@ -1,4 +1,4 @@
-import { effect } from "@preact/signals";
+import { effect, signal } from "@preact/signals";
 import { render } from "preact";
 import { ChatView, type ChatViewProps } from "./chat/ChatView";
 import { loadCards } from "./chat/lazyCards";
@@ -6,7 +6,6 @@ import { LOOK_KEY } from "./chat/look";
 import { setHeightStore } from "./chat/heightCache";
 import { installViewport } from "./chat/viewport";
 import { hydrate, hydratePrompts, hydrateTasks, liveText, prependHistory, replaceAgents } from "./store/chat";
-import { LoginView } from "./LoginView";
 import { fetchSession, logout, needsLogin, session } from "./server";
 import {
   DB_NAME,
@@ -56,9 +55,23 @@ function wsURL(): string {
   return `${proto}//${location.host}/ws`;
 }
 
+// The login form is its own chunk: most servers have no login.
+const loginView = signal<typeof import("./LoginView").LoginView | null>(null);
+effect(() => {
+  if (needsLogin.value && !loginView.peek()) {
+    void importWithRecovery(() => import("./LoginView")).then(
+      (m) => (loginView.value = m.LoginView),
+      () => {},
+    );
+  }
+});
+
 /** The chat, or the login form while the server wants a login. */
 function App(props: ChatViewProps) {
-  if (needsLogin.value) return <LoginView onLoggedIn={() => location.reload()} />;
+  if (needsLogin.value) {
+    const LoginView = loginView.value;
+    return LoginView ? <LoginView onLoggedIn={() => location.reload()} /> : null;
+  }
   return <ChatView {...props} onLogout={session.value?.auth ? props.onLogout : undefined} />;
 }
 
@@ -165,11 +178,12 @@ async function boot(): Promise<void> {
     // First paint used the newest few; now bring in the rest of the cache so
     // scrolling back (and the scrollbar) doesn't depend on network paging.
     void loadRecent(cache, agentId, CACHED_MESSAGES).then((all) => prependHistory(agentId, all));
-    // A socket that never opens: down, or 401 without a session? Ask.
-    conn = connect({ url: wsURL(), db, onRejected: () => void fetchSession() });
     void requestPersist();
     schedulePurge(db);
   }
+  // Without IndexedDB too: the connection then keeps its cursor and outbox in
+  // memory. A socket that never opens: down, or 401 without a session? Ask.
+  conn = connect({ url: wsURL(), db, onRejected: () => void fetchSession() });
 
   // The server wants a login: stop reconnecting (the login form reloads the app).
   effect(() => {

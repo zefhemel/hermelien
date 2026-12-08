@@ -125,7 +125,29 @@ test.describe("perf", () => {
     await loadSeeded(page);
     // Warm: the service worker controls the page and the chat is in IndexedDB.
     await page.waitForFunction(() => !!navigator.serviceWorker?.controller);
+    // The newest message must really be on screen, inside the list's
+    // viewport (a row rendered below an empty spacer at scrollTop 0 is in the
+    // DOM and "visible" to Playwright, but the user sees a blank list).
+    // Sampled every frame from navigation on.
+    await page.addInitScript((id) => {
+      const w = window as unknown as { __newestOnScreenAt?: number };
+      const tick = () => {
+        const row = document.querySelector(`[data-id="${id}"]`);
+        const list = document.querySelector("main.list");
+        if (row && list) {
+          const r = row.getBoundingClientRect();
+          const l = list.getBoundingClientRect();
+          if (r.height > 0 && r.bottom > l.top + 1 && r.top < l.bottom - 1) {
+            w.__newestOnScreenAt = performance.now();
+            return;
+          }
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }, `seed:${SEED - 1}`);
     const samples: number[] = [];
+    const onScreen: number[] = [];
     for (let i = 0; i < 3; i++) {
       await page.reload();
       const h = await page.waitForFunction(() => {
@@ -133,10 +155,15 @@ test.describe("perf", () => {
         return m ? m.startTime : null;
       });
       samples.push((await h.jsonValue()) as number);
+      const v = await page.waitForFunction(
+        () => (window as unknown as { __newestOnScreenAt?: number }).__newestOnScreenAt ?? null,
+      );
+      onScreen.push((await v.jsonValue()) as number);
       await expect(page.locator(`[data-id="seed:${SEED - 1}"]`)).toBeVisible();
     }
     test.info().annotations.push({ type: "warm-launch-ms", description: samples.map((x) => x.toFixed(1)).join(", ") });
-    expect(Math.min(...samples)).toBeLessThan(WARM_LAUNCH_MS);
+    test.info().annotations.push({ type: "newest-on-screen-ms", description: onScreen.map((x) => x.toFixed(1)).join(", ") });
     expect(Math.max(...samples)).toBeLessThan(WARM_LAUNCH_MS);
+    expect(Math.max(...onScreen)).toBeLessThan(WARM_LAUNCH_MS);
   });
 });

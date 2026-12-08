@@ -15,6 +15,24 @@ test.describe("chat", () => {
     await expect(page.locator(".bubble-user", { hasText: /^ping$/ })).not.toHaveClass(/is-sending/);
   });
 
+  test("works without IndexedDB (private modes): connects, sends and gets the reply", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "indexedDB", {
+        configurable: true,
+        get() {
+          throw new DOMException("IndexedDB is unavailable", "InvalidStateError");
+        },
+      });
+    });
+    await page.goto("/");
+    await waitOnline(page);
+    await composer(page).fill("ping");
+    await sendButton(page).click();
+    await expect(page.locator(".bubble-user", { hasText: /^ping$/ })).toBeVisible();
+    await expect(page.locator(".bubble-agent", { hasText: /^\s*pong\s*$/ })).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator(".bubble-user", { hasText: /^ping$/ })).not.toHaveClass(/is-sending/);
+  });
+
   test("own message appears within one frame of tap", async ({ page }) => {
     // Hold every client → server frame for 3 s: the bubble must not wait on it.
     await page.routeWebSocket(/\/ws$/, (ws) => {

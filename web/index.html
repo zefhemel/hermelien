@@ -1112,6 +1112,13 @@
       .md > :last-child {
         margin-bottom: 0;
       }
+      /* A streamed reply renders in chunks (Message.tsx): the same margins. */
+      .md > .md-block:first-child > :first-child {
+        margin-top: 0;
+      }
+      .md > .md-block:last-child > :last-child {
+        margin-bottom: 0;
+      }
       .md p,
       .md ul,
       .md ol,

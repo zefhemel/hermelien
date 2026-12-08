@@ -47,12 +47,16 @@ export function stepLabel(step: Step): string {
   return step.state === "running" ? running : done;
 }
 
-/** Tools whose detail is words for a person (a question, a goal, a plan), not a command or a path. */
-const PROSE_DETAIL = new Set(["clarify", "delegate_task", "todo", "send_message"]);
+/**
+ * Tools whose detail is words for a person (a question, a goal, a plan, a
+ * search). Every other tool's detail is a command, a path or code: machinery
+ * the user never sees (spec: "terminal → Working on it…", no command shown).
+ */
+const PROSE_DETAIL = new Set(["clarify", "delegate_task", "todo", "send_message", "web_search"]);
 
-/** Whether a step's detail reads as code (a command, a file) rather than as words. */
-export function detailIsCode(tool: string): boolean {
-  return !PROSE_DETAIL.has(tool);
+/** The words to show next to a step's label; "" when its detail is machinery. */
+export function stepDetail(step: Step): string {
+  return PROSE_DETAIL.has(step.tool) ? (step.detail ?? "") : "";
 }
 
 /** "0.4s", "12s", "2m 5s"; "" for no or tiny durations. */

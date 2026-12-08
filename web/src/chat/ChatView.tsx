@@ -7,7 +7,6 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { Message } from "../protocol";
 import { agents, connection, prompts, status, tasks } from "../store/chat";
 import { attentionOf } from "./attention";
-import { BotSheet } from "./BotSheet";
 import { Composer } from "./Composer";
 import { Header } from "./Header";
 import { cardModule, loadCards } from "./lazyCards";
@@ -125,7 +124,10 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
         look={look}
         status={status.value.get(agentId) ?? ""}
         connection={connection.value}
-        onOpen={() => setEditing(true)}
+        onOpen={() => {
+          setEditing(true);
+          void loadCards().catch(() => {});
+        }}
         hideStatus={update.phase === "updating"}
         attention={attention}
         onActivity={() => {
@@ -143,8 +145,8 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
         jumpTo={jump}
       />
       <Composer onSend={onSend} initialText={initialDraft} onDraft={onDraft} />
-      {editing && (
-        <BotSheet
+      {editing && cards && (
+        <cards.BotSheet
           agentId={agentId}
           look={look}
           online={connection.value === "online"}

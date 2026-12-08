@@ -81,7 +81,7 @@ func TestProtocolFixturesRoundTrip(t *testing.T) {
 		}
 	}
 
-	for _, ty := range []string{"hello", "send", "history", "answer", "task", "events", "snapshot", "live", "ack", "error"} {
+	for _, ty := range []string{"hello", "send", "history", "answer", "task", "ping", "events", "snapshot", "live", "ack", "error", "pong"} {
 		if !seen[ty] {
 			t.Errorf("fixtures.json has no %q frame", ty)
 		}

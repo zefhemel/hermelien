@@ -195,7 +195,9 @@ function newState(agentId: string): ListState {
     userUntil: 0,
     clientH: 0,
     widthChangedAt: 0,
-    lastScrollAt: 0,
+    // Not 0: now() counts from navigation, so 0 would read as "the user just
+    // scrolled" for the first SCROLL_REST_MS of every launch and block restores.
+    lastScrollAt: Number.NEGATIVE_INFINITY,
     wroteAt: Number.NEGATIVE_INFINITY,
     restTimer: undefined,
     measureTimer: undefined,
@@ -204,11 +206,24 @@ function newState(agentId: string): ListState {
   return s;
 }
 
+/**
+ * Estimates by row object and width. Rows are immutable (a changed message is
+ * a new object), so this stays valid; without it every list change
+ * re-estimated every row's text (O(total text) per update: a long task with
+ * thousands of messages, e.g. on each event of a streaming reply).
+ */
+const estimates = new WeakMap<Item, { w: number; h: number }>();
+
 function rawEstimate(s: ListState, m: Item): number {
   const w = s.width > 0 ? s.width : 360;
-  if (isPromptRow(m)) return estimatePromptHeight(m.prompt, w);
-  if (isTaskRow(m)) return estimateTaskHeight(m.task);
-  return estimateHeight(m, w);
+  const hit = estimates.get(m);
+  if (hit && hit.w === w) return hit.h;
+  let h: number;
+  if (isPromptRow(m)) h = estimatePromptHeight(m.prompt, w);
+  else if (isTaskRow(m)) h = estimateTaskHeight(m.task);
+  else h = estimateHeight(m, w);
+  estimates.set(m, { w, h });
+  return h;
 }
 
 function estimateFor(s: ListState, i: number): number {

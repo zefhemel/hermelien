@@ -1,6 +1,7 @@
 {
   "client": [
     { "t": "hello", "cursor": 0 },
+    { "t": "ping" },
     { "t": "hello", "cursor": 42 },
     { "t": "send", "clientId": "c-7f3a", "agentId": "default", "text": "Reply with exactly: pong" },
     { "t": "history", "agentId": "default", "before": "r:229", "limit": 50 },
@@ -20,6 +21,7 @@
     { "t": "task", "clientId": "c-t2", "taskId": "t:sa-2", "agentId": "default", "action": "steer", "text": "Only look at direct flights" }
   ],
   "server": [
+    { "t": "pong" },
     {
       "t": "events",
       "cursor": 3,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Step } from "../protocol";
-import { activitySummary, currentStep, detailIsCode, formatDuration, stepLabel } from "./activity";
+import { activitySummary, currentStep, stepDetail, formatDuration, stepLabel } from "./activity";
 
 const step = (tool: string, state: Step["state"] = "done", id = tool): Step => ({ id, tool, state });
 
@@ -50,12 +50,18 @@ describe("formatDuration", () => {
   });
 });
 
-describe("detailIsCode", () => {
-  it("is code for commands and files, text for questions, goals and plans", () => {
-    expect(detailIsCode("terminal")).toBe(true);
-    expect(detailIsCode("read_file")).toBe(true);
-    expect(detailIsCode("clarify")).toBe(false);
-    expect(detailIsCode("delegate_task")).toBe(false);
-    expect(detailIsCode("todo")).toBe(false);
+describe("stepDetail", () => {
+  it("shows words for a person (a question, a goal, a plan, a search), never a command, a path or code", () => {
+    const d = (tool: string, detail: string) => stepDetail({ id: "x", tool, state: "running", detail });
+    expect(d("terminal", "sleep 20; echo done")).toBe("");
+    expect(d("process", "date")).toBe("");
+    expect(d("read_file", "/etc/hosts")).toBe("");
+    expect(d("execute_code", "print(1)")).toBe("");
+    expect(d("mcp_linear_list_issues", '{"q":1}')).toBe("");
+    expect(d("clarify", "Pick a colour")).toBe("Pick a colour");
+    expect(d("delegate_task", "Find flights")).toBe("Find flights");
+    expect(d("todo", "Draft replies")).toBe("Draft replies");
+    expect(d("web_search", "otters")).toBe("otters");
+    expect(stepDetail({ id: "x", tool: "clarify", state: "running" })).toBe("");
   });
 });

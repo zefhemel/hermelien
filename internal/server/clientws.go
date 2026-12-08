@@ -91,6 +91,10 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 			s.handleAnswer(sess, f)
 		case protocol.TaskActionFrame:
 			s.handleTaskAction(sess, f)
+		case protocol.PingFrame:
+			// The client checks that this socket is alive (it can't see
+			// WebSocket-level pings).
+			sess.enqueue(protocol.PongFrame{})
 		case protocol.HistoryFrame:
 			// History is paged over HTTP (/api/history); there is no server
 			// frame to answer this with.

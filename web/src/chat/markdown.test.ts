@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { renderMarkdown } from "./markdown";
+import { renderMarkdown, splitBlocks } from "./markdown";
 
 function dom(html: string): HTMLElement {
   const el = document.createElement("div");
@@ -94,5 +94,30 @@ describe("renderMarkdown", () => {
     expect(() => renderMarkdown("```js\nconst a = 1")).not.toThrow();
     expect(() => renderMarkdown("| a | b |\n|---")).not.toThrow();
     expect(dom(renderMarkdown("**bold")).textContent).toContain("bold");
+  });
+});
+
+describe("splitBlocks", () => {
+  it("splits at blank lines between top-level blocks, losslessly", () => {
+    const src = "# Title\n\nFirst para\nstill first.\n\n\nSecond para.\n\n- a\n- b";
+    const blocks = splitBlocks(src);
+    expect(blocks.join("")).toBe(src);
+    expect(blocks).toHaveLength(4);
+    expect(blocks[0]).toBe("# Title\n\n");
+    expect(blocks[3]).toBe("- a\n- b");
+  });
+
+  it("never splits inside fenced code, an indented continuation or a list", () => {
+    const fence = "```\na\n\nb\n```\n\nafter";
+    expect(splitBlocks(fence)).toEqual(["```\na\n\nb\n```\n\n", "after"]);
+    const open = "intro\n\n```\ncode\n\nmore";
+    expect(splitBlocks(open)).toEqual(["intro\n\n", "```\ncode\n\nmore"]);
+    const list = "- a\n\n- b\n\n  more of b\n\n1. c";
+    expect(splitBlocks(list)).toEqual([list]);
+  });
+
+  it("renders block by block as the whole renders", () => {
+    const src = "# T\n\nSome *text*.\n\n```js\nx\n\ny\n```\n\n> quote\n\n| a | b |\n|---|---|\n| 1 | 2 |";
+    expect(splitBlocks(src).map(renderMarkdown).join("")).toBe(renderMarkdown(src));
   });
 });

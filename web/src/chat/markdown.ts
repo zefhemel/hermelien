@@ -63,3 +63,53 @@ const marked = new Marked({
 export function renderMarkdown(src: string): string {
   return marked.parse(src, { async: false });
 }
+
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+const LIST_ITEM = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/;
+const REF_DEF = /^ {0,3}\[[^\]]+\]:/m;
+
+/**
+ * Splits markdown into top-level chunks that render the same one by one as
+ * together (concatenated, they are the source), so a growing reply only
+ * re-renders its last chunk. A chunk ends at blank lines outside fenced code,
+ * where the next line starts a new block at the left margin; a list (whose
+ * items may be separated by blank lines) and indented continuations stay in
+ * one chunk. With reference-style link definitions (which apply across the
+ * whole text) it does not split at all.
+ */
+export function splitBlocks(src: string): string[] {
+  if (REF_DEF.test(src)) return [src];
+  const lines = src.split(/(?<=\n)/);
+  const out: string[] = [];
+  let start = 0; // char offset where the current chunk starts
+  let pos = 0;
+  let fence: string | null = null;
+  let blank = false; // the previous line was blank (outside a fence)
+  let inList = false; // the current chunk has a list in it
+  for (const line of lines) {
+    const body = line.replace(/\r?\n$/, "");
+    if (fence !== null) {
+      const m = FENCE.exec(body);
+      if (m && m[1][0] === fence[0] && m[1].length >= fence.length && body.trim() === m[1]) fence = null;
+      pos += line.length;
+      continue;
+    }
+    const isBlank = body.trim() === "";
+    const item = !isBlank && LIST_ITEM.test(body);
+    // Not before an indented line (a continuation) or before the next item of a list.
+    if (!isBlank && blank && pos > start && !/^[ \t]/.test(body) && !(item && inList)) {
+      out.push(src.slice(start, pos));
+      start = pos;
+    }
+    if (!isBlank) {
+      if (item) inList = true;
+      else if (blank && !/^[ \t]/.test(body)) inList = false;
+      const m = FENCE.exec(body);
+      if (m) fence = m[1];
+    }
+    blank = isBlank;
+    pos += line.length;
+  }
+  if (pos > start || out.length === 0) out.push(src.slice(start));
+  return out;
+}

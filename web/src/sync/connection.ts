@@ -4,14 +4,31 @@
 // server replies with the events since the cursor (or a snapshot when the
 // cursor predates its compacted journal) and then streams live. Every frame is
 // applied to IndexedDB first and then to the in-memory store, strictly in
-// arrival order.
+// arrival order. Without IndexedDB (some private modes) the cursor and the
+// outbox live in memory instead, for as long as the page is open.
+//
+// A socket can die without closing (a phone tab suspended in the background
+// keeps a dead one). On wake (visible again, back online) and every so often
+// while visible, an open socket is pinged; one that stays silent is replaced.
 
-import type { AckFrame, AnswerFrame, ClientFrame, Message, ServerFrame, TaskActionFrame } from "../protocol";
-import { parseServerFrame } from "../protocol";
+import type {
+  AckFrame,
+  AnswerFrame,
+  ClientFrame,
+  Event,
+  Message,
+  Prompt,
+  ServerFrame,
+  Snapshot,
+  Task,
+  TaskActionFrame,
+} from "../protocol";
+import { MAX_SEND_BYTES, parseServerFrame } from "../protocol";
 import {
   applyAck,
   applyEvents,
   applySnapshot,
+  failOutbox,
   getCursor,
   getOutbox,
   loadPrompts,
@@ -19,6 +36,7 @@ import {
   loadTasks,
   putOutbox,
   type DB,
+  type OutboxItem,
 } from "../store/db";
 import {
   applyLive,
@@ -46,7 +64,8 @@ import { checkForUpdates } from "../update";
 
 export interface ConnectOptions {
   url: string;
-  db: DB;
+  /** The IndexedDB cache; null when IndexedDB is unavailable. */
+  db: DB | null;
   onFrame?: (f: ServerFrame) => void;
   /** WebSocket constructor (tests inject a mock). */
   WebSocket?: typeof WebSocket;
@@ -58,6 +77,90 @@ export interface ConnectOptions {
    * The app asks /api/session which one it was.
    */
   onRejected?: () => void;
+  /** How long a pinged socket may stay silent before it is replaced. */
+  pongTimeoutMs?: number;
+  /** While visible, an open socket silent for this long is pinged. */
+  heartbeatMs?: number;
+}
+
+/** What the connection keeps across reconnects: IndexedDB, or memory without it. */
+interface SyncStore {
+  getCursor(): Promise<number>;
+  getOutbox(): Promise<OutboxItem[]>;
+  putOutbox(m: Message): Promise<void>;
+  failOutbox(clientId: string): Promise<Message | null>;
+  applyEvents(events: Event[], cursor: number): Promise<void>;
+  applySnapshot(s: Snapshot): Promise<void>;
+  applyAck(clientId: string, messageId: string): Promise<{ removedId: string; message: Message } | null>;
+  loadRecent(agentId: string, n: number): Promise<Message[]>;
+  loadPrompts(agentId: string): Promise<Prompt[]>;
+  loadTasks(agentId: string): Promise<Task[]>;
+}
+
+function idbStore(db: DB): SyncStore {
+  return {
+    getCursor: () => getCursor(db),
+    getOutbox: () => getOutbox(db),
+    putOutbox: (m) => putOutbox(db, m),
+    failOutbox: (id) => failOutbox(db, id),
+    applyEvents: (e, c) => applyEvents(db, e, c),
+    applySnapshot: (s) => applySnapshot(db, s),
+    applyAck: (c, m) => applyAck(db, c, m),
+    loadRecent: (a, n) => loadRecent(db, a, n),
+    loadPrompts: (a) => loadPrompts(db, a),
+    loadTasks: (a) => loadTasks(db, a),
+  };
+}
+
+/** No IndexedDB: the cursor and the outbox in memory; the chat itself is the in-memory store. */
+function memoryStore(): SyncStore {
+  let cursor = 0;
+  let n = 0;
+  const outbox = new Map<string, OutboxItem & { msg: Message }>();
+  let snap: Snapshot | null = null;
+  const take = (clientId: string) => {
+    const item = outbox.get(clientId);
+    outbox.delete(clientId);
+    return item;
+  };
+  return {
+    getCursor: async () => cursor,
+    getOutbox: async () => [...outbox.values()].sort((a, b) => a.n - b.n),
+    putOutbox: async (m) => {
+      const clientId = m.clientId!;
+      outbox.set(clientId, { clientId, agentId: m.agentId, text: m.text, createdAt: m.createdAt, n: ++n, msg: m });
+    },
+    failOutbox: async (clientId) => {
+      const item = take(clientId);
+      return item ? { ...item.msg, state: "failed" } : null;
+    },
+    applyEvents: async (_e, c) => {
+      cursor = c;
+    },
+    applySnapshot: async (s) => {
+      cursor = s.cursor;
+      snap = s;
+    },
+    applyAck: async (clientId, messageId) => {
+      const item = take(clientId);
+      if (!item) return null;
+      const m = item.msg;
+      return { removedId: clientId, message: { ...m, id: messageId, state: m.state === "sending" ? "complete" : m.state } };
+    },
+    loadRecent: async (agentId, max) => {
+      const fromSnap = snap?.messages.filter((m) => m.agentId === agentId) ?? [];
+      const queued = [...outbox.values()].filter((o) => o.agentId === agentId).map((o) => o.msg);
+      return [...fromSnap, ...queued].slice(-max);
+    },
+    loadPrompts: async (agentId) => snap?.prompts.filter((p) => p.agentId === agentId) ?? [],
+    loadTasks: async (agentId) => snap?.tasks.filter((t) => t.agentId === agentId) ?? [],
+  };
+}
+
+/** Whether a message's text is too long for the server to take. */
+function tooLong(text: string): boolean {
+  // Cheap bound first: UTF-8 is at most 3 bytes per UTF-16 unit.
+  return text.length * 3 > MAX_SEND_BYTES && new TextEncoder().encode(text).length > MAX_SEND_BYTES;
 }
 
 export interface Connection {
@@ -106,16 +209,25 @@ interface PendingRequest {
 export const CACHED_MESSAGES = 2000;
 
 export function connect(opts: ConnectOptions): Connection {
-  const { db, url } = opts;
+  const { url } = opts;
+  const store = opts.db ? idbStore(opts.db) : memoryStore();
   const WS = opts.WebSocket ?? WebSocket;
   const minDelay = opts.minDelayMs ?? 500;
   const maxDelay = opts.maxDelayMs ?? 15_000;
+  const pongTimeout = opts.pongTimeoutMs ?? 5_000;
+  const heartbeat = opts.heartbeatMs ?? 25_000;
 
   let ws: WebSocket | null = null;
   let attempts = 0;
   let everOpened = false;
   let closed = false;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The socket the hello went out on: sends wait for it (the flush after it sends them otherwise). */
+  let helloed: WebSocket | null = null;
+  /** Set while a ping waits for its pong. */
+  let pongTimer: ReturnType<typeof setTimeout> | undefined;
+  const now = () => Date.now();
+  let lastHeard = now();
   /** clientIds already sent on the current socket (send and flush never double up). */
   let sentOnSocket = new Set<string>();
   /** Answers and task actions waiting for their ack, by clientId. */
@@ -168,6 +280,8 @@ export function connect(opts: ConnectOptions): Connection {
     ws = s;
     sentOnSocket = new Set();
     const sent = sentOnSocket;
+    clearTimeout(pongTimer);
+    pongTimer = undefined;
 
     let opened = false;
     s.onopen = () => {
@@ -180,8 +294,9 @@ export function connect(opts: ConnectOptions): Connection {
       if (reconnected) checkForUpdates("reconnect");
       enqueue(async () => {
         if (ws !== s || !isOpen(s)) return;
-        sendFrame(s, { t: "hello", cursor: await getCursor(db) });
-        for (const item of await getOutbox(db)) {
+        sendFrame(s, { t: "hello", cursor: await store.getCursor() });
+        helloed = s;
+        for (const item of await store.getOutbox()) {
           if (ws !== s || !isOpen(s)) return;
           if (sent.has(item.clientId)) continue;
           if (sendFrame(s, { t: "send", clientId: item.clientId, agentId: item.agentId, text: item.text })) {
@@ -199,6 +314,10 @@ export function connect(opts: ConnectOptions): Connection {
     };
     s.onmessage = (ev: MessageEvent) => {
       if (ws !== s) return;
+      // Anything heard means the socket is alive.
+      lastHeard = now();
+      clearTimeout(pongTimer);
+      pongTimer = undefined;
       let raw: unknown;
       try {
         raw = JSON.parse(String(ev.data));
@@ -221,6 +340,8 @@ export function connect(opts: ConnectOptions): Connection {
     s.onclose = () => {
       if (ws !== s) return;
       ws = null;
+      clearTimeout(pongTimer);
+      pongTimer = undefined;
       if (closed) return;
       setState("offline");
       giveUpSteers();
@@ -243,7 +364,7 @@ export function connect(opts: ConnectOptions): Connection {
   const handle = async (f: ServerFrame) => {
     switch (f.t) {
       case "events": {
-        await applyEvents(db, f.events, f.cursor);
+        await store.applyEvents(f.events, f.cursor);
         for (const e of f.events) {
           if (e.type === "message.upserted") upsert(e.data);
           else if (e.type === "agent.upserted") upsertAgent(e.data);
@@ -254,10 +375,10 @@ export function connect(opts: ConnectOptions): Connection {
         break;
       }
       case "snapshot": {
-        await applySnapshot(db, f);
+        await store.applySnapshot(f);
         replaceAgents(f.agents);
         const ids = new Set([...messages.value.keys(), ...f.agents.map((a) => a.id), ...f.messages.map((m) => m.agentId)]);
-        for (const id of ids) hydrate(id, await loadRecent(db, id, CACHED_MESSAGES));
+        for (const id of ids) hydrate(id, await store.loadRecent(id, CACHED_MESSAGES));
         const withCards = new Set([
           ...ids,
           ...promptAgents(),
@@ -265,8 +386,8 @@ export function connect(opts: ConnectOptions): Connection {
           ...f.tasks.map((t) => t.agentId),
         ]);
         for (const id of withCards) {
-          hydratePrompts(id, await loadPrompts(db, id));
-          hydrateTasks(id, await loadTasks(db, id));
+          hydratePrompts(id, await store.loadPrompts(id));
+          hydrateTasks(id, await store.loadTasks(id));
         }
         break;
       }
@@ -277,7 +398,7 @@ export function connect(opts: ConnectOptions): Connection {
           p.resolve(f);
           break;
         }
-        const r = await applyAck(db, f.clientId, f.messageId);
+        const r = await store.applyAck(f.clientId, f.messageId);
         if (r) {
           if (r.removedId !== r.message.id) remove(r.message.agentId, r.removedId);
           upsert(r.message);
@@ -285,38 +406,75 @@ export function connect(opts: ConnectOptions): Connection {
         break;
       }
       case "error": {
-        const p = f.clientId ? settle(f.clientId) : undefined;
-        p?.reject(new Error(f.message));
+        if (!f.clientId) break;
+        const p = settle(f.clientId);
+        if (p) {
+          p.reject(new Error(f.message));
+          break;
+        }
+        // A send the server refused (too long, malformed): it fails, and
+        // leaves the outbox so it is not resent on every reconnect.
+        const failed = await store.failOutbox(f.clientId);
+        if (failed) upsert(failed);
         break;
       }
       case "live":
+      case "pong":
         break;
     }
     opts.onFrame?.(f);
   };
 
+  /** Drops the current socket (it may hang rather than close) and retries. */
+  const dropSocket = () => {
+    clearTimeout(pongTimer);
+    pongTimer = undefined;
+    if (!ws) return;
+    const s = ws;
+    ws = null;
+    try {
+      s.close();
+    } catch {
+      // ignore
+    }
+    giveUpSteers();
+    scheduleRetry();
+  };
+
+  /** Pings an open socket; if nothing comes back in time, it is dead: replace it. */
+  const probe = () => {
+    const s = ws;
+    if (closed || !isOpen(s) || pongTimer !== undefined) return;
+    if (!sendFrame(s, { t: "ping" })) {
+      dropSocket();
+      setState("offline");
+      return;
+    }
+    pongTimer = setTimeout(() => {
+      pongTimer = undefined;
+      if (ws !== s) return;
+      setState("offline");
+      attempts = 0;
+      dropSocket();
+    }, pongTimeout);
+  };
+
   const onOnline = () => wake();
   const onOffline = () => {
     setState("offline");
-    // The socket may hang rather than close; drop it and retry with backoff.
-    if (ws) {
-      const s = ws;
-      ws = null;
-      try {
-        s.close();
-      } catch {
-        // ignore
-      }
-      giveUpSteers();
-      scheduleRetry();
-    }
+    dropSocket();
   };
   const onVisible = () => {
     if (typeof document !== "undefined" && document.visibilityState === "visible") wake();
   };
 
   function wake() {
-    if (closed || ws) return;
+    if (closed) return;
+    if (ws) {
+      // It may have died silently while the page was away.
+      probe();
+      return;
+    }
     attempts = 0;
     clearTimeout(retryTimer);
     retryTimer = undefined;
@@ -330,6 +488,11 @@ export function connect(opts: ConnectOptions): Connection {
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     document.addEventListener("visibilitychange", onVisible);
   }
+
+  const visible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+  const heartbeatTimer = setInterval(() => {
+    if (visible() && now() - lastHeard >= heartbeat) probe();
+  }, heartbeat);
 
   open();
 
@@ -378,12 +541,18 @@ export function connect(opts: ConnectOptions): Connection {
         createdAt: new Date().toISOString(),
       };
       freshIds.add(clientId);
+      if (tooLong(text)) {
+        // The server would refuse it; don't queue what can never be sent.
+        const failed: Message = { ...msg, state: "failed" };
+        upsert(failed);
+        return failed;
+      }
       upsert(msg);
       markAwaiting(agentId);
       enqueue(async () => {
-        await putOutbox(db, msg);
+        await store.putOutbox(msg);
         const s = ws;
-        if (isOpen(s) && !sentOnSocket.has(clientId)) {
+        if (isOpen(s) && s === helloed && !sentOnSocket.has(clientId)) {
           if (sendFrame(s, { t: "send", clientId, agentId, text })) sentOnSocket.add(clientId);
         }
       });
@@ -391,15 +560,15 @@ export function connect(opts: ConnectOptions): Connection {
     },
     retry(msg: Message): void {
       const clientId = msg.clientId;
-      if (msg.state !== "failed" || msg.role !== "user" || !clientId) return;
+      if (msg.state !== "failed" || msg.role !== "user" || !clientId || tooLong(msg.text)) return;
       const next: Message = { ...msg, state: "sending" };
       upsert(next);
       enqueue(async () => {
-        await putOutbox(db, next);
+        await store.putOutbox(next);
         const s = ws;
         // It was sent before, possibly on this very socket: send it again.
         sentOnSocket.delete(clientId);
-        if (isOpen(s) && sendFrame(s, { t: "send", clientId, agentId: msg.agentId, text: msg.text })) {
+        if (isOpen(s) && s === helloed && sendFrame(s, { t: "send", clientId, agentId: msg.agentId, text: msg.text })) {
           sentOnSocket.add(clientId);
         }
       });
@@ -408,6 +577,8 @@ export function connect(opts: ConnectOptions): Connection {
     close() {
       closed = true;
       clearTimeout(retryTimer);
+      clearTimeout(pongTimer);
+      clearInterval(heartbeatTimer);
       releaseRequester(request);
       for (const id of [...pending.keys()]) settle(id)?.reject(new Error(OFFLINE_COPY));
       if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
