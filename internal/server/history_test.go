@@ -140,3 +140,27 @@ func TestHistoryDropsJournaledReportCopy(t *testing.T) {
 		})
 	}
 }
+
+// Two journaled transcript copies (r:) of identical machine rows within the
+// window are two runs, not a live copy and its transcript copy: history
+// keeps both.
+func TestHistoryKeepsIdenticalTranscriptRows(t *testing.T) {
+	t0 := time.Unix(1_800_000_000, 0)
+	notice := func(id string, at time.Time) protocol.Message {
+		return protocol.Message{ID: id, AgentID: "default", Role: protocol.RoleUser, Kind: protocol.KindNotice,
+			Text: "Background task finished", State: protocol.StateComplete, CreatedAt: at}
+	}
+	port := newStubPort(0, t0)
+	port.rows = []hermes.RawMessage{
+		{ID: "11", Role: "user", Kind: hermes.RowWorkDone, Text: "[ASYNC DELEGATION COMPLETE — deleg_1]\nfence painted", CreatedAt: t0},
+		{ID: "12", Role: "assistant", Text: "The fence is painted.", CreatedAt: t0.Add(time.Second)},
+		{ID: "15", Role: "user", Kind: hermes.RowWorkDone, Text: "[ASYNC DELEGATION COMPLETE — deleg_2]\ngate oiled", CreatedAt: t0.Add(5 * time.Minute)},
+		{ID: "16", Role: "assistant", Text: "The gate is oiled.", CreatedAt: t0.Add(5*time.Minute + time.Second)},
+	}
+	e := newStubEnv(t, port, func(j *journal.Journal) {
+		j.Append(protocol.MessageUpserted(notice("r:11", t0)), protocol.MessageUpserted(notice("r:15", t0.Add(5*time.Minute))))
+	})
+	if got := ids(getHistory(t, e.hs.URL, "agentId=default&limit=10")); got != "r:11,r:12,r:15,r:16" {
+		t.Fatalf("history: %s, want r:11,r:12,r:15,r:16", got)
+	}
+}

@@ -291,4 +291,13 @@ func TestMachineRowAt(t *testing.T) {
 			t.Errorf("%s: matched %v", name, at)
 		}
 	}
+	// A journaled transcript copy is no live copy of another transcript row.
+	r1 := cp
+	r1.Title, r1.CreatedAt = "Sheep count", t0
+	idx.index(r1)
+	r2 := r1
+	r2.ID, r2.CreatedAt = "r:15", t0.Add(time.Minute)
+	if at, ok := idx.machineRowAt(r2); ok {
+		t.Errorf("transcript copy matched transcript copy at %v", at)
+	}
 }

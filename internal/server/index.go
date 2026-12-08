@@ -84,8 +84,8 @@ type msgIndex struct {
 	// CreatedAt) as turn marks, by id: the sent user messages that bound a
 	// turn and the finished replies that answer it (see journalView).
 	turnMarks map[string]map[string]turnMark
-	// machineRows holds each agent's journaled machine rows (messages with
-	// a Kind), by the hash of kind, title and text: a live copy and its
+	// machineRows holds each agent's journaled live machine rows (messages
+	// with a Kind, not transcript copies), by the hash of kind, title and text: a live copy and its
 	// transcript copy are the same row (see machineRowAt).
 	machineRows map[string]*bounded.FIFO[uint64, []machineRow]
 }
@@ -175,7 +175,7 @@ func (x *msgIndex) index(m protocol.Message) {
 	}
 	x.msgTimes[m.ID] = m.CreatedAt
 	x.markTurn(m)
-	if m.Kind != "" {
+	if _, transcript := translate.HistoryRowID(m.ID); m.Kind != "" && !transcript {
 		x.rememberMachineRow(m)
 	}
 	if m.Role == protocol.RoleAgent && isReply(m) && m.Text != "" {
@@ -242,7 +242,9 @@ func (x *msgIndex) markTurn(m protocol.Message) {
 }
 
 // rememberMachineRow records journaled machine row m among its agent's
-// (an upsert of a remembered id moves it). Callers hold mu.
+// (an upsert of a remembered id moves it). Only live copies (rep:, n:) are
+// remembered: two transcript copies (r:) are two rows, never one row's
+// copies. Callers hold mu.
 func (x *msgIndex) rememberMachineRow(m protocol.Message) {
 	rows := x.machineRows[m.AgentID]
 	if rows == nil {
@@ -264,8 +266,8 @@ func (x *msgIndex) rememberMachineRow(m protocol.Message) {
 	rows.Put(key, copies)
 }
 
-// machineRowAt is the CreatedAt of a journaled copy of machine row m: a
-// message of m's agent with m's (non-empty) Kind, Title and Text, another
+// machineRowAt is the CreatedAt of a journaled live copy of machine row m: a
+// live message (not a transcript copy) of m's agent with m's (non-empty) Kind, Title and Text, another
 // ID, and a CreatedAt within machineRowWindow of m's; the nearest if
 // several. False for a chat message or without such a copy.
 func (x *msgIndex) machineRowAt(m protocol.Message) (time.Time, bool) {

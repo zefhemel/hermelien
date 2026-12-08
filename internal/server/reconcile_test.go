@@ -248,3 +248,37 @@ func TestReconcileJournaledReportIsATurnStart(t *testing.T) {
 		})
 	}
 }
+
+// A transcript copy (r:) journaled by an earlier reconcile is no live copy:
+// a later identical run within the window is a new turn, journaled with its
+// reply.
+func TestReconcileJournaledTranscriptReportIsNoLiveCopy(t *testing.T) {
+	base := time.Now().Add(-time.Hour)
+	report := func(id string, at time.Time) hermes.RawMessage {
+		return hermes.RawMessage{ID: id, Role: "user", Kind: hermes.RowReport, Title: "Sheep count", Text: "## Meadow\n- 12 sheep", CreatedAt: at}
+	}
+	port := newStubPort(0, time.Now())
+	port.rows = []hermes.RawMessage{
+		report("11", base),
+		{ID: "12", Role: "assistant", Text: "All twelve are there.", CreatedAt: base.Add(time.Second)},
+		report("15", base.Add(5*time.Minute)),
+		{ID: "16", Role: "assistant", Text: "Still twelve.", CreatedAt: base.Add(5*time.Minute + time.Second)},
+	}
+	e := newStubEnv(t, port, func(j *journal.Journal) {
+		j.Append(
+			protocol.MessageUpserted(protocol.Message{ID: "r:11", AgentID: "default", Role: protocol.RoleUser, Kind: protocol.KindReport,
+				Title: "Sheep count", Text: "## Meadow\n- 12 sheep", State: protocol.StateComplete, CreatedAt: base}),
+			protocol.MessageUpserted(protocol.Message{ID: "r:12", AgentID: "default", Role: protocol.RoleAgent,
+				Text: "All twelve are there.", State: protocol.StateComplete, CreatedAt: base.Add(time.Second)}),
+		)
+	})
+	port.events <- hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Gap: true}}
+	time.Sleep(300 * time.Millisecond)
+	var got []string
+	for _, m := range journalMessages(t, e.j) {
+		got = append(got, m.ID)
+	}
+	if want := "r:11 r:12 r:15 r:16"; strings.Join(got, " ") != want {
+		t.Fatalf("journal %v, want %s", got, want)
+	}
+}
