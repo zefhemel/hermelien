@@ -79,6 +79,18 @@ async function boot(): Promise<void> {
     schedulePurge(db);
   }
 
+  // QA builds (?qa=1, or built with VITE_QA=1) record viewport, scroll and
+  // frame metrics for /debug/metrics. A separate chunk, loaded after the
+  // first render.
+  if (import.meta.env.VITE_QA === "1" || new URLSearchParams(location.search).get("qa") === "1") {
+    void import("./qa/metrics").then(({ startQA }) =>
+      startQA({
+        endpoint: "/debug/metrics",
+        scenario: () => new URLSearchParams(location.search).get("scenario") ?? "default",
+      }),
+    );
+  }
+
   // Service worker registration and update checks start after first paint.
   // `pnpm dev` never registers a worker.
   if (import.meta.env.PROD) {

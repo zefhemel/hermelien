@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"mime"
 	"net/http"
 	"os"
@@ -59,7 +60,7 @@ const (
 	historyMax       = 200
 	historyTimeout   = 30 * time.Second
 	historySeekPages = 10
-	metricsRing      = 10000
+	metricsRing      = 10000 // samples kept by /debug/metrics
 	metricsMaxBody   = 1 << 20
 )
 
@@ -80,12 +81,8 @@ type Server struct {
 	initSnap protocol.Snapshot
 
 	metricsMu sync.Mutex
-	metrics   []metricsBatch
-}
-
-type metricsBatch struct {
-	Scenario string
-	Raw      json.RawMessage
+	metrics   []metricsBatch // oldest first
+	metricsN  int            // samples in metrics
 }
 
 // New returns a server for agents over journal j.
@@ -114,6 +111,7 @@ func New(cfg Config, agents map[string]AgentPort, j *journal.Journal) *Server {
 	if cfg.QA {
 		s.mux.HandleFunc("POST /debug/metrics", s.postMetrics)
 		s.mux.HandleFunc("GET /debug/metrics", s.getMetrics)
+		s.mux.HandleFunc("GET /debug/metrics/summary", s.getMetricsSummary)
 	}
 	s.mux.HandleFunc("/debug/", http.NotFound)
 	s.mux.HandleFunc("/", s.serveStatic)
@@ -377,6 +375,40 @@ func (s *Server) historyBefore(ctx context.Context, agentID string, port AgentPo
 
 // ---- /debug/metrics (QA only) ------------------------------------------------
 
+// A QA build of the PWA (web/src/qa/metrics.ts) posts batches of samples:
+//
+//	{"scenario": "...", "ua": "...", "standalone": bool, "samples": [{"k": kind, "t": ms, "v": value, ...}]}
+//
+// Sample kinds: "vv" (visualViewport height, with "top"), "gap" (composer
+// bottom minus visual viewport bottom, px), "scrollY" (window.scrollY),
+// "jump" (unexpected list scroll jump, px), "shift" (layout-shift value),
+// "longtask" (duration, ms), "frame" (rAF gap over 20 ms, ms) and "i2p"
+// (input-to-paint latency of a send, ms). The server keeps the newest
+// metricsRing samples.
+
+type metricSample struct {
+	K string  `json:"k"`
+	V float64 `json:"v"`
+}
+
+type metricsBatch struct {
+	Scenario string
+	Samples  []metricSample
+	Raw      json.RawMessage
+}
+
+// MetricsSummary is one scenario's numbers in GET /debug/metrics/summary.
+type MetricsSummary struct {
+	Samples           int     `json:"samples"`
+	MaxGapPx          float64 `json:"maxGapPx"`   // max |gap|
+	MaxScrollY        float64 `json:"maxScrollY"` // max |scrollY|
+	UnexpectedJumps   int     `json:"unexpectedJumps"`
+	LayoutShift       float64 `json:"layoutShift"` // sum of layout-shift values
+	LongTasks         int     `json:"longTasks"`
+	FramesOver20ms    int     `json:"framesOver20ms"`
+	P95InputToPaintMs float64 `json:"p95InputToPaintMs"` // nearest rank; 0 without sends
+}
+
 func (s *Server) postMetrics(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, metricsMaxBody+1))
 	if err != nil || len(body) > metricsMaxBody {
@@ -384,21 +416,30 @@ func (s *Server) postMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var head struct {
-		Scenario string `json:"scenario"`
+		Scenario string         `json:"scenario"`
+		Samples  []metricSample `json:"samples"`
 	}
 	if err := json.Unmarshal(body, &head); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
 	s.metricsMu.Lock()
-	s.metrics = append(s.metrics, metricsBatch{Scenario: head.Scenario, Raw: body})
-	if over := len(s.metrics) - metricsRing; over > 0 {
-		s.metrics = append([]metricsBatch(nil), s.metrics[over:]...)
+	s.metrics = append(s.metrics, metricsBatch{Scenario: head.Scenario, Samples: head.Samples, Raw: body})
+	s.metricsN += len(head.Samples)
+	drop := 0
+	for s.metricsN > metricsRing && drop < len(s.metrics)-1 {
+		s.metricsN -= len(s.metrics[drop].Samples)
+		drop++
+	}
+	if drop > 0 {
+		s.metrics = append([]metricsBatch(nil), s.metrics[drop:]...)
 	}
 	s.metricsMu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// getMetrics answers GET /debug/metrics?scenario= with the posted batches,
+// oldest first.
 func (s *Server) getMetrics(w http.ResponseWriter, r *http.Request) {
 	scenario := r.URL.Query().Get("scenario")
 	s.metricsMu.Lock()
@@ -410,6 +451,60 @@ func (s *Server) getMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	s.metricsMu.Unlock()
 	writeJSON(w, http.StatusOK, out)
+}
+
+// getMetricsSummary answers GET /debug/metrics/summary?scenario= with a
+// MetricsSummary per scenario.
+func (s *Server) getMetricsSummary(w http.ResponseWriter, r *http.Request) {
+	scenario := r.URL.Query().Get("scenario")
+	s.metricsMu.Lock()
+	byScenario := map[string][]metricSample{}
+	for _, b := range s.metrics {
+		if scenario == "" || b.Scenario == scenario {
+			byScenario[b.Scenario] = append(byScenario[b.Scenario], b.Samples...)
+		}
+	}
+	s.metricsMu.Unlock()
+	out := make(map[string]MetricsSummary, len(byScenario))
+	for name, samples := range byScenario {
+		out[name] = summarize(samples)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func summarize(samples []metricSample) MetricsSummary {
+	sum := MetricsSummary{Samples: len(samples)}
+	var i2p []float64
+	abs := func(v float64) float64 {
+		if v < 0 {
+			return -v
+		}
+		return v
+	}
+	for _, x := range samples {
+		switch x.K {
+		case "gap":
+			sum.MaxGapPx = max(sum.MaxGapPx, abs(x.V))
+		case "scrollY":
+			sum.MaxScrollY = max(sum.MaxScrollY, abs(x.V))
+		case "jump":
+			sum.UnexpectedJumps++
+		case "shift":
+			sum.LayoutShift += x.V
+		case "longtask":
+			sum.LongTasks++
+		case "frame":
+			sum.FramesOver20ms++
+		case "i2p":
+			i2p = append(i2p, x.V)
+		}
+	}
+	if len(i2p) > 0 {
+		sort.Float64s(i2p)
+		rank := int(math.Ceil(0.95 * float64(len(i2p))))
+		sum.P95InputToPaintMs = i2p[max(rank, 1)-1]
+	}
+	return sum
 }
 
 // ---- static files ------------------------------------------------------------

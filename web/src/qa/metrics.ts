@@ -1,0 +1,353 @@
+// QA instrumentation ("measuring native feel instead of eyeballing it").
+//
+// Loaded only in QA builds (`?qa=1`, or a build made with VITE_QA=1) by a
+// dynamic import in main.tsx, so it never weighs on the first screen. It
+// records samples, labels each with the current scenario, and every 500 ms
+// POSTs them to the Go server's /debug/metrics (run with --qa) as
+//   { scenario, ua, standalone, samples: [{ k, t, v, ... }] }.
+// GET /debug/metrics/summary turns them into pass/fail numbers per scenario.
+//
+// Sample kinds (`t` is performance.now() in ms):
+//   vv        visualViewport changed: v = height, top = offsetTop
+//   gap       composer bottom vs. visible viewport bottom (px, must be 0 ± 1):
+//             v = visibleBottom - composerBottom (> 0: a gap, < 0: overlap)
+//   scrollY   window.scrollY changed (must stay 0)
+//   jump      the message list moved by more than 2 px without user input
+//             (v = px). Measured on screen, like the virtualizer's anchor:
+//             the row crossing the list's bottom edge keeps its offset from
+//             that edge from frame to frame unless the user scrolls, or the
+//             list stays pinned to the bottom. (A scrollTop change that
+//             compensates a height change is not a jump; content moving
+//             under a still finger is.)
+//   shift     layout shift value (PerformanceObserver "layout-shift", without
+//             recent input; Chromium only)
+//   longtask  long task duration (ms; Chromium only)
+//   frame     animation-frame gap over 20 ms (ms; not counted while hidden)
+//   i2p       input-to-paint latency of a send (tap on the send button, or
+//             Enter in the composer): event time to the frame after it.
+
+export type SampleKind = "vv" | "gap" | "scrollY" | "jump" | "shift" | "longtask" | "frame" | "i2p";
+
+export interface Sample {
+  k: SampleKind;
+  t: number;
+  v: number;
+  [extra: string]: unknown;
+}
+
+export interface QAOptions {
+  /** Where batches are POSTed, normally "/debug/metrics". */
+  endpoint: string;
+  /** The scenario label when window.__qa.setScenario has not set one. */
+  scenario: () => string;
+}
+
+export interface QAHandle {
+  record(k: SampleKind, v: number, extra?: Record<string, unknown>): void;
+  /** Labels the samples recorded from now on (simulator drivers call this). */
+  setScenario(name: string): void;
+  scenario(): string;
+  /** Posts what is queued now. */
+  flush(): Promise<void>;
+  stop(): void;
+}
+
+const BATCH_MS = 500;
+const MAX_QUEUE = 5000;
+const FRAME_GAP_MS = 20;
+const JUMP_PX = 2;
+const GAP_EPSILON_PX = 0.5;
+/** Input this recent (or a scroll chained to it, e.g. momentum) counts as the user scrolling. */
+const USER_INPUT_MS = 300;
+const NAV_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " ", "Enter"]);
+
+interface VirtualKeyboardLike {
+  overlaysContent: boolean;
+  boundingRect: DOMRectReadOnly;
+}
+
+const round = (n: number) => Math.round(n * 100) / 100;
+
+function isEditable(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null;
+  return !!el && (el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.isContentEditable === true);
+}
+
+export function startQA(opts: QAOptions): QAHandle {
+  let override: string | null = null;
+  let queue: (Sample & { scenario: string })[] = [];
+  let stopped = false;
+  let posting: Promise<void> = Promise.resolve();
+  const cleanups: (() => void)[] = [];
+  const on = <T extends EventTarget>(target: T | null | undefined, type: string, fn: EventListener, o?: AddEventListenerOptions) => {
+    if (!target) return;
+    target.addEventListener(type, fn, o);
+    cleanups.push(() => target.removeEventListener(type, fn, o));
+  };
+
+  const scenario = () => override ?? opts.scenario();
+  const now = () => performance.now();
+
+  const record: QAHandle["record"] = (k, v, extra) => {
+    if (stopped) return;
+    queue.push({ ...extra, k, t: Math.round(now()), v: round(v), scenario: scenario() });
+    if (queue.length > MAX_QUEUE) queue.splice(0, queue.length - MAX_QUEUE);
+  };
+
+  const standalone = () => {
+    try {
+      return matchMedia("(display-mode: standalone)").matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+    } catch {
+      return false;
+    }
+  };
+
+  const post = async (batch: typeof queue) => {
+    // One POST per scenario, in recording order.
+    const groups: [string, Sample[]][] = [];
+    for (const { scenario: sc, ...s } of batch) {
+      const last = groups[groups.length - 1];
+      if (last && last[0] === sc) last[1].push(s);
+      else groups.push([sc, [s]]);
+    }
+    for (let i = 0; i < groups.length; i++) {
+      const [sc, samples] = groups[i];
+      try {
+        const res = await fetch(opts.endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ scenario: sc, ua: navigator.userAgent, standalone: standalone(), samples }),
+          keepalive: true,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      } catch {
+        // Server not up yet: keep the unsent samples for the next batch.
+        const rest = groups.slice(i).flatMap(([s2, xs]) => xs.map((x) => ({ ...x, scenario: s2 })));
+        queue = [...rest, ...queue].slice(-MAX_QUEUE);
+        return;
+      }
+    }
+  };
+
+  const flush = (): Promise<void> => {
+    posting = posting.then(() => {
+      if (queue.length === 0) return;
+      const batch = queue;
+      queue = [];
+      return post(batch);
+    });
+    return posting;
+  };
+
+  const timer = setInterval(() => void flush(), BATCH_MS);
+  cleanups.push(() => clearInterval(timer));
+
+  // ---- visualViewport ------------------------------------------------------
+  const vv = window.visualViewport;
+  let lastVV = { h: -1, top: -1 };
+  const onVV = () => {
+    if (!vv) return;
+    const h = round(vv.height);
+    const top = round(vv.offsetTop);
+    if (h === lastVV.h && top === lastVV.top) return;
+    lastVV = { h, top };
+    record("vv", h, { top });
+  };
+  if (vv) {
+    on(vv, "resize", onVV);
+    on(vv, "scroll", onVV);
+    onVV();
+  }
+
+  // ---- user input (to tell user scrolls from unexpected jumps) -------------
+  let lastUser = -Infinity;
+  let touching = false;
+  const user = () => {
+    lastUser = now();
+  };
+  const userActive = () => touching || now() - lastUser < USER_INPUT_MS;
+  on(window, "wheel", user, { passive: true, capture: true });
+  on(window, "touchstart", (() => { touching = true; user(); }) as EventListener, { passive: true, capture: true });
+  on(window, "touchmove", user, { passive: true, capture: true });
+  for (const type of ["touchend", "touchcancel"]) {
+    on(window, type, (() => { touching = false; user(); }) as EventListener, { passive: true, capture: true });
+  }
+  on(window, "pointerdown", user, { passive: true, capture: true });
+  on(
+    window,
+    "keydown",
+    ((e: KeyboardEvent) => {
+      if (!isEditable(e.target) || NAV_KEYS.has(e.key)) user();
+    }) as EventListener,
+    { capture: true },
+  );
+  // Momentum scrolling keeps firing scroll events after the finger lifts:
+  // a scroll that follows user input closely continues it.
+  on(
+    document,
+    "scroll",
+    (() => {
+      if (userActive()) user();
+    }) as EventListener,
+    { passive: true, capture: true },
+  );
+
+  // ---- input-to-paint on sends ---------------------------------------------
+  const measurePaint = (start: number, input: string) => {
+    requestAnimationFrame(() => {
+      // The frame is being produced; the task after it runs once it painted.
+      setTimeout(() => record("i2p", now() - start, { input }), 0);
+    });
+  };
+  on(
+    document,
+    "click",
+    ((e: MouseEvent) => {
+      const btn = (e.target as Element | null)?.closest?.("[data-composer] button");
+      if (btn) measurePaint(e.timeStamp || now(), "tap");
+    }) as EventListener,
+    { capture: true },
+  );
+  on(
+    document,
+    "keydown",
+    ((e: KeyboardEvent) => {
+      if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+      const t = e.target as Element | null;
+      if (t?.closest?.("[data-composer]")) {
+        // Measure only if the composer actually sent (it clears the field).
+        const ta = t as HTMLTextAreaElement;
+        const before = ta.value;
+        const start = e.timeStamp || now();
+        queueMicrotask(() => {
+          if (before.trim() !== "" && ta.value === "") measurePaint(start, "enter");
+        });
+      }
+    }) as EventListener,
+    { capture: false },
+  );
+
+  // ---- performance observers -----------------------------------------------
+  const supported: readonly string[] =
+    typeof PerformanceObserver !== "undefined" ? (PerformanceObserver.supportedEntryTypes ?? []) : [];
+  const observe = (type: string, fn: (e: PerformanceEntry) => void) => {
+    if (!supported.includes(type)) return;
+    const po = new PerformanceObserver((list) => list.getEntries().forEach(fn));
+    try {
+      po.observe({ type, buffered: true });
+      cleanups.push(() => po.disconnect());
+    } catch {
+      // Unsupported in this engine.
+    }
+  };
+  observe("layout-shift", (e) => {
+    const ls = e as PerformanceEntry & { value: number; hadRecentInput: boolean };
+    if (!ls.hadRecentInput) record("shift", ls.value);
+  });
+  observe("longtask", (e) => record("longtask", e.duration));
+
+  // ---- per-frame checks: frame gaps, scrollY, composer gap, list jumps ------
+  let lastFrame = 0;
+  let lastScrollY = 0;
+  let lastGap: number | null = null;
+  let anchor: { el: Element; off: number } | null = null;
+  let wasAtBottom = false;
+  let raf = 0;
+
+  const visibleBottom = (): number => {
+    let bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+    const vk = (navigator as Navigator & { virtualKeyboard?: VirtualKeyboardLike }).virtualKeyboard;
+    if (vk?.overlaysContent && vk.boundingRect.height > 0) bottom = Math.min(bottom, vk.boundingRect.top);
+    return bottom;
+  };
+
+  const checkGap = () => {
+    const composer = document.querySelector("[data-composer]");
+    if (!composer) return;
+    const gap = round(visibleBottom() - composer.getBoundingClientRect().bottom);
+    if (lastGap === null || Math.abs(gap - lastGap) >= GAP_EPSILON_PX) {
+      lastGap = gap;
+      record("gap", gap);
+    }
+  };
+
+  const checkJump = () => {
+    const list = document.querySelector<HTMLElement>("main.list");
+    if (!list) {
+      anchor = null;
+      wasAtBottom = false;
+      return;
+    }
+    const bottom = list.getBoundingClientRect().bottom;
+    const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight <= JUMP_PX;
+    // How far last frame's anchor row moved relative to the list's bottom.
+    // Staying pinned to the bottom (a new or growing last message) is the
+    // intended stick-to-bottom behavior, not a jump.
+    if (anchor && anchor.el.isConnected && !userActive() && !(wasAtBottom && atBottom)) {
+      const dy = anchor.el.getBoundingClientRect().bottom - bottom - anchor.off;
+      if (Math.abs(dy) > JUMP_PX) record("jump", round(dy));
+    }
+    // The new anchor: the row crossing the list's bottom edge (or the last
+    // row above it).
+    let found: { el: Element; off: number } | null = null;
+    const rows = list.querySelectorAll(":scope > [data-id]");
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i].getBoundingClientRect();
+      if (r.top < bottom) {
+        found = { el: rows[i], off: r.bottom - bottom };
+        break;
+      }
+    }
+    anchor = found;
+    wasAtBottom = atBottom;
+  };
+
+  const frame = (ts: number) => {
+    if (stopped) return;
+    if (document.visibilityState === "visible") {
+      if (lastFrame > 0 && ts - lastFrame > FRAME_GAP_MS) record("frame", ts - lastFrame);
+      lastFrame = ts;
+      const y = window.scrollY;
+      if (y !== lastScrollY) {
+        lastScrollY = y;
+        record("scrollY", y);
+      }
+      checkGap();
+      checkJump();
+    } else {
+      lastFrame = 0;
+    }
+    raf = requestAnimationFrame(frame);
+  };
+  raf = requestAnimationFrame(frame);
+  cleanups.push(() => cancelAnimationFrame(raf));
+  on(document, "visibilitychange", (() => {
+    lastFrame = 0;
+    if (document.visibilityState === "hidden") void flush();
+  }) as EventListener);
+  on(window, "pagehide", (() => void flush()) as EventListener);
+
+  const setScenario = (name: string) => {
+    override = name;
+    // Start the scenario with fresh baselines so its summary has them.
+    lastGap = null;
+    lastScrollY = Number.NaN;
+    lastVV = { h: -1, top: -1 };
+    onVV();
+  };
+
+  const handle: QAHandle = {
+    record,
+    setScenario,
+    scenario,
+    flush,
+    stop() {
+      stopped = true;
+      for (const c of cleanups.splice(0)) c();
+      if (window.__qa === api) delete window.__qa;
+    },
+  };
+  const api = { setScenario, scenario, flush };
+  window.__qa = api;
+  return handle;
+}
