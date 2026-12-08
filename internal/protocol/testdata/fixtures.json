@@ -2,6 +2,8 @@
   "client": [
     { "t": "hello", "cursor": 0 },
     { "t": "ping" },
+    { "t": "visibility", "visible": true },
+    { "t": "visibility", "visible": false },
     { "t": "hello", "cursor": 42 },
     { "t": "send", "clientId": "c-7f3a", "agentId": "default", "text": "Reply with exactly: pong" },
     { "t": "answer", "clientId": "c-a1", "promptId": "p:3f9c2e7a1b5d4c8e9f0a1b2c3d4e5f60", "agentId": "default", "choice": "once" },

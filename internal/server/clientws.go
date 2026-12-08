@@ -34,8 +34,13 @@ const (
 // an unbounded-but-capped queue drained by a single writer goroutine, so the
 // hub never blocks on a slow client.
 type session struct {
-	srv *Server
-	ws  *websocket.Conn
+	srv    *Server
+	ws     *websocket.Conn
+	device string // the device cookie at upgrade ("" if none); set once
+
+	// visible is whether the client said its page is visible (guarded by
+	// hub.mu, read by hub.presenceLocked).
+	visible bool
 
 	mu     sync.Mutex
 	queue  [][]byte
@@ -50,7 +55,7 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 		return // Accept wrote the response
 	}
 	ws.SetReadLimit(maxClientFrame)
-	sess := &session{srv: s, ws: ws, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	sess := &session{srv: s, ws: ws, device: deviceOf(r), wake: make(chan struct{}, 1), done: make(chan struct{})}
 	defer s.hub.remove(sess) // added on hello
 
 	ctx, cancel := context.WithCancel(r.Context())
@@ -87,6 +92,8 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 			s.handleTaskAction(sess, f)
 		case protocol.QueueActionFrame:
 			s.handleQueueAction(sess, f)
+		case protocol.VisibilityFrame:
+			s.hub.setVisible(sess, f.Visible)
 		case protocol.PingFrame:
 			// The client checks that this socket is alive (it can't see
 			// WebSocket-level pings).

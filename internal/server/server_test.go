@@ -106,7 +106,13 @@ type client struct {
 
 func dialClient(t *testing.T, ctx context.Context, hsURL string) *client {
 	t.Helper()
-	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(hsURL, "http")+"/ws", nil)
+	return dialClientWith(t, ctx, hsURL, nil)
+}
+
+// dialClientWith is dialClient with dial options (headers, cookies).
+func dialClientWith(t *testing.T, ctx context.Context, hsURL string, opts *websocket.DialOptions) *client {
+	t.Helper()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(hsURL, "http")+"/ws", opts)
 	if err != nil {
 		t.Fatal(err)
 	}

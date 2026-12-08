@@ -181,6 +181,43 @@ func (h *hub) subscribe(s *session, cursor int64) error {
 	return nil
 }
 
+// presence is who is looking right now: whether any subscribed session is
+// visible, and the devices of the visible ones (sessions without a device
+// cookie count for any but name no device).
+type presence struct {
+	any     bool
+	devices map[string]bool
+}
+
+// setVisible records what s's client said about its page's visibility.
+func (h *hub) setVisible(s *session, visible bool) {
+	h.mu.Lock()
+	s.visible = visible
+	h.mu.Unlock()
+}
+
+// presenceLocked is the presence of this moment. Callers hold mu.
+func (h *hub) presenceLocked() presence {
+	p := presence{devices: map[string]bool{}}
+	for s := range h.sessions {
+		if !s.visible {
+			continue
+		}
+		p.any = true
+		if s.device != "" {
+			p.devices[s.device] = true
+		}
+	}
+	return p
+}
+
+// presence is presenceLocked for callers that don't hold mu.
+func (h *hub) presence() presence {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.presenceLocked()
+}
+
 func (h *hub) remove(s *session) {
 	h.mu.Lock()
 	delete(h.sessions, s)

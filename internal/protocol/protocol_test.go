@@ -82,7 +82,7 @@ func TestProtocolFixturesRoundTrip(t *testing.T) {
 		}
 	}
 
-	for _, ty := range []string{"hello", "send", "answer", "task", "queueAction", "ping", "events", "snapshot", "live", "ack", "error", "pong"} {
+	for _, ty := range []string{"hello", "send", "answer", "task", "queueAction", "ping", "visibility", "events", "snapshot", "live", "ack", "error", "pong"} {
 		if !seen[ty] {
 			t.Errorf("fixtures.json has no %q frame", ty)
 		}
@@ -291,5 +291,28 @@ func TestFixturesHaveReportAndSilentMessages(t *testing.T) {
 	}
 	if !report || !silent {
 		t.Errorf("report %v, silent %v: fixtures.json lacks a scheduled report or a silent message", report, silent)
+	}
+}
+
+func TestDecodeVisibilityFrame(t *testing.T) {
+	f, err := protocol.DecodeClientFrame([]byte(`{"t":"visibility","visible":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f != (protocol.VisibilityFrame{Visible: true}) {
+		t.Fatalf("decoded %#v", f)
+	}
+	b, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsonEqual(t, []byte(`{"t":"visibility","visible":true}`), b)
+
+	f, err = protocol.DecodeClientFrame([]byte(`{"t":"visibility"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f != (protocol.VisibilityFrame{}) {
+		t.Fatalf("decoded %#v, want Visible false", f)
 	}
 }

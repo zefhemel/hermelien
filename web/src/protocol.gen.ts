@@ -319,6 +319,17 @@ export interface PingFrame {
 }
 
 /**
+ * VisibilityFrame says whether the client's page is visible (in the
+ * foreground). Clients send it after every hello and on every visibility
+ * change; a session counts as foreground from a visible frame until a
+ * hidden one or the end of its socket.
+ */
+export interface VisibilityFrame {
+  t: "visibility";
+  visible: boolean;
+}
+
+/**
  * QuestionAnswer is the answer to one question: the picked choices, free
  * text ("Other"), or skipped.
  */
@@ -369,7 +380,7 @@ export interface PongFrame {
   t: "pong";
 }
 
-export type ClientFrame = HelloFrame | SendFrame | AnswerFrame | TaskActionFrame | QueueActionFrame | PingFrame;
+export type ClientFrame = HelloFrame | SendFrame | AnswerFrame | TaskActionFrame | QueueActionFrame | PingFrame | VisibilityFrame;
 export type ServerFrame = EventsFrame | SnapshotFrame | LiveFrame | AckFrame | ErrorFrame | PongFrame;
 
 // ---- Runtime specs for the validator in protocol.ts ------------------------

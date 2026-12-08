@@ -437,6 +437,13 @@ type (
 	// PingFrame asks for a PongFrame: a client checks that its socket is
 	// still alive (a suspended phone tab can keep a dead one).
 	PingFrame struct{}
+	// VisibilityFrame says whether the client's page is visible (in the
+	// foreground). Clients send it after every hello and on every visibility
+	// change; a session counts as foreground from a visible frame until a
+	// hidden one or the end of its socket.
+	VisibilityFrame struct {
+		Visible bool `json:"visible"`
+	}
 )
 
 // QuestionAnswer is the answer to one question: the picked choices, free
@@ -506,6 +513,7 @@ var frameTable = map[reflect.Type]frameDef{
 	reflect.TypeFor[TaskActionFrame]():  {"task", true, decodeAs[TaskActionFrame]},
 	reflect.TypeFor[QueueActionFrame](): {"queueAction", true, decodeAs[QueueActionFrame]},
 	reflect.TypeFor[PingFrame]():        {"ping", true, decodeAs[PingFrame]},
+	reflect.TypeFor[VisibilityFrame]():  {"visibility", true, decodeAs[VisibilityFrame]},
 	reflect.TypeFor[EventsFrame]():      {"events", false, decodeAs[EventsFrame]},
 	reflect.TypeFor[SnapshotFrame](): {"snapshot", false, func(b []byte) (any, error) {
 		s, err := decodeInto[Snapshot](b)
@@ -589,6 +597,11 @@ func (f PingFrame) MarshalJSON() ([]byte, error) {
 	return tagged(tagFor[PingFrame](), plain(f))
 }
 
+func (f VisibilityFrame) MarshalJSON() ([]byte, error) {
+	type plain VisibilityFrame
+	return tagged(tagFor[VisibilityFrame](), plain(f))
+}
+
 func (f PongFrame) MarshalJSON() ([]byte, error) {
 	type plain PongFrame
 	return tagged(tagFor[PongFrame](), plain(f))
@@ -654,7 +667,8 @@ func decodeInto[T any](b []byte) (T, error) {
 func decodeAs[T any](b []byte) (any, error) { return decodeInto[T](b) }
 
 // DecodeClientFrame decodes a client → server frame into HelloFrame,
-// SendFrame, AnswerFrame, TaskActionFrame, QueueActionFrame or PingFrame.
+// SendFrame, AnswerFrame, TaskActionFrame, QueueActionFrame, PingFrame or
+// VisibilityFrame.
 // A frame that decodes but breaks its rules (Validate) is returned only in
 // the error, an *InvalidFrameError.
 func DecodeClientFrame(b []byte) (ClientFrame, error) {

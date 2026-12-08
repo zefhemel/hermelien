@@ -52,6 +52,7 @@ func TestDecodeClientFrameAcceptsValidFrames(t *testing.T) {
 	for _, raw := range []string{
 		`{"t":"hello","cursor":0}`,
 		`{"t":"ping"}`,
+		`{"t":"visibility","visible":false}`,
 		`{"t":"send","clientId":"c","agentId":"","text":"hi"}`,
 		`{"t":"answer","clientId":"c","promptId":"p","agentId":"a","choice":"deny"}`,
 		`{"t":"answer","clientId":"c","promptId":"p","agentId":"a","answers":[{"questionId":"q","skipped":true}]}`,

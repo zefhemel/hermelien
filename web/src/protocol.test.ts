@@ -104,6 +104,7 @@ const FIELDS: Record<string, readonly string[]> = {
   ack: keys<Extract<ServerFrame, { t: "ack" }>>()(["t", "clientId", "messageId", "result"]),
   error: keys<Extract<ServerFrame, { t: "error" }>>()(["t", "clientId", "message"]),
   ping: keys<Extract<ClientFrame, { t: "ping" }>>()(["t"]),
+  visibility: keys<Extract<ClientFrame, { t: "visibility" }>>()(["t", "visible"]),
   pong: keys<Extract<ServerFrame, { t: "pong" }>>()(["t"]),
 };
 
@@ -196,6 +197,8 @@ function describeClient(f: ClientFrame): string {
       return `queueAction ${f.messageId} ${f.action}`;
     case "ping":
       return "ping";
+    case "visibility":
+      return `visibility ${f.visible}`;
   }
 }
 
@@ -207,6 +210,7 @@ const CLIENT_TAGS: Record<ClientFrame["t"], true> = {
   task: true,
   queueAction: true,
   ping: true,
+  visibility: true,
 };
 
 describe("protocol fixtures", () => {

@@ -79,7 +79,10 @@ type Config struct {
 	// Auth, when set, requires a login session for /ws, /api/* (except
 	// login, logout and session) and /debug/*. The PWA's static files stay
 	// public: the app shell shows the login form.
-	Auth   *auth.Auth
+	Auth *auth.Auth
+	// Push turns Web Push on (GET /api/push, PUT and DELETE
+	// /api/push/subscription); nil: push is off and those answer 404.
+	Push   *PushConfig
 	Logger *slog.Logger
 }
 
@@ -148,6 +151,11 @@ func New(cfg Config, ports map[string]AgentPort, j *journal.Journal) *Server {
 	if cfg.Auth != nil {
 		s.mux.HandleFunc("POST /api/login", cfg.Auth.ServeLogin)
 		s.mux.HandleFunc("POST /api/logout", cfg.Auth.ServeLogout)
+	}
+	if cfg.Push != nil {
+		s.mux.HandleFunc("GET /api/push", s.servePushKey)
+		s.mux.HandleFunc("PUT /api/push/subscription", s.putPushSubscription)
+		s.mux.HandleFunc("DELETE /api/push/subscription", s.deletePushSubscription)
 	}
 	s.mux.HandleFunc("GET /api/version", s.serveVersion)
 	s.mux.HandleFunc("POST /api/upgrade", s.serveUpgrade)
