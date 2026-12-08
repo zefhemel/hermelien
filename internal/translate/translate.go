@@ -1,0 +1,333 @@
+// Package translate turns one agent's Hermes Bot Chat events into Hermelien
+// protocol events (journaled) and live deltas (not journaled).
+//
+// It reads the payloads of hermes.Event as observed on the session-authority
+// path (docs/hermes-protocol-notes.md, "Turn events"). Only the few payload
+// fields it needs are decoded, into types private to this file; protocol
+// knowledge of connections, RPC and replay stays in internal/hermes.
+package translate
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+	"unicode/utf16"
+
+	"hermelien/internal/hermes"
+	"hermelien/internal/protocol"
+)
+
+// Status lines. These strings are exact (the client shows them verbatim).
+const (
+	StatusThinking = "Thinking…"
+	StatusTyping   = "Typing…"
+	StatusIdle     = ""
+)
+
+// segmentSeparator joins the text segments of one turn (an assistant turn
+// that writes, calls tools, then writes again).
+const segmentSeparator = "\n\n"
+
+// finishedMemory bounds how many finished admissions are remembered to drop
+// re-delivered events of a turn that already completed.
+const finishedMemory = 256
+
+// Message id schemes. Ids are opaque to clients; the prefixes keep the
+// sources from colliding.
+const (
+	userPrefix    = "u:" // user message sent from Hermelien: "u:" + clientId
+	turnPrefix    = "a:" // agent reply streamed live: "a:" + Hermes admission id
+	historyPrefix = "r:" // message read from the transcript: "r:" + row id
+)
+
+// UserMessageID is the id of the user message Hermelien journals for a send
+// with clientID (the same key is Hermes's submission_id).
+func UserMessageID(clientID string) string { return userPrefix + clientID }
+
+// MessageIDForAdmission is the id of the agent reply to the Hermes admission
+// (one prompt submission) admissionID.
+func MessageIDForAdmission(admissionID string) string { return turnPrefix + admissionID }
+
+// HistoryRowID returns the Hermes transcript row id of a message id made by
+// FromHistory (the value hermes.Agent.History takes as before), and false for
+// ids of live messages.
+func HistoryRowID(messageID string) (string, bool) {
+	id, ok := strings.CutPrefix(messageID, historyPrefix)
+	return id, ok && id != ""
+}
+
+// Translator holds the per-agent state of in-flight turns. It is not safe for
+// concurrent use: feed it from the single goroutine that reads the agent's
+// Events, in order.
+type Translator struct {
+	agentID string
+	now     func() time.Time
+
+	turns    map[string]*turn // by admission id
+	finished map[string]bool  // admission ids of completed turns
+	order    []string         // finished, oldest first (bounds the map)
+	status   string
+}
+
+type turn struct {
+	msg      protocol.Message
+	units    int // UTF-16 length of msg.Text
+	segment  int // current Hermes segment
+	segUnits int // UTF-16 units of the current segment already applied
+	boundary bool
+}
+
+// New returns a translator for agentID.
+func New(agentID string) *Translator {
+	return &Translator{
+		agentID:  agentID,
+		now:      time.Now,
+		turns:    map[string]*turn{},
+		finished: map[string]bool{},
+	}
+}
+
+// Hermes payloads (only the fields read here).
+
+type deltaPayload struct {
+	Text    *string `json:"text"` // null marks a segment boundary
+	Segment int     `json:"segment"`
+	Offset  *int    `json:"offset"` // UTF-16 units already sent in this segment
+}
+
+type completePayload struct {
+	Text    *string         `json:"text"`
+	Content json.RawMessage `json:"content"`
+	Partial json.RawMessage `json:"partial"`
+	Status  string          `json:"status"`
+	Outcome string          `json:"outcome"`
+	Error   json.RawMessage `json:"error"`
+}
+
+type sessionInfoPayload struct {
+	Running *bool `json:"running"`
+	Pending *[]struct {
+		AdmissionID string `json:"admission_id"`
+	} `json:"pending"`
+}
+
+// Apply translates one Hermes event. Returned events have Seq 0; the journal
+// assigns it. Unknown, irrelevant or malformed events yield nothing.
+func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []protocol.Live) {
+	switch e.Kind {
+	case "message.start":
+		if e.AdmissionID == "" || t.finished[e.AdmissionID] || t.turns[e.AdmissionID] != nil {
+			return nil, nil
+		}
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(e.Payload, &obj) != nil {
+			return nil, nil
+		}
+		events = append(events, t.open(e.AdmissionID))
+		events = t.setStatus(events, StatusThinking)
+
+	case "message.delta":
+		var p deltaPayload
+		if e.AdmissionID == "" || t.finished[e.AdmissionID] || json.Unmarshal(e.Payload, &p) != nil {
+			return nil, nil
+		}
+		tr := t.turns[e.AdmissionID]
+		if tr == nil {
+			// Joined mid-turn (restart, resync): start the message here.
+			events = append(events, t.open(e.AdmissionID))
+			tr = t.turns[e.AdmissionID]
+		}
+		if l, ok := tr.applyDelta(p); ok {
+			l.AgentID = t.agentID
+			live = append(live, l)
+			events = t.setStatus(events, StatusTyping)
+		}
+
+	case "message.complete":
+		var p completePayload
+		if e.AdmissionID == "" || t.finished[e.AdmissionID] || json.Unmarshal(e.Payload, &p) != nil {
+			return nil, nil
+		}
+		tr := t.turns[e.AdmissionID]
+		if tr == nil {
+			t.open(e.AdmissionID)
+			tr = t.turns[e.AdmissionID]
+		}
+		failed := p.failed()
+		if text := p.finalText(failed); text != "" {
+			tr.msg.Text = text
+		}
+		tr.msg.State = protocol.StateComplete
+		if failed {
+			tr.msg.State = protocol.StateFailed
+		}
+		events = append(events, t.close(e.AdmissionID))
+		if len(t.turns) == 0 {
+			events = t.setStatus(events, StatusIdle)
+		}
+
+	case "session.info":
+		// A turn the session no longer runs nor queues, but that never
+		// completed (interrupted, crashed), is closed as failed. Partial
+		// session.info payloads (no running/pending) say nothing about it.
+		var p sessionInfoPayload
+		if json.Unmarshal(e.Payload, &p) != nil || p.Running == nil || *p.Running || p.Pending == nil || len(t.turns) == 0 {
+			return nil, nil
+		}
+		pending := map[string]bool{}
+		for _, a := range *p.Pending {
+			pending[a.AdmissionID] = true
+		}
+		for adm, tr := range t.turns {
+			if pending[adm] {
+				continue
+			}
+			tr.msg.State = protocol.StateFailed
+			events = append(events, t.close(adm))
+		}
+		if len(events) > 0 && len(t.turns) == 0 {
+			events = t.setStatus(events, StatusIdle)
+		}
+	}
+	// thinking.delta (reasoning is not shown), agent.step, session.usage,
+	// global change events, hermes.KindResync and anything unknown: nothing.
+	return events, live
+}
+
+// open starts tracking a turn and returns its first (streaming) upsert.
+func (t *Translator) open(admissionID string) protocol.Event {
+	tr := &turn{msg: protocol.Message{
+		ID:        MessageIDForAdmission(admissionID),
+		AgentID:   t.agentID,
+		Role:      protocol.RoleAgent,
+		State:     protocol.StateStreaming,
+		CreatedAt: t.now().UTC(),
+	}}
+	t.turns[admissionID] = tr
+	return protocol.MessageUpserted(tr.msg)
+}
+
+// close stops tracking a turn and returns its final upsert.
+func (t *Translator) close(admissionID string) protocol.Event {
+	tr := t.turns[admissionID]
+	delete(t.turns, admissionID)
+	t.finished[admissionID] = true
+	t.order = append(t.order, admissionID)
+	if len(t.order) > finishedMemory {
+		delete(t.finished, t.order[0])
+		t.order = t.order[1:]
+	}
+	return protocol.MessageUpserted(tr.msg)
+}
+
+func (t *Translator) setStatus(events []protocol.Event, s string) []protocol.Event {
+	if s == t.status {
+		return events
+	}
+	t.status = s
+	return append(events, protocol.AgentStatus(t.agentID, s))
+}
+
+// applyDelta appends the new part of a Hermes delta to the message text and
+// returns it as a live delta. Hermes may re-send a chunk; offsets within a
+// segment say what was already sent, so overlaps are trimmed.
+func (tr *turn) applyDelta(p deltaPayload) (protocol.Live, bool) {
+	if p.Text == nil {
+		tr.boundary = true
+		return protocol.Live{}, false
+	}
+	switch {
+	case p.Segment < tr.segment:
+		return protocol.Live{}, false // a stale chunk of an earlier segment
+	case p.Segment > tr.segment || tr.boundary:
+		tr.segment, tr.segUnits, tr.boundary = p.Segment, 0, false
+	}
+	chunk := utf16.Encode([]rune(*p.Text))
+	if p.Offset != nil {
+		skip := tr.segUnits - *p.Offset
+		if skip >= len(chunk) {
+			return protocol.Live{}, false
+		}
+		if skip > 0 {
+			chunk = chunk[skip:]
+		}
+		// A gap (offset beyond what we have) is appended anyway; the
+		// complete message carries the authoritative text.
+	}
+	if len(chunk) == 0 {
+		return protocol.Live{}, false
+	}
+	delta := string(utf16.Decode(chunk))
+	tr.segUnits += len(chunk)
+	if tr.segUnits == len(chunk) && tr.units > 0 {
+		delta = segmentSeparator + delta
+	}
+	l := protocol.Live{MessageID: tr.msg.ID, Offset: tr.units, Delta: delta}
+	tr.msg.Text += delta
+	tr.units += len(utf16.Encode([]rune(delta)))
+	return l, true
+}
+
+func (p completePayload) failed() bool {
+	if len(p.Error) > 0 && string(p.Error) != "null" && string(p.Error) != `""` {
+		return true
+	}
+	switch {
+	case p.Status == "" && p.Outcome == "":
+		return false
+	case p.Status == "complete" || p.Outcome == "completed":
+		return false
+	}
+	return true
+}
+
+// finalText is the reply's authoritative text ("" means keep what streamed).
+// A failed turn keeps what streamed (or the partial text); raw errors are
+// never shown.
+func (p completePayload) finalText(failed bool) string {
+	str := func(raw json.RawMessage) string {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return s
+		}
+		return ""
+	}
+	if failed {
+		return str(p.Partial)
+	}
+	if p.Text != nil && *p.Text != "" {
+		return *p.Text
+	}
+	return str(p.Content)
+}
+
+// FromHistory converts transcript bubbles (oldest first) to complete
+// messages. Ids are "r:" + row id (see HistoryRowID); a user message keeps its
+// submission id as ClientID.
+func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
+	out := make([]protocol.Message, 0, len(msgs))
+	for _, m := range msgs {
+		var role, clientID string
+		switch m.Role {
+		case "user":
+			role, clientID = protocol.RoleUser, m.SubmissionID
+		case "assistant":
+			role = protocol.RoleAgent
+		default:
+			continue
+		}
+		if m.ID == "" {
+			continue
+		}
+		out = append(out, protocol.Message{
+			ID:        historyPrefix + m.ID,
+			AgentID:   agentID,
+			ClientID:  clientID,
+			Role:      role,
+			Text:      m.Text,
+			State:     protocol.StateComplete,
+			CreatedAt: m.CreatedAt.UTC(),
+		})
+	}
+	return out
+}

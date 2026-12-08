@@ -1,0 +1,410 @@
+package translate
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf16"
+
+	"hermelien/internal/hermes"
+	"hermelien/internal/protocol"
+)
+
+var update = flag.Bool("update", false, "rewrite golden files")
+
+const recDir = "../hermes/testdata/recordings/"
+
+var fixedNow = time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
+
+func newTest() *Translator {
+	t := New("default")
+	t.now = func() time.Time { return fixedNow }
+	return t
+}
+
+// recordedEvents turns a recording into the hermes.Events an Agent would
+// deliver: session event notifications and session.events.since results,
+// deduplicated by (replay_epoch, seq), in order. gateway.ready and global
+// events without a session are left out, as the Agent leaves them out of a
+// Bot Chat stream (global ones pass through but carry no cursor; the
+// translator ignores them anyway, see TestTranslateUnknownEventIgnored).
+func recordedEvents(t *testing.T, name string) []hermes.Event {
+	t.Helper()
+	f, err := os.Open(filepath.Join(recDir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	type params struct {
+		Type        string          `json:"type"`
+		SessionID   string          `json:"session_id"`
+		Seq         int64           `json:"seq"`
+		ReplayEpoch string          `json:"replay_epoch"`
+		AdmissionID string          `json:"admission_id"`
+		Payload     json.RawMessage `json:"payload"`
+	}
+	var out []hermes.Event
+	seen := map[string]bool{}
+	add := func(p params) {
+		if p.SessionID == "" || p.Seq == 0 {
+			return
+		}
+		cursor := fmt.Sprintf("%s:%d", p.ReplayEpoch, p.Seq)
+		if seen[cursor] {
+			return
+		}
+		seen[cursor] = true
+		out = append(out, hermes.Event{AgentID: "default", Kind: p.Type, Cursor: cursor, AdmissionID: p.AdmissionID, Payload: p.Payload})
+	}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	for sc.Scan() {
+		var rec struct {
+			Dir   string `json:"dir"`
+			Frame struct {
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+				Result json.RawMessage `json:"result"`
+			} `json:"frame"`
+		}
+		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Dir != "in" {
+			continue
+		}
+		if rec.Frame.Method == "event" {
+			var p params
+			if err := json.Unmarshal(rec.Frame.Params, &p); err != nil {
+				t.Fatal(err)
+			}
+			add(p)
+			continue
+		}
+		var since struct {
+			Events []params `json:"events"`
+		}
+		if json.Unmarshal(rec.Frame.Result, &since) == nil {
+			for _, p := range since.Events {
+				add(p)
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(out) == 0 {
+		t.Fatalf("%s: no events", name)
+	}
+	return out
+}
+
+type goldenStep struct {
+	Kind   string           `json:"kind"`
+	Cursor string           `json:"cursor"`
+	Events []protocol.Event `json:"events,omitempty"`
+	Live   []protocol.Live  `json:"live,omitempty"`
+}
+
+func run(tr *Translator, evs []hermes.Event) (steps []goldenStep, events []protocol.Event, live []protocol.Live) {
+	for _, e := range evs {
+		es, ls := tr.Apply(e)
+		events = append(events, es...)
+		live = append(live, ls...)
+		if len(es) > 0 || len(ls) > 0 {
+			steps = append(steps, goldenStep{Kind: e.Kind, Cursor: e.Cursor, Events: es, Live: ls})
+		}
+	}
+	return
+}
+
+func checkGolden(t *testing.T, name string, steps []goldenStep) {
+	t.Helper()
+	got, err := json.MarshalIndent(steps, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = append(got, '\n')
+	path := filepath.Join("testdata", "golden", name)
+	if *update {
+		if err := os.WriteFile(path, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("%v (run with -update to create)", err)
+	}
+	if !bytes.Equal(want, got) {
+		t.Errorf("%s differs from golden; run go test ./internal/translate -update and review the diff\n got: %s", name, got)
+	}
+}
+
+func messages(t *testing.T, events []protocol.Event) []protocol.Message {
+	t.Helper()
+	var out []protocol.Message
+	for _, e := range events {
+		if e.Type != protocol.TypeMessageUpserted {
+			continue
+		}
+		v, err := e.Decode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, v.(protocol.Message))
+	}
+	return out
+}
+
+func statuses(t *testing.T, events []protocol.Event) []string {
+	t.Helper()
+	var out []string
+	for _, e := range events {
+		if e.Type != protocol.TypeAgentStatus {
+			continue
+		}
+		v, err := e.Decode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, v.(protocol.Status).Status)
+	}
+	return out
+}
+
+// liveText applies live deltas the way the client does (by UTF-16 offset).
+func liveText(t *testing.T, live []protocol.Live, id string) string {
+	t.Helper()
+	var cur []uint16
+	for _, l := range live {
+		if l.MessageID != id {
+			t.Errorf("live delta for %q, want %q", l.MessageID, id)
+			continue
+		}
+		if l.AgentID != "default" {
+			t.Errorf("live delta agent %q", l.AgentID)
+		}
+		if l.Offset != len(cur) {
+			t.Fatalf("live offset %d, want %d (contiguous)", l.Offset, len(cur))
+		}
+		cur = append(cur, utf16.Encode([]rune(l.Delta))...)
+	}
+	return string(utf16.Decode(cur))
+}
+
+func checkTurn(t *testing.T, events []protocol.Event, live []protocol.Live, wantText string) {
+	t.Helper()
+	for _, e := range events {
+		if e.Seq != 0 {
+			t.Errorf("Seq = %d, want 0 (journal assigns it)", e.Seq)
+		}
+		if e.AgentID != "default" {
+			t.Errorf("AgentID = %q", e.AgentID)
+		}
+	}
+	msgs := messages(t, events)
+	if len(msgs) != 2 {
+		t.Fatalf("want 2 message.upserted (streaming, complete), got %d: %+v", len(msgs), msgs)
+	}
+	start, done := msgs[0], msgs[1]
+	if start.State != protocol.StateStreaming || done.State != protocol.StateComplete {
+		t.Errorf("states %q then %q", start.State, done.State)
+	}
+	if start.ID == "" || start.ID != done.ID {
+		t.Errorf("ids %q then %q, want same", start.ID, done.ID)
+	}
+	if start.Role != protocol.RoleAgent || done.Role != protocol.RoleAgent {
+		t.Errorf("roles %q, %q", start.Role, done.Role)
+	}
+	if !done.CreatedAt.Equal(start.CreatedAt) {
+		t.Errorf("createdAt changed %v -> %v", start.CreatedAt, done.CreatedAt)
+	}
+	if !strings.Contains(done.Text, wantText) {
+		t.Errorf("final text %q does not contain %q", done.Text, wantText)
+	}
+	if got := liveText(t, live, done.ID); got != done.Text {
+		t.Errorf("live deltas concatenate to %q, final text %q", got, done.Text)
+	}
+	if got := statuses(t, events); strings.Join(got, "|") != "Thinking…|Typing…|" {
+		t.Errorf("status lines %q, want Thinking…, Typing…, \"\"", got)
+	}
+}
+
+func TestTranslateChatGolden(t *testing.T) {
+	steps, events, live := run(newTest(), recordedEvents(t, "chat.jsonl"))
+	checkTurn(t, events, live, "pong")
+	checkGolden(t, "chat.json", steps)
+}
+
+func TestTranslateMarkdownGolden(t *testing.T) {
+	steps, events, live := run(newTest(), recordedEvents(t, "markdown.jsonl"))
+	checkTurn(t, events, live, "|")
+	checkGolden(t, "markdown.json", steps)
+}
+
+func TestTranslateLongStream(t *testing.T) {
+	_, events, live := run(newTest(), recordedEvents(t, "long.jsonl"))
+	checkTurn(t, events, live, "otter")
+	if len(live) < 1000 {
+		t.Errorf("only %d live deltas", len(live))
+	}
+}
+
+// Feeding the same events twice (a replay overlapping live delivery that
+// slipped past the agent's cursor dedupe) changes nothing.
+func TestTranslateDuplicateEventsAreIdempotent(t *testing.T) {
+	evs := recordedEvents(t, "chat.jsonl")
+	tr := newTest()
+	_, first, firstLive := run(tr, evs)
+	_, again, againLive := run(tr, evs)
+	if len(again) != 0 || len(againLive) != 0 {
+		t.Errorf("replayed turn produced %d events, %d live", len(again), len(againLive))
+	}
+	if len(first) == 0 || len(firstLive) == 0 {
+		t.Fatal("first pass produced nothing")
+	}
+}
+
+func TestTranslateUnknownEventIgnored(t *testing.T) {
+	tr := newTest()
+	for _, e := range []hermes.Event{
+		{AgentID: "default", Kind: "something.new", Cursor: "e:1", Payload: json.RawMessage(`{"x":1}`)},
+		{AgentID: "default", Kind: "sessions.changed", Payload: json.RawMessage(`{}`)},
+		{AgentID: "default", Kind: "thinking.delta", Cursor: "e:2", Payload: json.RawMessage(`{"text":"(¬_¬) reasoning..."}`)},
+		{AgentID: "default", Kind: hermes.KindResync},
+		{AgentID: "default", Kind: "message.delta", Cursor: "e:3", Payload: json.RawMessage(`not json`)},
+		{AgentID: "default", Kind: "message.complete", Cursor: "e:4", Payload: nil},
+		{AgentID: "default", Kind: "session.info", Cursor: "e:5", Payload: json.RawMessage(`[]`)},
+	} {
+		evs, live := tr.Apply(e)
+		if len(evs) != 0 || len(live) != 0 {
+			t.Errorf("%s: got %v %v, want nothing", e.Kind, evs, live)
+		}
+	}
+}
+
+func delta(adm, text string, segment, offset int) hermes.Event {
+	p, _ := json.Marshal(map[string]any{"text": text, "segment": segment, "offset": offset, "turn_id": "t"})
+	return hermes.Event{AgentID: "default", Kind: "message.delta", AdmissionID: adm, Payload: p}
+}
+
+// A re-sent chunk (offset already applied within its segment) is dropped or
+// trimmed; offsets count UTF-16 units, as Hermes and the client do.
+func TestTranslateResentChunkIsTrimmed(t *testing.T) {
+	tr := newTest()
+	var live []protocol.Live
+	for _, e := range []hermes.Event{
+		{AgentID: "default", Kind: "message.start", AdmissionID: "A", Payload: json.RawMessage(`{}`)},
+		delta("A", "héllo 🦦", 0, 0),
+		delta("A", "🦦 there", 0, 6), // overlaps the otter (2 UTF-16 units)
+		delta("A", " there", 0, 8),  // fully re-sent
+		delta("A", "!", 0, 14),
+	} {
+		_, ls := tr.Apply(e)
+		live = append(live, ls...)
+	}
+	if got := liveText(t, live, MessageIDForAdmission("A")); got != "héllo 🦦 there!" {
+		t.Errorf("live text %q", got)
+	}
+}
+
+// A new segment (text:null boundary, then segment 1) is separated by a blank
+// line, and the complete payload's text is authoritative.
+func TestTranslateSegmentsAndFailure(t *testing.T) {
+	tr := newTest()
+	var events []protocol.Event
+	var live []protocol.Live
+	for _, e := range []hermes.Event{
+		delta("B", "Let me check.", 0, 0), // no message.start: joined mid-turn
+		{AgentID: "default", Kind: "message.delta", AdmissionID: "B", Payload: json.RawMessage(`{"text":null,"segment":0}`)},
+		delta("B", "Done", 1, 0),
+		{AgentID: "default", Kind: "message.complete", AdmissionID: "B", Payload: json.RawMessage(
+			`{"text":null,"error":"provider exploded: HTTP 500 /v1/responses","status":"error","outcome":"failed"}`)},
+	} {
+		es, ls := tr.Apply(e)
+		events = append(events, es...)
+		live = append(live, ls...)
+	}
+	if got := liveText(t, live, MessageIDForAdmission("B")); got != "Let me check.\n\nDone" {
+		t.Errorf("live text %q", got)
+	}
+	msgs := messages(t, events)
+	if len(msgs) != 2 {
+		t.Fatalf("messages %+v", msgs)
+	}
+	last := msgs[len(msgs)-1]
+	if last.State != protocol.StateFailed {
+		t.Errorf("state %q, want failed", last.State)
+	}
+	if last.Text != "Let me check.\n\nDone" {
+		t.Errorf("failed message text %q (must keep what streamed, never the raw error)", last.Text)
+	}
+	if got := statuses(t, events); strings.Join(got, "|") != "Typing…|" {
+		t.Errorf("statuses %q", got)
+	}
+}
+
+// A turn the session reports as no longer running and no longer pending, but
+// that never completed (interrupted, crashed), is closed as failed.
+func TestTranslateAbandonedTurnFails(t *testing.T) {
+	tr := newTest()
+	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "C", Payload: json.RawMessage(`{}`)})
+	// A partial session.info (no running/pending) says nothing.
+	if evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: "session.info", Payload: json.RawMessage(`{"title":"Bot Chat"}`)}); len(evs) != 0 {
+		t.Errorf("partial session.info produced %v", evs)
+	}
+	// Still pending: not abandoned.
+	if evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: "session.info", Payload: json.RawMessage(
+		`{"running":false,"pending":[{"admission_id":"C","status":"queued"}]}`)}); len(evs) != 0 {
+		t.Errorf("pending turn closed: %v", evs)
+	}
+	evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: "session.info", Payload: json.RawMessage(`{"running":false,"pending":[]}`)})
+	msgs := messages(t, evs)
+	if len(msgs) != 1 || msgs[0].State != protocol.StateFailed || msgs[0].ID != MessageIDForAdmission("C") {
+		t.Fatalf("got %+v", msgs)
+	}
+	if got := statuses(t, evs); len(got) != 1 || got[0] != "" {
+		t.Errorf("statuses %q", got)
+	}
+}
+
+func TestFromHistory(t *testing.T) {
+	ts := time.Date(2026, 12, 8, 8, 0, 0, 0, time.UTC)
+	got := FromHistory("default", []hermes.RawMessage{
+		{ID: "229", Role: "user", Text: "Reply with exactly: pong", CreatedAt: ts, SubmissionID: "c-1"},
+		{ID: "230", Role: "assistant", Text: "pong", CreatedAt: ts.Add(time.Second)},
+		{ID: "231", Role: "user", Text: "from the terminal", CreatedAt: ts.Add(2 * time.Second)},
+		{ID: "232", Role: "tool", Text: "ignored", CreatedAt: ts},
+	})
+	want := []protocol.Message{
+		{ID: "r:229", AgentID: "default", ClientID: "c-1", Role: protocol.RoleUser, Text: "Reply with exactly: pong", State: protocol.StateComplete, CreatedAt: ts},
+		{ID: "r:230", AgentID: "default", Role: protocol.RoleAgent, Text: "pong", State: protocol.StateComplete, CreatedAt: ts.Add(time.Second)},
+		{ID: "r:231", AgentID: "default", Role: protocol.RoleUser, Text: "from the terminal", State: protocol.StateComplete, CreatedAt: ts.Add(2 * time.Second)},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d messages: %+v", len(got), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("[%d] got %+v\nwant %+v", i, got[i], want[i])
+		}
+	}
+	if id, ok := HistoryRowID("r:229"); !ok || id != "229" {
+		t.Errorf("HistoryRowID(r:229) = %q, %v", id, ok)
+	}
+	for _, id := range []string{UserMessageID("c-1"), MessageIDForAdmission("A"), "", "r:"} {
+		if _, ok := HistoryRowID(id); ok {
+			t.Errorf("HistoryRowID(%q) ok, want not a history row", id)
+		}
+	}
+	if UserMessageID("c-1") == MessageIDForAdmission("c-1") {
+		t.Error("user and agent message ids collide")
+	}
+}

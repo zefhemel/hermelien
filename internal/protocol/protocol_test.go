@@ -1,0 +1,161 @@
+package protocol_test
+
+import (
+	"encoding/json"
+	"os"
+	"reflect"
+	"testing"
+	"time"
+
+	"hermelien/internal/protocol"
+)
+
+type fixtures struct {
+	Client []json.RawMessage `json:"client"`
+	Server []json.RawMessage `json:"server"`
+}
+
+func loadFixtures(t *testing.T) fixtures {
+	t.Helper()
+	b, err := os.ReadFile("testdata/fixtures.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f fixtures
+	if err := json.Unmarshal(b, &f); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func jsonEqual(t *testing.T, want, got []byte) {
+	t.Helper()
+	var w, g any
+	if err := json.Unmarshal(want, &w); err != nil {
+		t.Fatalf("want: %v", err)
+	}
+	if err := json.Unmarshal(got, &g); err != nil {
+		t.Fatalf("got: %v (%s)", err, got)
+	}
+	if !reflect.DeepEqual(w, g) {
+		t.Errorf("round trip differs\nwant %s\n got %s", want, got)
+	}
+}
+
+func TestProtocolFixturesRoundTrip(t *testing.T) {
+	f := loadFixtures(t)
+	seen := map[string]bool{}
+
+	for _, raw := range f.Client {
+		fr, err := protocol.DecodeClientFrame(raw)
+		if err != nil {
+			t.Fatalf("decode client frame %s: %v", raw, err)
+		}
+		out, err := json.Marshal(fr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jsonEqual(t, raw, out)
+		seen[protocol.FrameType(fr)] = true
+	}
+
+	eventTypes := map[string]bool{}
+	for _, raw := range f.Server {
+		fr, err := protocol.DecodeServerFrame(raw)
+		if err != nil {
+			t.Fatalf("decode server frame %s: %v", raw, err)
+		}
+		out, err := json.Marshal(fr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jsonEqual(t, raw, out)
+		seen[protocol.FrameType(fr)] = true
+		if ev, ok := fr.(protocol.EventsFrame); ok {
+			for _, e := range ev.Events {
+				eventTypes[e.Type] = true
+				if _, err := e.Decode(); err != nil {
+					t.Errorf("event %d (%s): %v", e.Seq, e.Type, err)
+				}
+			}
+		}
+	}
+
+	for _, ty := range []string{"hello", "send", "history", "events", "snapshot", "live", "ack", "error"} {
+		if !seen[ty] {
+			t.Errorf("fixtures.json has no %q frame", ty)
+		}
+	}
+	for _, ty := range []string{protocol.TypeAgentUpserted, protocol.TypeMessageUpserted, protocol.TypeAgentStatus} {
+		if !eventTypes[ty] {
+			t.Errorf("fixtures.json has no %q event", ty)
+		}
+	}
+}
+
+func TestDecodeRejectsUnknownAndWrongDirection(t *testing.T) {
+	for _, raw := range []string{`{"t":"nope"}`, `{"cursor":1}`, `{"t":"ack","clientId":"c","messageId":"m"}`, `[]`} {
+		if _, err := protocol.DecodeClientFrame([]byte(raw)); err == nil {
+			t.Errorf("DecodeClientFrame(%s): want error", raw)
+		}
+	}
+	for _, raw := range []string{`{"t":"nope"}`, `{"t":"hello","cursor":1}`} {
+		if _, err := protocol.DecodeServerFrame([]byte(raw)); err == nil {
+			t.Errorf("DecodeServerFrame(%s): want error", raw)
+		}
+	}
+}
+
+// Empty slices must go out as [] (the TS parser requires arrays), and the
+// frame tag is always written even though the Go structs carry no T field.
+func TestEmptyFramesMarshalArrays(t *testing.T) {
+	b, err := json.Marshal(protocol.EventsFrame{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsonEqual(t, []byte(`{"t":"events","events":[],"cursor":0}`), b)
+
+	b, err = json.Marshal(protocol.SnapshotFrame{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsonEqual(t, []byte(`{"t":"snapshot","cursor":0,"agents":[],"messages":[]}`), b)
+}
+
+func TestEventConstructorsDecode(t *testing.T) {
+	m := protocol.Message{
+		ID: "a:x", AgentID: "default", Role: protocol.RoleAgent, Text: "hi",
+		State: protocol.StateStreaming, CreatedAt: time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC),
+	}
+	e := protocol.MessageUpserted(m)
+	if e.Type != protocol.TypeMessageUpserted || e.AgentID != "default" || e.Seq != 0 {
+		t.Fatalf("bad envelope %+v", e)
+	}
+	if e.EntityID() != "a:x" {
+		t.Errorf("EntityID = %q", e.EntityID())
+	}
+	v, err := e.Decode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.(protocol.Message); !reflect.DeepEqual(got, m) {
+		t.Errorf("decoded %+v, want %+v", got, m)
+	}
+
+	s := protocol.AgentStatus("default", "Thinking…")
+	v, err = s.Decode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.(protocol.Status); got.Status != "Thinking…" {
+		t.Errorf("status %+v", got)
+	}
+	if s.EntityID() != "default" {
+		t.Errorf("status EntityID = %q", s.EntityID())
+	}
+
+	a := protocol.AgentUpserted(protocol.Agent{ID: "default", Name: "default"})
+	if a.EntityID() != "default" || a.AgentID != "default" {
+		t.Errorf("agent event %+v", a)
+	}
+}

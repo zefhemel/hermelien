@@ -1,0 +1,69 @@
+{
+  "client": [
+    { "t": "hello", "cursor": 0 },
+    { "t": "hello", "cursor": 42 },
+    { "t": "send", "clientId": "c-7f3a", "agentId": "default", "text": "Reply with exactly: pong" },
+    { "t": "history", "agentId": "default", "before": "r:229", "limit": 50 },
+    { "t": "history", "agentId": "default", "before": "", "limit": 50 }
+  ],
+  "server": [
+    {
+      "t": "events",
+      "cursor": 3,
+      "events": [
+        {
+          "seq": 1,
+          "type": "agent.upserted",
+          "agentId": "default",
+          "data": { "id": "default", "name": "default", "title": "Hermes", "avatar": "", "status": "", "unread": 0 }
+        },
+        {
+          "seq": 2,
+          "type": "message.upserted",
+          "agentId": "default",
+          "data": {
+            "id": "a:0bedcd08f9ed4a6f97b53e124c4dd217",
+            "agentId": "default",
+            "role": "agent",
+            "text": "pong",
+            "state": "complete",
+            "createdAt": "2026-12-08T09:00:00Z"
+          }
+        },
+        { "seq": 3, "type": "agent.status", "agentId": "default", "data": { "status": "Typing…" } }
+      ]
+    },
+    { "t": "events", "cursor": 0, "events": [] },
+    {
+      "t": "snapshot",
+      "cursor": 120,
+      "agents": [
+        { "id": "default", "name": "default", "title": "Hermes", "avatar": "", "status": "Thinking…", "unread": 2 }
+      ],
+      "messages": [
+        {
+          "id": "u:c-7f3a",
+          "agentId": "default",
+          "clientId": "c-7f3a",
+          "role": "user",
+          "text": "Reply with exactly: pong",
+          "state": "complete",
+          "createdAt": "2026-12-08T08:59:58.25Z"
+        },
+        {
+          "id": "a:0bedcd08f9ed4a6f97b53e124c4dd217",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z"
+        }
+      ]
+    },
+    { "t": "snapshot", "cursor": 0, "agents": [], "messages": [] },
+    { "t": "live", "agentId": "default", "messageId": "a:0bedcd08f9ed4a6f97b53e124c4dd217", "offset": 0, "delta": "po" },
+    { "t": "ack", "clientId": "c-7f3a", "messageId": "u:c-7f3a" },
+    { "t": "error", "clientId": "c-7f3a", "message": "Couldn't reach Hermes. We'll keep trying." },
+    { "t": "error", "message": "Something went wrong. Try again in a moment." }
+  ]
+}
