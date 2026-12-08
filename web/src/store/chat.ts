@@ -19,6 +19,7 @@ import type {
   TaskAction,
   TaskActionFrame,
 } from "../protocol";
+import { replaceOptimistic, timeOf } from "./apply";
 
 /** Messages per agent, oldest first. Replaced (never mutated) on every change. */
 export const messages: Signal<Map<string, Message[]>> = signal(new Map());
@@ -77,11 +78,6 @@ export function resetChat(): void {
   requester = null;
 }
 
-function timeOf(m: Message): number {
-  const t = Date.parse(m.createdAt);
-  return Number.isFinite(t) ? t : 0;
-}
-
 function setList(agentId: string, list: Message[]): void {
   const next = new Map(messages.value);
   next.set(agentId, list);
@@ -109,14 +105,6 @@ export function upNext(agentId: string): Signal<Message[]> {
   return s;
 }
 
-/** Inserts keeping time order; new messages almost always go at the end. */
-function insertSorted(list: Message[], m: Message): void {
-  const t = timeOf(m);
-  let i = list.length;
-  while (i > 0 && timeOf(list[i - 1]) > t) i--;
-  list.splice(i, 0, m);
-}
-
 /** Replaces an agent's list with messages loaded from the cache. */
 export function hydrate(agentId: string, msgs: Message[]): void {
   setList(agentId, [...msgs]);
@@ -139,33 +127,9 @@ function syncLive(m: Message): void {
  * replaces the optimistic copy stored under that clientId.
  */
 export function upsert(msg: Message): void {
-  const list = [...(messages.value.get(msg.agentId) ?? [])];
-  let i = list.findIndex((m) => m.id === msg.id);
-  if (i < 0 && msg.clientId) {
-    i = list.findIndex((m) => m.id === msg.clientId);
-  }
-  if (i >= 0) {
-    list.splice(i, 1);
-    // Drop a stale optimistic copy too, if both are present.
-    if (msg.clientId && msg.clientId !== msg.id) {
-      const j = list.findIndex((m) => m.id === msg.clientId);
-      if (j >= 0) list.splice(j, 1);
-    }
-  }
-  insertSorted(list, msg);
-  setList(msg.agentId, list);
+  setList(msg.agentId, replaceOptimistic(messages.value.get(msg.agentId) ?? [], msg));
   syncLive(msg);
   if (msg.role === "agent") clearAwaiting(msg.agentId);
-}
-
-/** Removes a message by id (e.g. an optimistic copy superseded by an ack). */
-export function remove(agentId: string, id: string): void {
-  const list = messages.value.get(agentId);
-  if (!list?.some((m) => m.id === id)) return;
-  setList(
-    agentId,
-    list.filter((m) => m.id !== id),
-  );
 }
 
 /** Applies a streaming delta. Out-of-order or overlapping deltas are reconciled by offset. */
@@ -190,7 +154,7 @@ export function applyLive(l: Live): void {
 export function prependHistory(agentId: string, msgs: Message[]): void {
   const list = messages.value.get(agentId) ?? [];
   const have = new Set(list.map((m) => m.id));
-  const older = msgs.filter((m) => !have.has(m.id)).sort((a, b) => timeOf(a) - timeOf(b));
+  const older = msgs.filter((m) => !have.has(m.id)).sort((a, b) => timeOf(a.createdAt) - timeOf(b.createdAt));
   if (older.length === 0) return;
   setList(agentId, [...older, ...list]);
 }
@@ -239,12 +203,8 @@ export function tasks(agentId: string): Signal<Task[]> {
   return signalFor(taskSignals, agentId);
 }
 
-const ms = (t: string | undefined) => {
-  const v = t ? Date.parse(t) : NaN;
-  return Number.isFinite(v) ? v : 0;
-};
-const byCreated = (a: Prompt, b: Prompt) => ms(a.createdAt) - ms(b.createdAt);
-const byStarted = (a: Task, b: Task) => ms(a.startedAt) - ms(b.startedAt);
+const byCreated = (a: Prompt, b: Prompt) => timeOf(a.createdAt) - timeOf(b.createdAt);
+const byStarted = (a: Task, b: Task) => timeOf(a.startedAt) - timeOf(b.startedAt);
 
 function upsertInto<T extends { id: string }>(sig: Signal<T[]>, item: T, order: (a: T, b: T) => number): void {
   const list = sig.value.filter((x) => x.id !== item.id);

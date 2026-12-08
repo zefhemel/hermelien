@@ -25,8 +25,9 @@ import type {
   TaskActionFrame,
 } from "../protocol";
 import { MAX_SEND_BYTES, parseServerFrame } from "../protocol";
+import { applied, applyAck, failSend, replaceOptimistic, type Applied } from "../store/apply";
 import {
-  applyAck,
+  ackOutbox,
   applyEvents,
   applySnapshot,
   failOutbox,
@@ -50,7 +51,6 @@ import {
   messages,
   OFFLINE_COPY,
   promptAgents,
-  remove,
   replaceAgents,
   releaseRequester,
   setRequester,
@@ -85,41 +85,54 @@ export interface ConnectOptions {
   heartbeatMs?: number;
 }
 
-/** What the connection keeps across reconnects: IndexedDB, or memory without it. */
+/** What a store holds for an agent after a snapshot, to hydrate the in-memory chat from. */
+interface Cache {
+  recent(agentId: string, n: number): Promise<Message[]>;
+  prompts(agentId: string): Promise<Prompt[]>;
+  tasks(agentId: string): Promise<Task[]>;
+}
+
+/**
+ * What the connection keeps across reconnects: IndexedDB, or memory without
+ * it. Mutators return what they wrote, for the in-memory chat to upsert.
+ */
 interface SyncStore {
   getCursor(): Promise<number>;
   getOutbox(): Promise<OutboxItem[]>;
   putOutbox(m: Message): Promise<void>;
+  /** The failed message, or null if it was not in the outbox. */
   failOutbox(clientId: string): Promise<Message | null>;
-  applyEvents(events: Event[], cursor: number): Promise<void>;
-  applySnapshot(s: Snapshot): Promise<void>;
-  applyAck(clientId: string, messageId: string): Promise<{ removedId: string; message: Message } | null>;
-  loadRecent(agentId: string, n: number): Promise<Message[]>;
-  loadPrompts(agentId: string): Promise<Prompt[]>;
-  loadTasks(agentId: string): Promise<Task[]>;
+  applyEvents(events: Event[], cursor: number): Promise<Applied>;
+  applySnapshot(s: Snapshot): Promise<Cache>;
+  /** The acked message, or null for a duplicate/unknown ack. */
+  ackOutbox(clientId: string, messageId: string): Promise<Message | null>;
 }
 
 function idbStore(db: DB): SyncStore {
+  const cache: Cache = {
+    recent: (a, n) => loadRecent(db, a, n),
+    prompts: (a) => loadPrompts(db, a),
+    tasks: (a) => loadTasks(db, a),
+  };
   return {
     getCursor: () => getCursor(db),
     getOutbox: () => getOutbox(db),
     putOutbox: (m) => putOutbox(db, m),
     failOutbox: (id) => failOutbox(db, id),
     applyEvents: (e, c) => applyEvents(db, e, c),
-    applySnapshot: (s) => applySnapshot(db, s),
-    applyAck: (c, m) => applyAck(db, c, m),
-    loadRecent: (a, n) => loadRecent(db, a, n),
-    loadPrompts: (a) => loadPrompts(db, a),
-    loadTasks: (a) => loadTasks(db, a),
+    applySnapshot: async (s) => {
+      await applySnapshot(db, s);
+      return cache;
+    },
+    ackOutbox: (c, m) => ackOutbox(db, c, m),
   };
 }
 
-/** No IndexedDB: the cursor and the outbox in memory; the chat itself is the in-memory store. */
+/** No IndexedDB: only the cursor and the outbox, in memory; the chat itself is the in-memory store. */
 function memoryStore(): SyncStore {
   let cursor = 0;
   let n = 0;
   const outbox = new Map<string, OutboxItem & { msg: Message }>();
-  let snap: Snapshot | null = null;
   const take = (clientId: string) => {
     const item = outbox.get(clientId);
     outbox.delete(clientId);
@@ -134,28 +147,30 @@ function memoryStore(): SyncStore {
     },
     failOutbox: async (clientId) => {
       const item = take(clientId);
-      return item ? { ...item.msg, state: "failed" } : null;
+      return item ? failSend(item.msg) : null;
     },
-    applyEvents: async (_e, c) => {
+    applyEvents: async (e, c) => {
       cursor = c;
+      return applied(e);
     },
     applySnapshot: async (s) => {
       cursor = s.cursor;
-      snap = s;
+      // The snapshot, plus the sends still waiting in the outbox.
+      const mine = <T extends { agentId: string }>(list: T[], agentId: string) => list.filter((x) => x.agentId === agentId);
+      return {
+        recent: async (agentId, max) =>
+          // Server copies after the optimistic ones, which they replace (as in IndexedDB).
+          [...mine([...outbox.values()], agentId).map((o) => o.msg), ...mine(s.messages, agentId)]
+            .reduce<Message[]>(replaceOptimistic, [])
+            .slice(-max),
+        prompts: async (agentId) => mine(s.prompts, agentId),
+        tasks: async (agentId) => mine(s.tasks, agentId),
+      };
     },
-    applyAck: async (clientId, messageId) => {
+    ackOutbox: async (clientId, messageId) => {
       const item = take(clientId);
-      if (!item) return null;
-      const m = item.msg;
-      return { removedId: clientId, message: { ...m, id: messageId, state: m.state === "sending" ? "complete" : m.state } };
+      return item ? applyAck(item.msg, messageId) : null;
     },
-    loadRecent: async (agentId, max) => {
-      const fromSnap = snap?.messages.filter((m) => m.agentId === agentId) ?? [];
-      const queued = [...outbox.values()].filter((o) => o.agentId === agentId).map((o) => o.msg);
-      return [...fromSnap, ...queued].slice(-max);
-    },
-    loadPrompts: async (agentId) => snap?.prompts.filter((p) => p.agentId === agentId) ?? [],
-    loadTasks: async (agentId) => snap?.tasks.filter((t) => t.agentId === agentId) ?? [],
   };
 }
 
@@ -366,21 +381,19 @@ export function connect(opts: ConnectOptions): Connection {
   const handle = async (f: ServerFrame) => {
     switch (f.t) {
       case "events": {
-        await store.applyEvents(f.events, f.cursor);
-        for (const e of f.events) {
-          if (e.type === "message.upserted") upsert(e.data);
-          else if (e.type === "agent.upserted") upsertAgent(e.data);
-          else if (e.type === "agent.status") setStatus(e.agentId, e.data.status);
-          else if (e.type === "prompt.upserted") upsertPrompt(e.data);
-          else if (e.type === "task.upserted") upsertTask(e.data);
-        }
+        const out = await store.applyEvents(f.events, f.cursor);
+        for (const m of out.messages) upsert(m);
+        for (const a of out.agents) upsertAgent(a);
+        for (const [id, s] of out.statuses) setStatus(id, s);
+        for (const p of out.prompts) upsertPrompt(p);
+        for (const t of out.tasks) upsertTask(t);
         break;
       }
       case "snapshot": {
-        await store.applySnapshot(f);
+        const cache = await store.applySnapshot(f);
         replaceAgents(f.agents);
         const ids = new Set([...messages.value.keys(), ...f.agents.map((a) => a.id), ...f.messages.map((m) => m.agentId)]);
-        for (const id of ids) hydrate(id, await store.loadRecent(id, CACHED_MESSAGES));
+        for (const id of ids) hydrate(id, await cache.recent(id, CACHED_MESSAGES));
         const withCards = new Set([
           ...ids,
           ...promptAgents(),
@@ -388,8 +401,8 @@ export function connect(opts: ConnectOptions): Connection {
           ...f.tasks.map((t) => t.agentId),
         ]);
         for (const id of withCards) {
-          hydratePrompts(id, await store.loadPrompts(id));
-          hydrateTasks(id, await store.loadTasks(id));
+          hydratePrompts(id, await cache.prompts(id));
+          hydrateTasks(id, await cache.tasks(id));
         }
         break;
       }
@@ -400,11 +413,8 @@ export function connect(opts: ConnectOptions): Connection {
           p.resolve(f);
           break;
         }
-        const r = await store.applyAck(f.clientId, f.messageId);
-        if (r) {
-          if (r.removedId !== r.message.id) remove(r.message.agentId, r.removedId);
-          upsert(r.message);
-        }
+        const acked = await store.ackOutbox(f.clientId, f.messageId);
+        if (acked) upsert(acked);
         break;
       }
       case "error": {

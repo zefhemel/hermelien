@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientFrame, Message, Prompt, ServerFrame, Task, WireMessage } from "../protocol";
 import { getCursor, getOutbox, loadPrompts, loadRecent, loadTasks, openDB, type DB } from "../store/db";
 import {
@@ -636,5 +636,111 @@ describe("connection robustness", () => {
     s2.serverOpen();
     await until(() => s2.sent.length >= 1, "hello 2");
     expect(s2.sent[0]).toEqual({ t: "hello", cursor: 7 });
+  });
+});
+
+describe("IndexedDB and memory agree", () => {
+  /**
+   * One session: sends while offline, events (the server copy of a send, an
+   * agent reply), acks with and without the server copy, a refused send, a
+   * retry, and a snapshot with a send still waiting. Returns the in-memory
+   * chat and, with IndexedDB, what a reload would paint.
+   */
+  async function session(withDB: boolean) {
+    resetChat();
+    MockSocket.instances = [];
+    let ids = 0;
+    vi.spyOn(globalThis.crypto, "randomUUID").mockImplementation(() => `00000000-0000-4000-8000-${String(++ids).padStart(12, "0")}`);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let clock = Date.parse("2026-12-08T10:00:00Z");
+    const step = () => vi.setSystemTime((clock += 1000));
+    const at = () => new Date(clock).toISOString();
+    try {
+      step();
+      const c = connect({ url: "ws://test/ws", db: withDB ? db : null, WebSocket: MockSocket as unknown as typeof WebSocket, minDelayMs: 1, maxDelayMs: 4 });
+      conn = c;
+      const m1 = c.send("default", "one");
+      step();
+      const m2 = c.send("default", "two");
+      const s = last();
+      s.serverOpen();
+      await until(() => sends(s).length === 2, "flush");
+      step();
+      const user = (m: Message, id: string, state: WireMessage["state"]): WireMessage => ({
+        id,
+        agentId: "default",
+        clientId: m.clientId,
+        role: "user",
+        text: m.text,
+        state,
+        createdAt: m.createdAt,
+      });
+      const reply: WireMessage = { id: "a1", agentId: "default", role: "agent", text: "", state: "streaming", createdAt: at() };
+      s.serverSend({
+        t: "events",
+        cursor: 3,
+        events: [
+          { seq: 1, agentId: "default", type: "agent.upserted", data: { id: "default", name: "Hermes", title: "", avatar: "", status: "", unread: 0 } },
+          { seq: 2, agentId: "default", type: "message.upserted", data: user(m1, "u1", "complete") },
+          { seq: 3, agentId: "default", type: "message.upserted", data: reply },
+        ],
+      });
+      s.serverSend({ t: "ack", clientId: m1.clientId!, messageId: "u1" });
+      // No server copy before this ack: the optimistic copy moves to the server id.
+      s.serverSend({ t: "ack", clientId: m2.clientId!, messageId: "u2" });
+      s.serverSend({ t: "events", cursor: 4, events: [{ seq: 4, agentId: "default", type: "message.upserted", data: { ...reply, text: "done", state: "complete" } }] });
+      await until(() => messages.value.get("default")?.some((m) => m.id === "u2") ?? false, "acks");
+      step();
+      const m3 = c.send("default", "refused");
+      await until(() => sends(s).length === 3, "send 3");
+      s.serverSend({ t: "error", clientId: m3.clientId, message: "That message couldn't be sent." });
+      await until(() => messages.value.get("default")?.some((m) => m.state === "failed") ?? false, "failed");
+      c.retry(messages.value.get("default")!.find((m) => m.state === "failed")!);
+      await until(() => sends(s).length === 4, "retry");
+      s.serverSend({ t: "events", cursor: 5, events: [{ seq: 5, agentId: "default", type: "message.upserted", data: user(m3, "u3", "failed") }] });
+      s.serverSend({ t: "ack", clientId: m3.clientId!, messageId: "u3" });
+      await until(() => messages.value.get("default")?.some((m) => m.id === "u3") ?? false, "retry acked");
+      step();
+      s.serverDrop();
+      step();
+      c.send("default", "waiting");
+      await until(() => MockSocket.instances.length === 2, "reconnect");
+      const s2 = last();
+      s2.serverOpen();
+      await until(() => sends(s2).length === 1, "flush 2");
+      s2.serverSend({
+        t: "snapshot",
+        cursor: 900,
+        agents: [{ id: "default", name: "Hermes", title: "", avatar: "", status: "Thinking…", unread: 0 }],
+        messages: [user(m1, "u1", "complete"), user(m2, "u2", "complete"), { ...reply, text: "done", state: "complete" }, user(m3, "u3", "complete")],
+        prompts: [],
+        tasks: [],
+      });
+      await until(() => messages.value.get("default")?.length === 5, "snapshot");
+      await tick(10);
+      const memory = messages.value.get("default");
+      const cached = withDB ? await loadRecent(db, "default") : undefined;
+      c.close();
+      conn = undefined;
+      return { memory, cached, status: status.value.get("default") };
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  }
+
+  it("the same session through IndexedDB and through memory yields the same messages", async () => {
+    const viaDB = await session(true);
+    const inMemory = await session(false);
+    expect(viaDB.memory?.map((m) => [m.text, m.state])).toEqual([
+      ["one", "complete"],
+      ["two", "complete"],
+      ["done", "complete"],
+      ["refused", "complete"],
+      ["waiting", "sending"],
+    ]);
+    expect(inMemory.memory).toEqual(viaDB.memory);
+    expect(viaDB.cached).toEqual(viaDB.memory);
+    expect(inMemory.status).toBe(viaDB.status);
   });
 });

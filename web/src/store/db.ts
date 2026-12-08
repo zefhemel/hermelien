@@ -7,6 +7,7 @@
 
 import { openDB as idbOpen, type DBSchema, type IDBPDatabase, type IDBPTransaction } from "idb";
 import type { Agent, Event, Message, Prompt, Snapshot, Task } from "../protocol";
+import { applied, applyAck, applyAgentEvent, failSend, optimisticId, timeOf, type Applied } from "./apply";
 
 export const DB_NAME = "hermelien";
 export const DB_VERSION = 3;
@@ -84,11 +85,6 @@ export function openDB(name: string = DB_NAME): Promise<DB> {
   });
 }
 
-function timeOf(createdAt: string): number {
-  const t = Date.parse(createdAt);
-  return Number.isFinite(t) ? t : 0;
-}
-
 let lastN = 0;
 /** Strictly increasing, also across reloads (it starts from the clock). */
 function nextN(): number {
@@ -130,8 +126,9 @@ export async function loadRecent(db: DB, agentId: string, n = 50): Promise<Messa
 async function putServerMessage(tx: RWTx<StoreName[]>, m: Message): Promise<void> {
   const store = tx.objectStore("messages");
   let n = (await store.get([m.agentId, m.id]))?.n;
-  if (m.clientId && m.clientId !== m.id) {
-    const key: [string, string] = [m.agentId, m.clientId];
+  const localId = optimisticId(m);
+  if (localId) {
+    const key: [string, string] = [m.agentId, localId];
     const local = await store.get(key);
     if (local) {
       n ??= local.n;
@@ -160,33 +157,25 @@ export async function loadTasks(db: DB, agentId: string): Promise<Task[]> {
 
 const taskRunning = (t: Task) => t.state === "running" || t.state === "needs_you";
 
-/** Applies journal events and advances the cursor, in one transaction. */
-export async function applyEvents(db: DB, events: Event[], cursor: number): Promise<void> {
+/**
+ * Applies journal events and advances the cursor, in one transaction.
+ * Returns what the events wrote.
+ */
+export async function applyEvents(db: DB, events: Event[], cursor: number): Promise<Applied> {
   const tx = db.transaction(["messages", "agents", "prompts", "tasks", "meta"], "readwrite");
+  const out = applied(events);
+  for (const m of out.messages) await putServerMessage(tx as RWTx<StoreName[]>, m);
+  for (const p of out.prompts) await tx.objectStore("prompts").put(p);
+  for (const t of out.tasks) await tx.objectStore("tasks").put(t);
+  const agents = tx.objectStore("agents");
   for (const e of events) {
-    switch (e.type) {
-      case "message.upserted":
-        await putServerMessage(tx as RWTx<StoreName[]>, e.data);
-        break;
-      case "agent.upserted":
-        await tx.objectStore("agents").put(e.data);
-        break;
-      case "agent.status": {
-        const agents = tx.objectStore("agents");
-        const a = await agents.get(e.agentId);
-        if (a) await agents.put({ ...a, status: e.data.status });
-        break;
-      }
-      case "prompt.upserted":
-        await tx.objectStore("prompts").put(e.data);
-        break;
-      case "task.upserted":
-        await tx.objectStore("tasks").put(e.data);
-        break;
-    }
+    if (e.type !== "agent.upserted" && e.type !== "agent.status") continue;
+    const a = applyAgentEvent(await agents.get(e.agentId), e);
+    if (a) await agents.put(a);
   }
   await tx.objectStore("meta").put({ k: "cursor", v: cursor });
   await tx.done;
+  return out;
 }
 
 /**
@@ -312,15 +301,23 @@ export async function getOutbox(db: DB): Promise<OutboxItem[]> {
   return rows.sort((a, b) => a.n - b.n);
 }
 
+/** The optimistic copy of an outbox row, for when the cached one is gone. */
+const queuedCopy = (o: OutboxItem): Message => ({
+  id: o.clientId,
+  agentId: o.agentId,
+  clientId: o.clientId,
+  role: "user",
+  text: o.text,
+  state: "sending",
+  createdAt: o.createdAt,
+});
+
 /**
  * Handles an `ack`: drops the outbox row and moves the optimistic copy to the
- * server's id. Returns the acked message, or null for a duplicate/unknown ack.
+ * server's id. Returns the acked message as written (it carries the clientId
+ * whose copy it replaces), or null for a duplicate/unknown ack.
  */
-export async function applyAck(
-  db: DB,
-  clientId: string,
-  messageId: string,
-): Promise<{ removedId: string; message: Message } | null> {
+export async function ackOutbox(db: DB, clientId: string, messageId: string): Promise<Message | null> {
   const tx = db.transaction(["outbox", "messages"], "readwrite");
   const outbox = tx.objectStore("outbox");
   const item = await outbox.get(clientId);
@@ -333,24 +330,13 @@ export async function applyAck(
   const localKey: [string, string] = [item.agentId, clientId];
   const local = await messages.get(localKey);
   const server = await messages.get([item.agentId, messageId]);
-  let result: Message;
-  if (server) {
-    result = fromStored(server);
-    // A retried message is stored under its server id while it is resent.
-    if (result.state === "sending") {
-      result = { ...result, state: "complete" };
-      await messages.put(toStored(result, server.n));
-    }
-  } else {
-    const base: Message = local
-      ? fromStored(local)
-      : { id: clientId, agentId: item.agentId, clientId, role: "user", text: item.text, state: "sending", createdAt: item.createdAt };
-    result = { ...base, id: messageId, state: base.state === "sending" ? "complete" : base.state };
-    await messages.put(toStored(result, local?.n ?? item.n));
-  }
+  // A retried message is stored under its server id while it is resent.
+  const base = server ? fromStored(server) : local ? fromStored(local) : queuedCopy(item);
+  const result = applyAck({ ...base, clientId }, messageId);
+  await messages.put(toStored(result, server?.n ?? local?.n ?? item.n));
   if (local && messageId !== clientId) await messages.delete(localKey);
   await tx.done;
-  return { removedId: clientId, message: result };
+  return result;
 }
 
 /**
@@ -372,10 +358,7 @@ export async function failOutbox(db: DB, clientId: string): Promise<Message | nu
   for (let c = local ? null : await messages.openCursor(idRange(item.agentId)); c && !local; c = await c.continue()) {
     if (c.value.clientId === clientId) local = c.value;
   }
-  const base: Message = local
-    ? fromStored(local)
-    : { id: clientId, agentId: item.agentId, clientId, role: "user", text: item.text, state: "sending", createdAt: item.createdAt };
-  const failed: Message = { ...base, state: "failed" };
+  const failed = failSend(local ? fromStored(local) : queuedCopy(item));
   await messages.put(toStored(failed, local?.n ?? item.n));
   await tx.done;
   return failed;
