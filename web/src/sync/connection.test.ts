@@ -266,3 +266,23 @@ describe("connection", () => {
     expect((await loadRecent(db, "default")).map((x) => [x.id, x.state])).toEqual([["u-1", "complete"]]);
   });
 });
+
+describe("connection rejections", () => {
+  it("reports a socket that closes without opening (e.g. 401), not a dropped one", async () => {
+    let rejected = 0;
+    conn = connect({
+      url: "ws://test/ws",
+      db,
+      WebSocket: MockSocket as unknown as typeof WebSocket,
+      minDelayMs: 1,
+      maxDelayMs: 4,
+      onRejected: () => rejected++,
+    });
+    last().serverDrop(); // refused before the upgrade
+    expect(rejected).toBe(1);
+    await until(() => MockSocket.instances.length === 2, "retry");
+    last().serverOpen();
+    last().serverDrop(); // an open socket dropping is just offline
+    expect(rejected).toBe(1);
+  });
+});

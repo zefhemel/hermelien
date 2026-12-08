@@ -1,0 +1,152 @@
+# Every push to main is tested, built for Linux and macOS, and published as
+# the rolling "edge" prerelease: the tag moves to the new commit and all
+# assets are replaced. Running servers offer it as an update (internal/update).
+name: edge
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # A newer push makes an older build pointless.
+    concurrency:
+      group: edge-build-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install web dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Go vet
+        run: go vet ./...
+
+      # The Hermes recordings are private and not in the repository: the tests
+      # that replay them skip here.
+      - name: Go test
+        run: go test ./...
+
+      - name: Type-check web
+        working-directory: web
+        run: pnpm exec tsc --noEmit -p .
+
+      - name: Web unit tests
+        working-directory: web
+        run: pnpm exec vitest run
+
+      - name: Build web
+        working-directory: web
+        run: pnpm build
+
+      # -tags embedui embeds web/dist (and fails without it); CGO is off, so
+      # every target cross-compiles here.
+      - name: Build binaries
+        env:
+          HERMELIEN_COMMIT: ${{ github.sha }}
+        run: scripts/build-release.sh linux/amd64 linux/arm64 darwin/arm64
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          bin=dist/hermelien-linux-amd64
+          "$bin" --version | tee /dev/stderr | grep -q "^hermelien ${GITHUB_SHA:0:7} "
+          # Serves the embedded app from a directory without web/ next to it.
+          dir=$(mktemp -d)
+          cp "$bin" "$dir/hermelien"
+          cd "$dir"
+          ./hermelien --addr 127.0.0.1:18740 --db "$dir/journal.db" --hermes-bin /bin/false --update-interval 0 >"$dir/log" 2>&1 &
+          pid=$!
+          for _ in $(seq 50); do curl -fs http://127.0.0.1:18740/version.json >/dev/null && break; sleep 0.2; done
+          curl -fsS http://127.0.0.1:18740/ | grep -q '<div id="app">'
+          curl -fsS http://127.0.0.1:18740/sw.js >/dev/null
+          curl -fsS http://127.0.0.1:18740/api/version | grep -q "\"version\":\"${GITHUB_SHA:0:7}\""
+          kill "$pid"
+          wait "$pid" || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # Publishes run one at a time, never cancelled halfway (that could leave
+    # no release); a queued older one is dropped for a newer one.
+    concurrency:
+      group: edge-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries
+          path: dist
+
+      # Builds can finish out of order: only main's current head is published.
+      - name: Check this is still the head of main
+        id: head
+        run: |
+          head=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "main is at $head now; not publishing $GITHUB_SHA"
+            echo "publish=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >>"$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish the edge release
+        if: steps.head.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          short=${GITHUB_SHA:0:7}
+          subject=$(git log -1 --format=%s "$GITHUB_SHA")
+          date=$(git log -1 --format=%cI "$GITHUB_SHA")
+          cat >notes.md <<EOF
+          Rolling build of the latest commit on \`main\`.
+
+          - Commit: ${GITHUB_SHA}
+          - Date: ${date}
+          - ${subject}
+
+          Download the binary for your platform (\`hermelien-<os>-<arch>\`), check it against \`checksums.txt\`, and \`chmod +x\` it. Running servers offer this build as an update.
+          EOF
+          # Replace the release and move the tag: delete both, then create the
+          # release at this commit (gh uploads the assets before publishing it).
+          gh release delete edge --yes --cleanup-tag || true
+          git push origin :refs/tags/edge || true
+          gh release create edge dist/* \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "edge $short" \
+            --notes-file notes.md

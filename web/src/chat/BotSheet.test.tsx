@@ -104,6 +104,21 @@ describe("BotSheet", () => {
   });
 });
 
+describe("BotSheet logout", () => {
+  it("offers Log out only when the server has a login", async () => {
+    const { api } = setup();
+    await flush();
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Log out")).toBe(false);
+    const onLogout = vi.fn();
+    act(() =>
+      render(<BotSheet agentId="default" look={look} online onClose={() => {}} onLogout={onLogout} api={api} />, host),
+    );
+    const btn = [...host.querySelectorAll("button")].find((b) => b.textContent === "Log out")!;
+    act(() => btn.click());
+    expect(onLogout).toHaveBeenCalledOnce();
+  });
+});
+
 describe("changes", () => {
   it("lists the changed fields only", () => {
     expect(changes(settings, { ...settings })).toEqual({});

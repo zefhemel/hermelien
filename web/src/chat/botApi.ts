@@ -1,6 +1,8 @@
 // The bot settings API (internal/server/bots.go). Changes are written to the
 // bot in Hermes itself, so they show in Hermes Desktop too.
 
+import { noteUnauthorized } from "../server";
+
 export interface BotSettings {
   title: string;
   color: string;
@@ -17,6 +19,7 @@ export type BotUpdate = Partial<Pick<BotSettings, "title" | "color" | "shape" | 
 const base = (agentId: string) => `/api/agents/${encodeURIComponent(agentId)}`;
 
 async function failure(res: Response): Promise<Error> {
+  if (res.status === 401) noteUnauthorized();
   try {
     const body = (await res.json()) as { error?: string };
     if (body.error) return new Error(body.error);

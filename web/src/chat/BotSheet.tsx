@@ -33,6 +33,8 @@ export interface BotSheetProps {
   look: Look;
   online: boolean;
   onClose: () => void;
+  /** Logs out of Hermelien; the button only shows when set (the server has a login). */
+  onLogout?: () => void;
   /** For tests. */
   api?: {
     get: typeof getBotSettings;
@@ -58,7 +60,7 @@ export function changes(saved: BotSettings, draft: BotSettings): BotUpdate {
   return u;
 }
 
-export function BotSheet({ agentId, look, online, onClose, api = DEFAULT_API }: BotSheetProps) {
+export function BotSheet({ agentId, look, online, onClose, onLogout, api = DEFAULT_API }: BotSheetProps) {
   const ids = useId();
   // Until the full settings load, start from what the header already knows.
   const initial: BotSettings = {
@@ -271,6 +273,14 @@ export function BotSheet({ agentId, look, online, onClose, api = DEFAULT_API }: 
             <p class="sheet-error" role="alert">
               {error}
             </p>
+          )}
+
+          {onLogout && (
+            <div class="sheet-foot">
+              <button type="button" class="sheet-btn is-quiet is-danger" onClick={onLogout}>
+                Log out
+              </button>
+            </div>
           )}
         </div>
       </div>

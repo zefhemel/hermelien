@@ -59,6 +59,15 @@ export default defineConfig({
       devOptions: { enabled: false }, // `pnpm dev` never registers a service worker
     }),
   ],
+  // `pnpm dev`: the API and the sync WebSocket go to a running Hermelien
+  // server (HERMELIEN_DEV_SERVER, default http://127.0.0.1:8740). Host and
+  // Origin stay the dev server's, so the server sees same-origin requests.
+  server: {
+    proxy: {
+      "/api": { target: process.env.HERMELIEN_DEV_SERVER ?? "http://127.0.0.1:8740" },
+      "/ws": { target: process.env.HERMELIEN_DEV_SERVER ?? "http://127.0.0.1:8740", ws: true },
+    },
+  },
   build: {
     manifest: true, // read by scripts/check-size.mjs
     target: "es2022",

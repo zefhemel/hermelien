@@ -10,6 +10,7 @@ import { Composer } from "./Composer";
 import { Header } from "./Header";
 import { applyTint, lookOf, readLook, saveLook } from "./look";
 import { MessageList, type FetchHistory } from "./MessageList";
+import { UpdateNotice, useServerUpdate, type UpdateApi } from "./UpdateNotice";
 
 /** A downward drag longer than this on the list dismisses the keyboard. */
 export const DISMISS_DRAG_PX = 32;
@@ -22,6 +23,10 @@ export interface ChatViewProps {
   onDraft?: (text: string) => void;
   loadHistory?: FetchHistory;
   onRetry?: (msg: Message) => void;
+  /** Logs out (offered in the bot sheet); unset when the server has no login. */
+  onLogout?: () => void;
+  /** For tests. */
+  updateApi?: UpdateApi;
 }
 
 /** Pure: whether a drag on the list should dismiss the keyboard. */
@@ -29,12 +34,13 @@ export function shouldDismissKeyboard(dy: number, composerFocused: boolean, list
   return composerFocused && listAtBottom && dy > DISMISS_DRAG_PX;
 }
 
-export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, onRetry }: ChatViewProps) {
+export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, onRetry, onLogout, updateApi }: ChatViewProps) {
   const agent = agents.value.get(agentId);
   // Before the agent is known (first launch, no cache), the look saved last time.
   const look = agent ? lookOf(agent) : (readLook() ?? lookOf(undefined));
   const header = useRef<HTMLElement>(null);
   const [editing, setEditing] = useState(false);
+  const update = useServerUpdate(connection.value, updateApi);
 
   useEffect(() => {
     applyTint(look.color);
@@ -91,7 +97,10 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
         status={status.value.get(agentId) ?? ""}
         connection={connection.value}
         onOpen={() => setEditing(true)}
-      />
+        hideStatus={update.phase === "updating"}
+      >
+        <UpdateNotice update={update} connection={connection.value} />
+      </Header>
       <MessageList agentId={agentId} loadHistory={loadHistory} onRetry={onRetry} />
       <Composer onSend={onSend} initialText={initialDraft} onDraft={onDraft} />
       {editing && (
@@ -100,6 +109,7 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
           look={look}
           online={connection.value === "online"}
           onClose={() => setEditing(false)}
+          onLogout={onLogout}
         />
       )}
     </>

@@ -1,9 +1,23 @@
+import { effect } from "@preact/signals";
 import { render } from "preact";
-import { ChatView } from "./chat/ChatView";
+import { ChatView, type ChatViewProps } from "./chat/ChatView";
+import { LOOK_KEY } from "./chat/look";
 import { setHeightStore } from "./chat/heightCache";
 import { installViewport } from "./chat/viewport";
 import { hydrate, liveText, prependHistory, replaceAgents } from "./store/chat";
-import { getAgents, getMeta, loadRecent, openDB, requestPersist, schedulePurge, setMeta, type DB } from "./store/db";
+import { LoginView } from "./LoginView";
+import { fetchSession, logout, needsLogin, session } from "./server";
+import {
+  DB_NAME,
+  getAgents,
+  getMeta,
+  loadRecent,
+  openDB,
+  requestPersist,
+  schedulePurge,
+  setMeta,
+  type DB,
+} from "./store/db";
 import { CACHED_MESSAGES, connect, type Connection } from "./sync/connection";
 import { consumeRestoredDraft, importWithRecovery, setUpdateHooks, startUpdates } from "./update";
 
@@ -39,11 +53,38 @@ function wsURL(): string {
   return `${proto}//${location.host}/ws`;
 }
 
+/** The chat, or the login form while the server wants a login. */
+function App(props: ChatViewProps) {
+  if (needsLogin.value) return <LoginView onLoggedIn={() => location.reload()} />;
+  return <ChatView {...props} onLogout={session.value?.auth ? props.onLogout : undefined} />;
+}
+
+/** Forgets this device's copy of the chat (on logout). */
+async function deleteLocalData(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    try {
+      const req = indexedDB.deleteDatabase(DB_NAME);
+      req.onsuccess = req.onerror = req.onblocked = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+  try {
+    await caches.delete("avatars");
+  } catch {
+    // no Cache API (insecure context)
+  }
+  localStorage.removeItem(LOOK_KEY);
+}
+
 // Boot order: IndexedDB → cached messages → first render → network. The first
 // render never waits on the network.
 async function boot(): Promise<void> {
   const root = document.getElementById("app")!;
   installViewport(root);
+  // Is there a login, and do we have a session? (Not awaited: the first
+  // paint never waits on the network.)
+  void fetchSession();
 
   let db: DB | null = null;
   let agentId = DEFAULT_AGENT;
@@ -83,14 +124,27 @@ async function boot(): Promise<void> {
     streaming: () => liveText.size > 0,
   });
 
+  const onLogout = async () => {
+    try {
+      await logout();
+    } catch {
+      // Offline: the session cookie is cleared server-side next time; still forget locally.
+    }
+    conn?.close();
+    db?.close();
+    await deleteLocalData();
+    location.reload();
+  };
+
   root.textContent = "";
   render(
-    <ChatView
+    <App
       agentId={agentId}
       onSend={onSend}
       onRetry={(m) => conn?.retry(m)}
       initialDraft={draft ?? ""}
       onDraft={onDraft}
+      onLogout={onLogout}
     />,
     root,
   );
@@ -104,10 +158,16 @@ async function boot(): Promise<void> {
     // First paint used the newest few; now bring in the rest of the cache so
     // scrolling back (and the scrollbar) doesn't depend on network paging.
     void loadRecent(cache, agentId, CACHED_MESSAGES).then((all) => prependHistory(agentId, all));
-    conn = connect({ url: wsURL(), db });
+    // A socket that never opens: down, or 401 without a session? Ask.
+    conn = connect({ url: wsURL(), db, onRejected: () => void fetchSession() });
     void requestPersist();
     schedulePurge(db);
   }
+
+  // The server wants a login: stop reconnecting (the login form reloads the app).
+  effect(() => {
+    if (needsLogin.value) conn?.close();
+  });
 
   // QA builds (?qa=1, or built with VITE_QA=1) record viewport, scroll and
   // frame metrics for /debug/metrics. A separate chunk, loaded after the

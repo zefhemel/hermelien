@@ -5,7 +5,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,17 +20,18 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"hermelien/internal/auth"
 	"hermelien/internal/hermes"
 	"hermelien/internal/journal"
 	"hermelien/internal/protocol"
 	"hermelien/internal/translate"
+	"hermelien/internal/update"
 )
 
 // AgentPort is what the server needs from an agent connection
@@ -41,9 +45,13 @@ type AgentPort interface {
 
 // Config configures a Server.
 type Config struct {
-	Addr      string
-	StaticDir string // the built PWA (web/dist), read from disk on every request
-	QA        bool   // enables /debug/metrics
+	Addr string
+	// Static is the built PWA (web/dist): the embedded copy, or os.DirFS of a
+	// directory (read on every request, so a rebuild is live at once).
+	Static fs.FS
+	// StaticDir, when Static is nil, serves this directory (os.DirFS).
+	StaticDir string
+	QA        bool // enables /debug/metrics
 
 	// AgentInfo describes the agents (name, title, avatar) by id. Agents
 	// without an entry are shown by id.
@@ -55,7 +63,14 @@ type Config struct {
 	// OriginPatterns are extra hosts allowed to open /ws cross-origin (see
 	// websocket.AcceptOptions); same-origin is always allowed.
 	OriginPatterns []string
-	Logger         *slog.Logger
+	// Updates serves /api/version and /api/upgrade; nil reports a dev build
+	// and turns upgrades off.
+	Updates *update.Checker
+	// Auth, when set, requires a login session for /ws, /api/* (except
+	// login, logout and session) and /debug/*. The PWA's static files stay
+	// public: the app shell shows the login form.
+	Auth   *auth.Auth
+	Logger *slog.Logger
 }
 
 const (
@@ -84,6 +99,8 @@ type Server struct {
 
 	initSnap protocol.Snapshot
 
+	etags sync.Map // static file name -> ETag (files without a mod time)
+
 	lookMu sync.RWMutex // guards cfg.AgentInfo and cfg.AgentAvatars after startup
 
 	metricsMu sync.Mutex
@@ -99,6 +116,9 @@ func New(cfg Config, agents map[string]AgentPort, j *journal.Journal) *Server {
 	log := cfg.Logger
 	if log == nil {
 		log = slog.Default()
+	}
+	if cfg.Static == nil && cfg.StaticDir != "" {
+		cfg.Static = os.DirFS(cfg.StaticDir)
 	}
 	s := &Server{cfg: cfg, agents: agents, j: j, log: log, hub: newHub(j, log)}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
@@ -116,6 +136,13 @@ func New(cfg Config, agents map[string]AgentPort, j *journal.Journal) *Server {
 	s.mux.HandleFunc("PATCH /api/agents/{id}/settings", s.patchBotSettings)
 	s.mux.HandleFunc("PUT /api/agents/{id}/picture", s.putBotPicture)
 	s.mux.HandleFunc("DELETE /api/agents/{id}/picture", s.putBotPicture)
+	s.mux.HandleFunc("GET /api/session", cfg.Auth.ServeSession)
+	if cfg.Auth != nil {
+		s.mux.HandleFunc("POST /api/login", cfg.Auth.ServeLogin)
+		s.mux.HandleFunc("POST /api/logout", cfg.Auth.ServeLogout)
+	}
+	s.mux.HandleFunc("GET /api/version", s.serveVersion)
+	s.mux.HandleFunc("POST /api/upgrade", s.serveUpgrade)
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found."})
 	})
@@ -133,7 +160,18 @@ func New(cfg Config, agents map[string]AgentPort, j *journal.Journal) *Server {
 }
 
 // ServeHTTP implements http.Handler.
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if unsafeMethod(r.Method) && !s.sameOrigin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Cross-origin request refused."})
+		return
+	}
+	if s.cfg.Auth != nil && needsSession(r.URL.Path) && !s.cfg.Auth.Valid(w, r) {
+		// /ws too: refused before the WebSocket upgrade.
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Log in to Hermelien first."})
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
 
 // Run journals the agents, backfills empty chats from Hermes history, and
 // translates every agent's events into the journal until ctx ends.
@@ -574,9 +612,10 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveFile serves the static file at URL path p and reports whether it
-// existed.
+// existed. Files without a modification time (the embedded copy) get a
+// content-hash ETag instead, so no-cache revalidation still answers 304.
 func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, p string) bool {
-	if s.cfg.StaticDir == "" {
+	if s.cfg.Static == nil {
 		return false
 	}
 	for _, seg := range strings.Split(p, "/") {
@@ -584,7 +623,11 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, p string) boo
 			return false // no dotfiles
 		}
 	}
-	f, err := os.Open(filepath.Join(s.cfg.StaticDir, filepath.FromSlash(p)))
+	name := strings.TrimPrefix(p, "/")
+	if !fs.ValidPath(name) {
+		return false
+	}
+	f, err := s.cfg.Static.Open(name)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			s.log.Warn("static file", "path", p, "err", err)
@@ -595,6 +638,16 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, p string) boo
 	fi, err := f.Stat()
 	if err != nil || fi.IsDir() {
 		return false
+	}
+	var content io.ReadSeeker
+	if rs, ok := f.(io.ReadSeeker); ok {
+		content = rs
+	} else {
+		b, err := io.ReadAll(f)
+		if err != nil {
+			return false
+		}
+		content = bytes.NewReader(b)
 	}
 	h := w.Header()
 	ext := path.Ext(p)
@@ -614,8 +667,33 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, p string) boo
 	default:
 		h.Set("Cache-Control", "public, max-age=86400")
 	}
-	http.ServeContent(w, r, p, fi.ModTime(), f)
+	if fi.ModTime().IsZero() {
+		tag, err := s.etag(name, content)
+		if err != nil {
+			return false
+		}
+		h.Set("ETag", tag)
+	}
+	http.ServeContent(w, r, p, fi.ModTime(), content)
 	return true
+}
+
+// etag returns a strong ETag of a static file's content, hashed once: files
+// without a modification time are the embedded copy, which never changes.
+func (s *Server) etag(name string, content io.ReadSeeker) (string, error) {
+	if v, ok := s.etags.Load(name); ok {
+		return v.(string), nil
+	}
+	sum := sha256.New()
+	if _, err := io.Copy(sum, content); err != nil {
+		return "", err
+	}
+	if _, err := content.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	tag := `"` + hex.EncodeToString(sum.Sum(nil)[:12]) + `"`
+	s.etags.Store(name, tag)
+	return tag, nil
 }
 
 // ---- seeding (perf tests) ----------------------------------------------------
