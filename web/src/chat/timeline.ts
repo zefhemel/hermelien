@@ -1,6 +1,8 @@
 // The chat timeline: messages with prompt and task cards placed among them. A
-// card follows the message it belongs to (after any earlier cards of that
-// message); a card without one goes by time. Cards are rows like messages, so
+// prompt card goes just before the reply it belongs to, so it reads request,
+// question, reply; a task card follows its message (the reply says the work
+// started). Cards of one message keep their time order; a card without a
+// message goes by time. Cards are rows like messages, so
 // they scroll with the conversation and are measured the same way. Checklist
 // turns (task kind "turn") are not cards: the reply's activity line covers
 // them, and they show in Activity only.
@@ -87,6 +89,8 @@ export function buildTimeline(msgs: Message[], prompts: Prompt[], tasks: Task[] 
   const after = new Map<number, (PromptRow | TaskRow)[]>();
   for (const c of cards) {
     let at = c.messageId ? index.get(c.messageId) : undefined;
+    // A prompt goes before its reply, which is after the message before it.
+    if (at !== undefined && c.row.kind === "prompt") at--;
     if (at === undefined) {
       let i = msgs.length - 1;
       while (i >= 0 && ms(msgs[i].createdAt) > c.at) i--;
