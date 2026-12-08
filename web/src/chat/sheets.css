@@ -117,7 +117,7 @@
 /* Sheets (src/chat/Sheet.tsx) and the bot's settings sheet
    (src/chat/BotSheet.tsx): slides up from the bottom on phones, a
    centered card on wide screens. .sheet-btn, .field and .sheet-error
-   stay in index.html (the update card and login use them). */
+   stay in src/shell/content.css (the update card and login use them). */
 .sheet-backdrop {
   position: fixed;
   inset: 0;

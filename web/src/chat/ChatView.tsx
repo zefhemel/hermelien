@@ -1,6 +1,6 @@
 // Chat screen: floating header (the bot's face and name, see Header.tsx), the message list (the
 // only scroller) and the composer, laid out as a column inside the
-// viewport-sized app root (see viewport.ts and index.html). The sheets (bot
+// viewport-sized app root (see viewport.ts and src/shell/chrome.css). The sheets (bot
 // settings, Activity, a task) open over it.
 
 import { useEffect, useRef, useState } from "preact/hooks";

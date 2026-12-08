@@ -1,5 +1,5 @@
 // A sheet with a title and a Done button, in the same shell and styles as
-// the bot sheet (BotSheet.tsx, .sheet-* in index.html): it slides up from the
+// the bot sheet (BotSheet.tsx, .sheet-* in src/shell/content.css): it slides up from the
 // bottom on phones and is a centered card on wide screens. Escape or a tap on
 // the backdrop closes it. Sheets can stack (a task opened from Activity); only
 // the top one reacts to Escape. The head's left and right buttons can be

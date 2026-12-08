@@ -8,7 +8,7 @@
 //
 // In Chromium with the VirtualKeyboard API the keyboard overlays the content
 // instead, and the composer is lifted with `env(keyboard-inset-height)` (see
-// the `.vk` rules in index.html).
+// the `.vk` rules in src/shell/content.css).
 
 import { signal } from "@preact/signals";
 

@@ -1,7 +1,7 @@
 // Height estimates for messages that haven't been laid out yet. Exact heights
 // come from measuring (on screen, or in the background measurer), so these only
 // need to be close: they size the scrollbar and place rows until then. They
-// follow the layout in index.html: 16px/1.4 text, bubbles at most
+// follow the layout in src/shell/chrome.css: 16px/1.4 text, bubbles at most
 // min(92%, 40rem) wide (user min(85%, 40rem)) with 8px/14px padding, 3px row padding, markdown blocks
 // with 0.6em gaps.
 
@@ -103,7 +103,7 @@ export function estimateHeight(msg: Message, listWidth: number): number {
   return chrome + h + Math.max(0, blocks - 1) * BLOCK_GAP;
 }
 
-// Prompt cards (PromptCard.tsx, .prompt-* in index.html): 12px/14px padding,
+// Prompt cards (PromptCard.tsx, .prompt-* in src/shell/content.css): 12px/14px padding,
 // 40px buttons, 13px notes.
 const CARD_PAD_Y = 24;
 const CARD_PAD_X = 28;
@@ -131,7 +131,7 @@ export function estimatePromptHeight(p: Prompt, listWidth: number): number {
   return h + BUTTON_ROW;
 }
 
-// Task cards (TaskCard.tsx, .task-* in index.html): one title line and one
+// Task cards (TaskCard.tsx, .task-* in src/shell/content.css): one title line and one
 // status line, whatever the task's state, so a card keeps its height.
 const TASK_CARD = 10 * 2 + BORDER + 21 + 4 + 18;
 

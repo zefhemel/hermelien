@@ -1,6 +1,6 @@
 /* Prompt cards in the timeline (src/chat/PromptCard.tsx): approvals,
    questions and "do this on the computer". The title-only fallback
-   (.prompt-card, .prompt-title) stays in index.html. */
+   (.prompt-card, .prompt-title) stays in src/shell/content.css. */
 .prompt-card.is-cautious {
   border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
 }
@@ -222,7 +222,7 @@
   }
 }
 /* Task cards in the timeline (src/chat/TaskCard.tsx). The title-only
-   fallback (.task-card, .task-head, .task-title) stays in index.html. */
+   fallback (.task-card, .task-head, .task-title) stays in src/shell/content.css. */
 .task-time {
   flex: none;
   font-size: 13px;

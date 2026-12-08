@@ -1,5 +1,6 @@
 /// <reference types="vitest/config" />
 import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import preact from "@preact/preset-vite";
 import { defineConfig, type Plugin } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
@@ -20,6 +21,33 @@ function buildId(): string {
 }
 
 const BUILD_ID = buildId();
+
+// index.html's critical CSS lives in src/shell/ (one file would pass 1000
+// lines) and is inlined at %HERMELIEN_SHELL_CSS% before Vite reads the page,
+// indented as if written there, so the built page is the same as inline CSS.
+const SHELL_CSS = ["src/shell/chrome.css", "src/shell/content.css"];
+
+function shellCssPlugin(): Plugin {
+  const marker = /^( *)%HERMELIEN_SHELL_CSS%$/m;
+  return {
+    name: "hermelien-shell-css",
+    transformIndexHtml: {
+      order: "pre",
+      handler(html) {
+        return html.replace(marker, (_, indent: string) =>
+          SHELL_CSS.map((f) => readFileSync(new URL(f, import.meta.url), "utf8").replace(/\n$/, ""))
+            .join("\n")
+            .split("\n")
+            .map((line) => (line ? indent + line : line))
+            .join("\n"),
+        );
+      },
+    },
+    handleHotUpdate({ file, server }) {
+      if (SHELL_CSS.some((f) => file.endsWith(f))) server.ws.send({ type: "full-reload" });
+    },
+  };
+}
 
 function buildIdPlugin(): Plugin {
   return {
@@ -43,6 +71,7 @@ export default defineConfig({
   },
   plugins: [
     preact(),
+    shellCssPlugin(),
     buildIdPlugin(),
     VitePWA({
       strategies: "injectManifest",
