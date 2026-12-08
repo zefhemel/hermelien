@@ -72,6 +72,12 @@ type Config struct {
 	// OriginPatterns are extra hosts allowed to open /ws cross-origin (see
 	// websocket.AcceptOptions); same-origin is always allowed.
 	OriginPatterns []string
+	// AllowedHosts are extra Host header patterns (path.Match, with or
+	// without a port) this server answers to. Loopback names, IP literals,
+	// *.localhost, *.ts.net (Tailscale Serve) and OriginPatterns always are;
+	// any other Host is refused, so a hostile page whose name rebinds to
+	// 127.0.0.1 can't talk to the server (DNS rebinding).
+	AllowedHosts []string
 	// Updates serves /api/version and /api/upgrade; nil reports a dev build
 	// and turns upgrades off.
 	Updates *update.Checker
@@ -184,6 +190,10 @@ func New(cfg Config, agents map[string]AgentPort, j *journal.Journal) *Server {
 
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !s.hostAllowed(r.Host) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Unknown host."})
+		return
+	}
 	if unsafeMethod(r.Method) && !s.sameOrigin(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Cross-origin request refused."})
 		return
@@ -300,11 +310,18 @@ func (s *Server) pump(ctx context.Context, agentID string, port AgentPort) {
 			return
 		}
 		if ev.Kind == hermes.KindResync {
-			s.log.Warn("hermes events may have been missed; replies in flight complete on their next event", "agent", agentID)
+			s.log.Warn("hermes events may have been missed; reconciling with the transcript", "agent", agentID)
+			s.reconcileLater(agentID, port, s.gapAt(agentID, nil))
 			continue
+		}
+		if ev.Kind == hermes.KindOpenPrompts && ev.Gap {
+			// The first resume since start, or one after a resync: what
+			// happened in between was not replayed.
+			s.reconcileLater(agentID, port, s.gapAt(agentID, &ev))
 		}
 		rt.mu.Lock()
 		evs, live := rt.tr.Apply(ev)
+		evs = s.dropKnownUserMessages(evs)
 		if len(evs) > 0 {
 			if _, err := s.hub.append(evs...); err != nil {
 				s.log.Error("journal append failed", "agent", agentID, "err", err)
@@ -315,6 +332,193 @@ func (s *Server) pump(ctx context.Context, agentID string, port AgentPort) {
 		}
 		rt.mu.Unlock()
 	}
+}
+
+// reconcileMessages is how many of the latest transcript messages a
+// reconcile reads.
+const reconcileMessages = 50
+
+// gap is what was known when events went missing (see reconcile).
+type gap struct {
+	// open are the replies streaming at the gap.
+	open []translate.OpenTurn
+	// resumed: the session's state at the resume after the gap (nil for a
+	// resync without a resume).
+	resumed *hermes.Event
+}
+
+// gapAt captures the replies streaming at a gap; call it from pump, before
+// later events close them.
+func (s *Server) gapAt(agentID string, resumed *hermes.Event) gap {
+	return gap{open: s.rt[agentID].tr.OpenTurns(), resumed: resumed}
+}
+
+// reconcileLater runs reconcile in the background (it reads the transcript
+// from Hermes, so it must not hold up the event pump), one at a time per
+// agent.
+func (s *Server) reconcileLater(agentID string, port AgentPort, g gap) {
+	rt := s.rt[agentID]
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		rt.reconcileMu.Lock()
+		defer rt.reconcileMu.Unlock()
+		s.reconcile(s.ctx, agentID, port, g)
+	}()
+}
+
+// reconcile brings the journal up to date with the Bot Chat's transcript
+// after events were missed (the replay ring moved on, the replay epoch
+// changed, Hermelien was not running): docs/hermes-protocol-notes.md row 7,
+// "refetch via session.transcript instead of replaying".
+//
+//   - A reply that was streaming at the gap and is finished in the
+//     transcript (a newer assistant message that starts with what streamed)
+//     completes with its final text. One the session no longer runs nor
+//     queues, and that the transcript lacks, fails.
+//   - The transcript is read as turns: a user message and the assistant
+//     messages after it. A user message the journal lacks (a prompt typed
+//     in Hermes Desktop or the CLI during the gap) is journaled, under its
+//     transcript id, with its replies. So are the replies of a journaled
+//     prompt that has no finished reply in the journal (its reply came
+//     during the gap). Replies of a turn the journal has are not: the
+//     transcript splits a reply around its tool calls, the journal does not.
+func (s *Server) reconcile(ctx context.Context, agentID string, port AgentPort, g gap) {
+	if !s.hasMessagesFor(agentID) {
+		return // an empty chat is backfilled instead
+	}
+	hctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	raw, err := port.History(hctx, "", reconcileMessages)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("reconciling with the transcript failed", "agent", agentID, "err", err)
+		}
+		return
+	}
+	rows := translate.FromHistory(agentID, raw)
+	used := make([]bool, len(rows))
+
+	rt := s.rt[agentID]
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	var events []protocol.Event
+	pending := map[string]bool{}
+	if g.resumed != nil {
+		for _, adm := range g.resumed.Pending {
+			pending[adm] = true
+		}
+	}
+	for _, t := range g.open {
+		if pending[t.AdmissionID] {
+			continue // still running or queued: its events keep coming
+		}
+		found := -1
+		prefix := strings.TrimSpace(t.Text)
+		for i, m := range rows {
+			if !used[i] && m.Role == protocol.RoleAgent && !m.CreatedAt.Before(t.CreatedAt.Add(-2*time.Second)) &&
+				strings.HasPrefix(strings.TrimSpace(m.Text), prefix) {
+				found = i
+				break
+			}
+		}
+		switch {
+		case found >= 0:
+			used[found] = true
+			events = append(events, rt.tr.Settle(t.AdmissionID, rows[found].Text)...)
+		case g.resumed != nil:
+			events = append(events, rt.tr.Abandon(t.AdmissionID)...)
+		}
+	}
+	// Journal the settled replies first: they count as the journal's below.
+	s.journalLocked(agentID, events)
+	n := len(events)
+	events = nil
+
+	snap, err := s.j.Snapshot(snapshotPerAgent)
+	if err != nil {
+		s.log.Error("reading the journal failed", "err", err)
+		return
+	}
+	var users, replies []time.Time // journaled, by CreatedAt
+	for _, m := range snap.Messages {
+		if m.AgentID != agentID {
+			continue
+		}
+		switch {
+		case m.Role == protocol.RoleUser:
+			users = append(users, m.CreatedAt)
+		case m.State != protocol.StateStreaming:
+			replies = append(replies, m.CreatedAt)
+		}
+	}
+	// answered reports whether a finished reply is journaled after the user
+	// message journaled at u and before the next journaled user message.
+	answered := func(u time.Time) bool {
+		next := time.Time{}
+		for _, t := range users {
+			if t.After(u) && (next.IsZero() || t.Before(next)) {
+				next = t
+			}
+		}
+		for _, t := range replies {
+			if !t.Before(u) && (next.IsZero() || t.Before(next)) {
+				return true
+			}
+		}
+		return false
+	}
+	known := false // the current turn's replies are journaled
+	inTurn := false
+	for i, m := range rows {
+		if m.Role == protocol.RoleUser {
+			inTurn = true
+			id := m.ID
+			if m.ClientID != "" {
+				if as := s.hub.journaledAs(m.ClientID); as != "" {
+					id = as
+				}
+			}
+			at, ok := s.hub.messageTime(id)
+			if !ok {
+				events = append(events, protocol.MessageUpserted(m))
+				known = false
+				continue
+			}
+			known = answered(at)
+			continue
+		}
+		// An assistant message older than the window's first prompt
+		// belongs to a turn the journal had long before the gap.
+		if used[i] || !inTurn || known || s.hub.hasMessage(m.ID) || s.hub.knownReply(agentID, m.Text) {
+			continue
+		}
+		events = append(events, protocol.MessageUpserted(m))
+	}
+	s.journalLocked(agentID, events)
+	if n += len(events); n > 0 {
+		s.log.Info("reconciled the chat with the transcript", "agent", agentID, "events", n)
+	}
+}
+
+// dropKnownUserMessages drops user messages already journaled: the
+// translator reports every prompt Hermes lists as pending, Hermelien's own
+// sends too, which were journaled (under the same id) before they were
+// submitted.
+func (s *Server) dropKnownUserMessages(evs []protocol.Event) []protocol.Event {
+	out := evs[:0]
+	for _, e := range evs {
+		if e.Type == protocol.TypeMessageUpserted {
+			if v, err := e.Decode(); err == nil {
+				if m, ok := v.(protocol.Message); ok && m.Role == protocol.RoleUser &&
+					(s.hub.hasMessage(m.ID) || (m.ClientID != "" && s.hub.journaledAs(m.ClientID) != "")) {
+					continue
+				}
+			}
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // backfill journals the latest Bot Chat messages of an agent whose chat is

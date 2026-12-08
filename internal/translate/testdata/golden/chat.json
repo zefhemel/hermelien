@@ -1,5 +1,25 @@
 [
   {
+    "kind": "session.info",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:28",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "u:94cb32b547196040ae1aa3011c6959cc",
+          "agentId": "default",
+          "clientId": "94cb32b547196040ae1aa3011c6959cc",
+          "role": "user",
+          "text": "Reply with exactly: pong",
+          "state": "complete",
+          "createdAt": "2026-12-08T09:00:00Z"
+        }
+      }
+    ]
+  },
+  {
     "kind": "message.start",
     "cursor": "0c1f723a040445d4befb3011b5c354d9:29",
     "events": [

@@ -22,6 +22,10 @@
 //     after that answer are sent, up to the next recorded request or answer.
 //     So a recorded turn that waited for an answer waits for it on replay.
 //     Answers are listed by Responses.
+//   - A prompt.submit whose submission_id differs from the recorded one maps
+//     the recorded id to the caller's in every frame sent after it (the
+//     pending input's input_id), so the replayed turn belongs to the
+//     caller's prompt, as with the real gateway.
 //   - Otherwise (out of order, or past the script's end) the script does not
 //     advance: gateway.ping answers {"ok":true}; any other method that has a
 //     recorded response anywhere in the loaded recordings gets the first such
@@ -33,6 +37,7 @@ package fakegw
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -98,10 +103,11 @@ type rpcFrame struct {
 // step is one recorded client frame (a request, or the answer to a server
 // request) and the inbound frames that followed it.
 type step struct {
-	method string // "" for an answer to a server request
-	id     string // recorded request id (normalized)
-	t      int64
-	after  []recLine
+	method     string // "" for an answer to a server request
+	id         string // recorded request id (normalized)
+	submission string // recorded params.submission_id (prompt.submit)
+	t          int64
+	after      []recLine
 }
 
 // script is one recorded connection.
@@ -178,7 +184,7 @@ func (s *Server) load(path string) error {
 		switch l.Dir {
 		case "out":
 			id := idKey(fr.ID)
-			cur.steps = append(cur.steps, step{method: fr.Method, id: id, t: l.TMs})
+			cur.steps = append(cur.steps, step{method: fr.Method, id: id, t: l.TMs, submission: submissionID(fr.Params)})
 			if fr.Method != "" {
 				pendingMethod[l.Conn][id] = fr.Method
 			}
@@ -394,6 +400,9 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 		if pos < len(sc.steps) && sc.steps[pos].method == req.Method {
 			st := sc.steps[pos]
 			pos++
+			if mine := submissionID(req.Params); st.submission != "" && mine != "" && mine != st.submission {
+				c.subst = append(c.subst, [2][]byte{[]byte(strconv.Quote(st.submission)), []byte(strconv.Quote(mine))})
+			}
 			if !c.send(st.t, st.after, st.id, req.ID) {
 				return
 			}
@@ -422,6 +431,16 @@ type conn struct {
 	ws    *websocket.Conn
 	ctx   context.Context
 	speed float64
+	subst [][2][]byte // recorded → caller's submission ids, JSON-quoted
+}
+
+// submissionID is params.submission_id ("" if none).
+func submissionID(params json.RawMessage) string {
+	var p struct {
+		SubmissionID string `json:"submission_id"`
+	}
+	_ = json.Unmarshal(params, &p)
+	return p.SubmissionID
 }
 
 // send replays frames, pacing them by the recorded gaps (scaled by speed)
@@ -445,6 +464,9 @@ func (c *conn) send(base int64, frames []recLine, recID string, callerID json.Ra
 			if json.Unmarshal(l.Frame, &fr) == nil && fr.Method == "" && len(fr.ID) > 0 && idKey(fr.ID) == recID {
 				out = withID(l.Frame, callerID)
 			}
+		}
+		for _, r := range c.subst {
+			out = bytes.ReplaceAll(out, r[0], r[1])
 		}
 		if !c.write(out) {
 			return false

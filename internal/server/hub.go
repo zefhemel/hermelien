@@ -1,7 +1,9 @@
 package server
 
 import (
+	"hash/fnv"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf16"
@@ -42,6 +44,12 @@ type hub struct {
 	sends map[string]*sendState
 	// statuses is each agent's latest journaled status line.
 	statuses map[string]string
+	// agentTexts holds a hash of every finished agent reply's text, per
+	// agent, and lastDone when the newest one was journaled (or, from the
+	// journal at load, created): a reconcile with the transcript after a
+	// gap recognizes replies it already has (see Server.reconcile).
+	agentTexts map[string]map[uint64]bool
+	lastDone   map[string]time.Time
 }
 
 type streamState struct {
@@ -74,7 +82,32 @@ func newHub(j *journal.Journal, log *slog.Logger) *hub {
 		agentMsgs: map[string]int{},
 		sends:     map[string]*sendState{},
 		statuses:  map[string]string{},
+
+		agentTexts: map[string]map[uint64]bool{},
+		lastDone:   map[string]time.Time{},
 	}
+}
+
+func textHash(s string) uint64 {
+	h := fnv.New64a()
+	h.Write([]byte(strings.TrimSpace(s)))
+	return h.Sum64()
+}
+
+// knownReply reports whether a finished agent reply with this text is
+// journaled for agentID.
+func (h *hub) knownReply(agentID, text string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.agentTexts[agentID][textHash(text)]
+}
+
+// lastReplyAt is when agentID's newest finished reply was journaled (zero if
+// none).
+func (h *hub) lastReplyAt(agentID string) time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.lastDone[agentID]
 }
 
 // status is an agent's latest status line.
@@ -93,13 +126,13 @@ func (h *hub) load() (protocol.Snapshot, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, m := range snap.Messages {
-		h.indexMessage(m)
+		h.indexMessage(m, m.CreatedAt)
 	}
 	return snap, nil
 }
 
-// indexMessage records a journaled message. Callers hold mu.
-func (h *hub) indexMessage(m protocol.Message) {
+// indexMessage records a journaled message, journaled at at. Callers hold mu.
+func (h *hub) indexMessage(m protocol.Message, at time.Time) {
 	if _, seen := h.msgTimes[m.ID]; !seen {
 		h.agentMsgs[m.AgentID]++
 	}
@@ -108,6 +141,17 @@ func (h *hub) indexMessage(m protocol.Message) {
 		delete(h.streaming, m.ID)
 	} else if h.streaming[m.ID] == nil {
 		h.streaming[m.ID] = &streamState{agentID: m.AgentID}
+	}
+	if m.Role == protocol.RoleAgent && m.State != protocol.StateStreaming {
+		if h.agentTexts[m.AgentID] == nil {
+			h.agentTexts[m.AgentID] = map[uint64]bool{}
+		}
+		if m.Text != "" {
+			h.agentTexts[m.AgentID][textHash(m.Text)] = true
+		}
+		if at.After(h.lastDone[m.AgentID]) {
+			h.lastDone[m.AgentID] = at
+		}
 	}
 	if m.Role == protocol.RoleUser && m.ClientID != "" {
 		st := h.sends[m.ClientID]
@@ -143,7 +187,7 @@ func (h *hub) appendLocked(events ...protocol.Event) ([]protocol.Event, error) {
 		}
 		switch d := v.(type) {
 		case protocol.Message:
-			h.indexMessage(d)
+			h.indexMessage(d, time.Now())
 		case protocol.Status:
 			h.statuses[e.AgentID] = d.Status
 		case protocol.Agent:

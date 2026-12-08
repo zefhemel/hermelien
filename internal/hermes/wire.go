@@ -60,6 +60,9 @@ type sessionResumeResult struct {
 	LastSequence    int64  `json:"last_sequence"`
 	ReplayEpoch     string `json:"replay_epoch"`
 	Running         bool   `json:"running"`
+	Pending         []struct {
+		AdmissionID string `json:"admission_id"`
+	} `json:"pending"`
 
 	ExecutionGeneration json.RawMessage   `json:"execution_generation"`
 	Prompts             []json.RawMessage `json:"prompts"`       // open controls, shaped like their events' payloads

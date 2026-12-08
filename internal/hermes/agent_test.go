@@ -341,14 +341,27 @@ func TestAgentReconnectReplaysWithoutDuplicates(t *testing.T) {
 		want = append(want, cursor(seq))
 	}
 	var gotCursors []string
+	var resumes []hermes.Event
 	for _, e := range got {
 		if e.Kind == hermes.KindOpenPrompts {
+			resumes = append(resumes, e)
 			continue // synthetic, after each resume
 		}
 		gotCursors = append(gotCursors, e.Cursor)
 	}
 	if strings.Join(gotCursors, " ") != strings.Join(want, " ") {
 		t.Errorf("cursors =\n%v\nwant\n%v", gotCursors, want)
+	}
+
+	// The first resume after start is a gap (whatever happened while
+	// Hermelien was down was never replayed); the replayed reconnect is not.
+	if len(resumes) < 1 || !resumes[0].Gap {
+		t.Errorf("first resume: %+v, want Gap", resumes)
+	}
+	for _, r := range resumes[1:] {
+		if r.Gap {
+			t.Errorf("replayed reconnect reported a gap: %+v", r)
+		}
 	}
 
 	since := requests(s, "session.events.since")
@@ -383,6 +396,8 @@ func TestAgentReconnectReplaysWithoutDuplicates(t *testing.T) {
 		case e := <-a.Events():
 			if e.Kind != hermes.KindOpenPrompts {
 				t.Errorf("unexpected extra event %s %s", e.Kind, e.Cursor)
+			} else if e.Gap {
+				t.Errorf("replayed reconnect reported a gap: %+v", e)
 			}
 			continue
 		case <-quiet:

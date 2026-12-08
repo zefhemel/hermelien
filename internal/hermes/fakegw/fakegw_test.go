@@ -429,3 +429,43 @@ func TestClarifyRecordingReplaysForOneAnswerEach(t *testing.T) {
 		t.Fatalf("questions = %d, want 2", questions)
 	}
 }
+
+// A prompt.submit with another submission_id than the recording's gets its
+// own id back in what follows (session.info lists it as the pending input),
+// as the real gateway would: a replayed turn belongs to the caller's prompt.
+func TestFakeRewritesSubmissionID(t *testing.T) {
+	s := New(rectest.Path(t, chatRec))
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c := dial(t, ctx, s)
+	<-c.Notifications()
+	for _, call := range recordedCalls(t, rectest.Path(t, chatRec), 1) {
+		params := call.Params
+		if call.Method == "prompt.submit" {
+			var p map[string]any
+			if err := json.Unmarshal(params, &p); err != nil {
+				t.Fatal(err)
+			}
+			p["submission_id"] = "mine-123"
+			params, _ = json.Marshal(p)
+		}
+		if err := c.Call(ctx, call.Method, params, nil); err != nil {
+			t.Fatalf("%s: %v", call.Method, err)
+		}
+	}
+	frames := collectUntil(t, ctx, c, "message.complete")
+	saw := false
+	for _, f := range frames {
+		if f.Type != "session.info" {
+			continue
+		}
+		if strings.Contains(string(f.Payload), `"input_id":"94cb32b547196040ae1aa3011c6959cc"`) {
+			t.Fatalf("recorded submission id leaked: %s", f.Payload)
+		}
+		saw = saw || strings.Contains(string(f.Payload), `"input_id":"mine-123"`)
+	}
+	if !saw {
+		t.Fatal("no session.info with the caller's input id")
+	}
+}

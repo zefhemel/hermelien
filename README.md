@@ -65,6 +65,7 @@ A flag on the command line wins over the environment.
 | `--update-repo` | `zefhemel/hermelien` | GitHub repository with the edge release. |
 | `--update-api` | `https://api.github.com` | GitHub API base URL. |
 | `--allow-origin` | | Comma-separated extra hosts allowed to open `/ws` and call the API cross-origin. |
+| `--allow-host` | | Comma-separated extra host names the server answers to. Loopback names, IP addresses and `*.ts.net` always work; requests for any other `Host` are refused (DNS rebinding). |
 | `--static` | (built in) | Serve the web app from this directory instead (development). |
 | `--qa` | `false` | Enable the QA endpoints (`/debug/*`) used by the performance tests. |
 | `--hermes` | | `fake:<recording.jsonl>,…` replays recordings instead of using Hermes (tests). |

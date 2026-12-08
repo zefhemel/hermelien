@@ -43,9 +43,10 @@ const (
 // agentRT is one agent's translator and the lock that keeps its journal
 // writes in order.
 type agentRT struct {
-	mu   sync.Mutex
-	tr   *translate.Translator
-	kick chan struct{} // asks refreshTasks for an early refresh
+	mu          sync.Mutex
+	reconcileMu sync.Mutex // one reconcile at a time (server.go)
+	tr          *translate.Translator
+	kick        chan struct{} // asks refreshTasks for an early refresh
 }
 
 func newAgentRT(agentID string) *agentRT {

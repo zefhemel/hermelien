@@ -75,6 +75,7 @@ func run() error {
 	qa := flag.Bool("qa", false, "enable QA endpoints (/debug/metrics)")
 	hermesMode := flag.String("hermes", "", `"" for the real install, or "fake:<recording.jsonl>[,<recording.jsonl>…]" to replay recordings`)
 	seed := flag.Int("seed-messages", 0, "journal N synthetic messages (perf tests; --hermes=fake only)")
+	hosts := flag.String("allow-host", "", "comma-separated extra host names this server answers to (loopback names, IP addresses and *.ts.net always work; any other Host header is refused)")
 	origins := flag.String("allow-origin", "", "comma-separated extra hosts allowed to open /ws and call the API cross-origin (e.g. a Vite dev server)")
 	updateEvery := flag.Duration("update-interval", 6*time.Hour, "how often to check GitHub for a newer edge build (also at startup); 0 turns checks off")
 	updateAPI := flag.String("update-api", update.DefaultAPI, "GitHub API base URL for update checks")
@@ -182,6 +183,7 @@ func run() error {
 		AgentAvatars:   avatars,
 		Bots:           bots,
 		OriginPatterns: extra,
+		AllowedHosts:   splitList(*hosts),
 		Updates:        updates,
 		Auth:           login,
 		Logger:         log,
@@ -350,4 +352,15 @@ func compactLoop(ctx context.Context, log *slog.Logger, j *journal.Journal) {
 		case <-t.C:
 		}
 	}
+}
+
+// splitList splits a comma-separated flag value, dropping blanks.
+func splitList(v string) []string {
+	var out []string
+	for _, p := range strings.Split(v, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

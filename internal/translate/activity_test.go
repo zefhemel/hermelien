@@ -17,7 +17,7 @@ func toolEvent(kind, adm, payload string) hermes.Event {
 // step, running while it runs and done (with its duration) at the end.
 func TestTranslateToolsRecording(t *testing.T) {
 	steps, events, live := run(newTest(), recordedEvents(t, "tools.jsonl"))
-	msgs := messages(t, events)
+	msgs := agentMessages(t, events)
 	if len(msgs) < 4 {
 		t.Fatalf("want start, tool start, tool complete and complete upserts, got %d", len(msgs))
 	}

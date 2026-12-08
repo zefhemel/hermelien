@@ -237,6 +237,18 @@ func liveText(t *testing.T, live []protocol.Live, id string) string {
 	return string(utf16.Decode(cur))
 }
 
+// agentMessages is messages without the user's.
+func agentMessages(t *testing.T, events []protocol.Event) []protocol.Message {
+	t.Helper()
+	var out []protocol.Message
+	for _, m := range messages(t, events) {
+		if m.Role == protocol.RoleAgent {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 func checkTurn(t *testing.T, events []protocol.Event, live []protocol.Live, wantText string) {
 	t.Helper()
 	for _, e := range events {
@@ -247,9 +259,13 @@ func checkTurn(t *testing.T, events []protocol.Event, live []protocol.Live, want
 			t.Errorf("AgentID = %q", e.AgentID)
 		}
 	}
-	msgs := messages(t, events)
+	// The prompt (pending in session.info) is the user's message, once.
+	if users := len(messages(t, events)) - len(agentMessages(t, events)); users != 1 {
+		t.Errorf("want 1 user message (the prompt), got %d", users)
+	}
+	msgs := agentMessages(t, events)
 	if len(msgs) != 2 {
-		t.Fatalf("want 2 message.upserted (streaming, complete), got %d: %+v", len(msgs), msgs)
+		t.Fatalf("want 2 agent message.upserted (streaming, complete), got %d: %+v", len(msgs), msgs)
 	}
 	start, done := msgs[0], msgs[1]
 	if start.State != protocol.StateStreaming || done.State != protocol.StateComplete {
@@ -451,5 +467,68 @@ func TestFromHistory(t *testing.T) {
 	}
 	if UserMessageID("c-1") == MessageIDForAdmission("c-1") {
 		t.Error("user and agent message ids collide")
+	}
+}
+
+// A prompt typed into the Bot Chat from another client (Hermes Desktop, the
+// CLI) shows up as a user message: session.info lists it as pending, with its
+// text and input id, before its reply starts. Once only; automation turns
+// (wake-ups) are not user messages.
+func TestTranslateOtherClientsPromptBecomesUserMessage(t *testing.T) {
+	tr := newTest()
+	info := func(running bool, pending string) hermes.Event {
+		return hermes.Event{AgentID: "default", Kind: "session.info", Payload: json.RawMessage(
+			fmt.Sprintf(`{"running":%v,"pending":[%s]}`, running, pending))}
+	}
+	queued := `{"admission_id":"D","input_id":"desk-1","status":"queued","automation":false,"display_kind":null,"text":"What's the weather?"}`
+	wake := `{"admission_id":"W","input_id":"wake-1","status":"queued","automation":true,"display_kind":"process_complete","text":"[process finished]"}`
+	evs, _ := tr.Apply(info(false, queued+","+wake))
+	msgs := messages(t, evs)
+	if len(msgs) != 1 {
+		t.Fatalf("messages %+v", msgs)
+	}
+	m := msgs[0]
+	if m.ID != UserMessageID("desk-1") || m.ClientID != "desk-1" || m.Role != protocol.RoleUser ||
+		m.Text != "What's the weather?" || m.State != protocol.StateComplete || !m.CreatedAt.Equal(fixedNow) {
+		t.Fatalf("user message %+v", m)
+	}
+	// Listed again (started): nothing new.
+	started := strings.Replace(queued, `"queued"`, `"started"`, 1)
+	if evs, _ := tr.Apply(info(true, started)); len(messages(t, evs)) != 0 {
+		t.Errorf("repeat produced %v", evs)
+	}
+}
+
+// After a gap (events missed), the server settles turns that are still open
+// from the transcript: a completed one gets its final text, one the session
+// no longer runs fails.
+func TestTranslateSettleAndAbandonOpenTurns(t *testing.T) {
+	tr := newTest()
+	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "E", Payload: json.RawMessage(`{}`)})
+	tr.Apply(delta("E", "Half a rep", 0, 0))
+	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "F", Payload: json.RawMessage(`{}`)})
+	open := tr.OpenTurns()
+	if len(open) != 2 || open[0].AdmissionID != "E" || open[0].Text != "Half a rep" || !open[0].CreatedAt.Equal(fixedNow) {
+		t.Fatalf("open turns %+v", open)
+	}
+	evs := tr.Settle("E", "Half a reply, then the rest.")
+	msgs := messages(t, evs)
+	if len(msgs) != 1 || msgs[0].ID != MessageIDForAdmission("E") || msgs[0].State != protocol.StateComplete || msgs[0].Text != "Half a reply, then the rest." {
+		t.Fatalf("settled %+v", msgs)
+	}
+	evs = tr.Abandon("F")
+	msgs = messages(t, evs)
+	if len(msgs) != 1 || msgs[0].State != protocol.StateFailed {
+		t.Fatalf("abandoned %+v", msgs)
+	}
+	if got := statuses(t, evs); len(got) != 1 || got[0] != "" {
+		t.Errorf("statuses %q, want idle once no turn is open", got)
+	}
+	if len(tr.OpenTurns()) != 0 || len(tr.Settle("E", "x")) != 0 || len(tr.Abandon("nope")) != 0 {
+		t.Error("settling a closed or unknown turn did something")
+	}
+	// A late event of a settled turn changes nothing.
+	if evs, live := tr.Apply(delta("E", "more", 0, 10)); len(evs) != 0 || len(live) != 0 {
+		t.Errorf("late delta: %v %v", evs, live)
 	}
 }

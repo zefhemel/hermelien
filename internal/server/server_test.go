@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"hermelien/internal/hermes/fakegw"
 	"hermelien/internal/journal"
 	"hermelien/internal/protocol"
+	"hermelien/internal/translate"
 
 	"hermelien/internal/rectest"
 )
@@ -416,9 +418,11 @@ func TestLateJoinerGetsStreamingTextSoFar(t *testing.T) {
 // events. (The fake gateway cannot page transcripts: its fallback answer for
 // a cursored session.transcript is the recorded first page, with reset.)
 type stubPort struct {
+	mu      sync.Mutex // guards rows once the server runs
 	rows    []hermes.RawMessage
 	events  chan hermes.Event
 	submit  func(key string) error // nil: succeed
+	hang    bool                   // Submit waits for its context to end
 	submits atomic.Int32
 }
 
@@ -437,8 +441,12 @@ func newStubPort(n int, base time.Time) *stubPort {
 	return p
 }
 
-func (p *stubPort) Submit(_ context.Context, _ string, key string) error {
+func (p *stubPort) Submit(ctx context.Context, _ string, key string) error {
 	p.submits.Add(1)
+	if p.hang {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if p.submit != nil {
 		return p.submit(key)
 	}
@@ -462,6 +470,8 @@ func (p *stubPort) StopProcess(context.Context, string) error { return hermes.Er
 func (p *stubPort) StopTurn(context.Context, int64) error     { return hermes.ErrNotConnected }
 func (p *stubPort) BotChatID() string                         { return "stub" }
 func (p *stubPort) History(_ context.Context, before string, limit int) ([]hermes.RawMessage, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	end := len(p.rows)
 	if before != "" {
 		end = -1
@@ -869,4 +879,264 @@ func TestPingGetsPong(t *testing.T) {
 	c := e.dial()
 	c.send(protocol.PingFrame{})
 	c.until(func(f any) bool { _, ok := f.(protocol.PongFrame); return ok })
+}
+
+// A send still waiting for Hermes when the server stops never reached it: it
+// must not stay "sent". It is journaled failed, so the user can retry it after
+// the restart (and a retry of its clientId is submitted again).
+func TestSendInFlightAtShutdownIsMarkedFailed(t *testing.T) {
+	port := newStubPort(0, time.Now())
+	port.hang = true
+	j := openJournal(t)
+	srv := New(Config{StaticDir: t.TempDir()}, map[string]AgentPort{"default": port}, j)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { srv.Run(ctx); close(done) }()
+	hs := httptest.NewServer(srv)
+	defer hs.Close()
+	tctx, tcancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer tcancel()
+	c := dialClient(t, tctx, hs.URL)
+	c.send(protocol.HelloFrame{Cursor: 0})
+	c.until(isEvents)
+	c.send(protocol.SendFrame{ClientID: "s1", AgentID: "default", Text: "ping"})
+	c.until(func(f any) bool { _, ok := f.(protocol.AckFrame); return ok })
+	for port.submits.Load() == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	hs.CloseClientConnections()
+	cancel()
+	<-done
+	snap, err := j.Snapshot(-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got protocol.Message
+	for _, m := range snap.Messages {
+		if m.ID == "u:s1" {
+			got = m
+		}
+	}
+	if got.State != protocol.StateFailed {
+		t.Fatalf("message after shutdown: %+v, want failed", got)
+	}
+
+	// After a restart the client's retry is submitted again.
+	port2 := newStubPort(0, time.Now())
+	e := newStubEnv(t, port2, func(j2 *journal.Journal) {
+		if _, err := j2.Append(protocol.MessageUpserted(got)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	c2 := e.dial()
+	c2.send(protocol.HelloFrame{Cursor: 0})
+	c2.until(isEvents)
+	c2.send(protocol.SendFrame{ClientID: "s1", AgentID: "default", Text: "ping"})
+	c2.until(func(f any) bool { _, ok := f.(protocol.AckFrame); return ok })
+	deadline := time.Now().Add(5 * time.Second)
+	for port2.submits.Load() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("retry after restart submitted %d times, want 1", port2.submits.Load())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A prompt typed into the Bot Chat from Hermes Desktop or the CLI is
+// journaled as a user message (from session.info's pending list). Hermelien's
+// own sends, journaled before they are submitted, are not journaled twice.
+func TestOtherClientsPromptIsJournaledOnce(t *testing.T) {
+	port := newStubPort(0, time.Now())
+	e := newStubEnv(t, port, nil)
+	c := e.dial()
+	c.send(protocol.HelloFrame{Cursor: 0})
+	c.until(isEvents)
+	c.send(protocol.SendFrame{ClientID: "own-1", AgentID: "default", Text: "mine"})
+	c.until(func(f any) bool { _, ok := f.(protocol.AckFrame); return ok })
+	info := func(pending string) hermes.Event {
+		return hermes.Event{AgentID: "default", Kind: "session.info", Cursor: "e:" + pending[:9],
+			Payload: json.RawMessage(`{"running":false,"pending":[` + pending + `]}`)}
+	}
+	port.events <- info(`{"admission_id":"A1","input_id":"own-1","status":"queued","automation":false,"text":"mine"}`)
+	port.events <- info(`{"admission_id":"A2","input_id":"desk-1","status":"queued","automation":false,"text":"from desktop"}`)
+	c.until(func(f any) bool {
+		for _, m := range messagesIn(f) {
+			if m.ID == "u:desk-1" && m.Role == protocol.RoleUser && m.Text == "from desktop" {
+				return true
+			}
+		}
+		return false
+	})
+	evs, _, err := e.j.Since(0, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, ev := range evs {
+		if v, err := ev.Decode(); err == nil {
+			if m, ok := v.(protocol.Message); ok && m.ID == "u:own-1" {
+				n++
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("own send journaled %d times, want 1", n)
+	}
+}
+
+// reconcileEnv journals a known chat (a backfilled exchange), then lets the
+// stub agent report a resume after a gap with the given transcript.
+func reconcileEnv(t *testing.T, rows []hermes.RawMessage) (*env, *stubPort) {
+	t.Helper()
+	port := newStubPort(0, time.Now())
+	port.rows = rows
+	e := newStubEnv(t, port, func(j *journal.Journal) {
+		for _, m := range translate.FromHistory("default", rows[:2]) {
+			if _, err := j.Append(protocol.MessageUpserted(m)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	return e, port
+}
+
+func journalMessages(t *testing.T, j *journal.Journal) []protocol.Message {
+	t.Helper()
+	snap, err := j.Snapshot(-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap.Messages
+}
+
+func waitMessages(t *testing.T, j *journal.Journal, ok func([]protocol.Message) bool) []protocol.Message {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ms := journalMessages(t, j)
+		if ok(ms) {
+			return ms
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("journal never got there: %+v", ms)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func byID(ms []protocol.Message) map[string]protocol.Message {
+	out := map[string]protocol.Message{}
+	for _, m := range ms {
+		out[m.ID] = m
+	}
+	return out
+}
+
+// Hermelien was down (or the replay ring moved on) while the Bot Chat went
+// on in Hermes Desktop: the next resume reports a gap, and what the
+// transcript has that the journal lacks is journaled, once.
+func TestGapIsReconciledFromTranscript(t *testing.T) {
+	base := time.Now().Add(-time.Hour)
+	rows := []hermes.RawMessage{
+		{ID: "1", Role: "user", Text: "hi", CreatedAt: base, SubmissionID: "old"},
+		{ID: "2", Role: "assistant", Text: "hello", CreatedAt: base.Add(time.Second)},
+		{ID: "3", Role: "user", Text: "from desktop", CreatedAt: base.Add(time.Minute), SubmissionID: "desk-9"},
+		{ID: "4", Role: "assistant", Text: "desktop reply", CreatedAt: base.Add(time.Minute + time.Second)},
+	}
+	e, port := reconcileEnv(t, rows)
+	port.events <- hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Gap: true}
+	ms := waitMessages(t, e.j, func(ms []protocol.Message) bool { return len(ms) >= 4 })
+	got := byID(ms)
+	if got["r:3"].Text != "from desktop" || got["r:4"].Text != "desktop reply" || len(ms) != 4 {
+		t.Fatalf("journal %+v", ms)
+	}
+	// Another gap: nothing new, nothing twice.
+	port.events <- hermes.Event{AgentID: "default", Kind: hermes.KindResync}
+	time.Sleep(200 * time.Millisecond)
+	if n := len(journalMessages(t, e.j)); n != 4 {
+		t.Fatalf("journal has %d messages after a second reconcile, want 4", n)
+	}
+}
+
+// A reply was streaming when events were lost (the gateway restarted, the
+// replay ring moved on): its message.complete never arrives. The transcript
+// has the finished reply, so it completes with the full text (not failed,
+// not shown twice); a reply the session dropped fails.
+func TestGapSettlesRepliesStillStreaming(t *testing.T) {
+	base := time.Now().Add(-time.Hour)
+	rows := []hermes.RawMessage{
+		{ID: "1", Role: "user", Text: "hi", CreatedAt: base, SubmissionID: "old"},
+		{ID: "2", Role: "assistant", Text: "hello", CreatedAt: base.Add(time.Second)},
+	}
+	e, port := reconcileEnv(t, rows)
+	start := func(adm string) {
+		port.events <- hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: adm, Cursor: "e:s" + adm, Payload: json.RawMessage(`{}`)}
+	}
+	start("A")
+	port.events <- hermes.Event{AgentID: "default", Kind: "message.delta", AdmissionID: "A", Cursor: "e:dA",
+		Payload: json.RawMessage(`{"text":"Half a rep","segment":0,"offset":0}`)}
+	start("B")
+	waitMessages(t, e.j, func(ms []protocol.Message) bool { return byID(ms)["a:B"].ID != "" })
+	port.mu.Lock()
+	port.rows = append(port.rows, hermes.RawMessage{ID: "3", Role: "assistant", Text: "Half a reply, finished.", CreatedAt: time.Now().Add(time.Second)})
+	port.mu.Unlock()
+	port.events <- hermes.Event{AgentID: "default", Kind: hermes.KindResync}
+	port.events <- hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Gap: true, Running: false}
+	ms := waitMessages(t, e.j, func(ms []protocol.Message) bool {
+		g := byID(ms)
+		return g["a:A"].State == protocol.StateComplete && g["a:B"].State == protocol.StateFailed
+	})
+	g := byID(ms)
+	if g["a:A"].Text != "Half a reply, finished." {
+		t.Errorf("settled reply %+v", g["a:A"])
+	}
+	if _, dup := g["r:3"]; dup {
+		t.Errorf("the settled reply was journaled twice: %+v", ms)
+	}
+	if st := e.srv.hub.status("default"); st != "" {
+		t.Errorf("status %q after every reply ended, want idle", st)
+	}
+}
+
+// The transcript splits a reply around its tool calls ("Let me check.", then
+// the answer); the journal has it as one message: not journaled again. A
+// prompt the journal has without a reply (sent just before the gap) gets
+// the reply from the transcript.
+func TestGapKeepsKnownTurnsAndFillsMissingReplies(t *testing.T) {
+	base := time.Now().Add(-time.Hour)
+	rows := []hermes.RawMessage{
+		{ID: "1", Role: "user", Text: "hi", CreatedAt: base, SubmissionID: "old"},
+		{ID: "2", Role: "assistant", Text: "hello", CreatedAt: base.Add(time.Second)},
+		{ID: "3", Role: "user", Text: "what time is it?", CreatedAt: base.Add(time.Minute), SubmissionID: "c-live"},
+		{ID: "4", Role: "assistant", Text: "Let me check.", CreatedAt: base.Add(time.Minute + time.Second)},
+		{ID: "5", Role: "assistant", Text: "It is noon.", CreatedAt: base.Add(time.Minute + 3*time.Second)},
+		{ID: "6", Role: "user", Text: "thanks", CreatedAt: base.Add(2 * time.Minute), SubmissionID: "c-gap"},
+		{ID: "7", Role: "assistant", Text: "You're welcome.", CreatedAt: base.Add(2*time.Minute + time.Second)},
+	}
+	port := newStubPort(0, time.Now())
+	port.rows = rows
+	at := func(d time.Duration) time.Time { return base.Add(d).Add(500 * time.Millisecond) }
+	e := newStubEnv(t, port, func(j *journal.Journal) {
+		for _, m := range translate.FromHistory("default", rows[:2]) {
+			j.Append(protocol.MessageUpserted(m))
+		}
+		for _, m := range []protocol.Message{
+			{ID: "u:c-live", AgentID: "default", ClientID: "c-live", Role: protocol.RoleUser, Text: "what time is it?", State: protocol.StateComplete, CreatedAt: at(time.Minute - time.Second)},
+			{ID: "a:x", AgentID: "default", Role: protocol.RoleAgent, Text: "Let me check.\n\nIt is noon.", State: protocol.StateComplete, CreatedAt: at(time.Minute)},
+			{ID: "u:c-gap", AgentID: "default", ClientID: "c-gap", Role: protocol.RoleUser, Text: "thanks", State: protocol.StateComplete, CreatedAt: at(2*time.Minute - time.Second)},
+		} {
+			j.Append(protocol.MessageUpserted(m))
+		}
+	})
+	port.events <- hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Gap: true}
+	ms := waitMessages(t, e.j, func(ms []protocol.Message) bool { return byID(ms)["r:7"].ID != "" })
+	time.Sleep(100 * time.Millisecond)
+	ms = journalMessages(t, e.j)
+	var ids []string
+	for _, m := range ms {
+		ids = append(ids, m.ID)
+	}
+	if got := strings.Join(ids, " "); got != "r:1 r:2 u:c-live a:x u:c-gap r:7" {
+		t.Fatalf("journal %s", got)
+	}
 }

@@ -37,6 +37,16 @@ type Event struct {
 	Prompts []OpenPrompt
 	// Request is the server request to show (KindServerRequest only).
 	Request OpenPrompt
+
+	// The session's state at a resume (KindOpenPrompts only). Gap is set
+	// when events may be missing before it: the first resume since the
+	// agent started (nothing replays what happened while it was down) or
+	// one after a resync. Running and Pending (admission ids) say which
+	// turns the session still runs or queues; a consumer reconciles the
+	// rest with History.
+	Gap     bool
+	Running bool
+	Pending []string
 }
 
 // RawMessage is one chat bubble of the Bot Chat transcript.
@@ -102,6 +112,9 @@ type Agent struct {
 	epoch    string
 	lastSeq  int64
 	lastFill time.Time
+	// gap: events may have been missed since the last resume (set at start
+	// and by resync; reported and cleared by the next resume).
+	gap bool
 }
 
 // NewAgent returns an agent for profile id. dial is called for every
@@ -123,6 +136,7 @@ func NewAgent(id string, dial func(ctx context.Context, mode AttachMode) (*Conn,
 		pages:            map[string]string{},
 		multi:            map[string]bool{},
 		cancelled:        map[string]bool{},
+		gap:              true,
 	}
 }
 
@@ -355,7 +369,17 @@ func (a *Agent) setup(ctx context.Context, c *Conn) error {
 	for _, p := range open {
 		a.rememberQuestions(p)
 	}
-	a.emit(ctx, Event{AgentID: a.id, Kind: KindOpenPrompts, Generation: jsonInt(res.ExecutionGeneration), Prompts: open})
+	var pending []string
+	for _, p := range res.Pending {
+		if p.AdmissionID != "" {
+			pending = append(pending, p.AdmissionID)
+		}
+	}
+	a.emit(ctx, Event{
+		AgentID: a.id, Kind: KindOpenPrompts, Generation: jsonInt(res.ExecutionGeneration), Prompts: open,
+		Gap: a.gap, Running: res.Running, Pending: pending,
+	})
+	a.gap = false
 	return nil
 }
 
@@ -439,6 +463,7 @@ func (a *Agent) replay(ctx context.Context, c *Conn, gapFill bool) error {
 // epoch means "take the position from the next resume".
 func (a *Agent) resync(ctx context.Context, epoch string, seq int64) {
 	a.epoch, a.lastSeq = epoch, seq
+	a.gap = true
 	a.emit(ctx, Event{AgentID: a.id, Kind: KindResync})
 }
 

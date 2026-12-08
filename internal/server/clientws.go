@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -242,13 +241,13 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 			s.hub.finishSend(f.ClientID, sendDone)
 			return
 		}
-		if errors.Is(s.ctx.Err(), context.Canceled) {
-			// Shutting down: leave the message as sent; a client retry
-			// after restart is deduplicated by Hermes.
-			s.hub.finishSend(f.ClientID, sendFailed)
-			return
+		// Failed, or the server is shutting down before Hermes took it: it
+		// must not stay "sent". Journaled failed, the user can retry it (also
+		// after a restart); a retry of the clientId is submitted again, and
+		// Hermes admits a submission_id once, so it never runs twice.
+		if s.ctx.Err() == nil {
+			s.log.Warn("hermes submit failed", "agent", f.AgentID, "err", err)
 		}
-		s.log.Warn("hermes submit failed", "agent", f.AgentID, "err", err)
 		msg.State = protocol.StateFailed
 		if _, err := s.hub.append(protocol.MessageUpserted(msg)); err != nil {
 			s.log.Error("journal failed message", "err", err)

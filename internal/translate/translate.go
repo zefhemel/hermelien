@@ -9,6 +9,7 @@ package translate
 
 import (
 	"encoding/json"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -76,6 +77,9 @@ type Translator struct {
 	prompts     map[string]*promptEntry // by prompt id ("p:…")
 	promptOrder []string                // closed prompts, oldest first (bounds the map)
 
+	inputs     map[string]bool // input ids already turned into user messages
+	inputOrder []string        // oldest first (bounds the map)
+
 	tasks     map[string]*taskEntry // by task id ("t:…")
 	taskOrder []string              // every task, oldest first (iteration order; bounds ended ones)
 }
@@ -95,6 +99,7 @@ func New(agentID string) *Translator {
 		now:      time.Now,
 		turns:    map[string]*turn{},
 		finished: map[string]bool{},
+		inputs:   map[string]bool{},
 		prompts:  map[string]*promptEntry{},
 		tasks:    map[string]*taskEntry{},
 	}
@@ -131,9 +136,16 @@ const maxDetail = 120
 type sessionInfoPayload struct {
 	Running *bool `json:"running"`
 	Pending *[]struct {
-		AdmissionID string `json:"admission_id"`
+		AdmissionID string  `json:"admission_id"`
+		InputID     string  `json:"input_id"`
+		Text        string  `json:"text"`
+		Automation  bool    `json:"automation"`
+		DisplayKind *string `json:"display_kind"`
 	} `json:"pending"`
 }
+
+// prompts remembered so a user message is emitted once per input id.
+const inputMemory = 1000
 
 // Apply translates one Hermes event. Returned events have Seq 0; the journal
 // assigns it. Unknown, irrelevant or malformed events yield nothing.
@@ -231,13 +243,20 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 		// completed (interrupted, crashed), is closed as failed. Partial
 		// session.info payloads (no running/pending) say nothing about it.
 		var p sessionInfoPayload
-		if json.Unmarshal(e.Payload, &p) != nil || p.Running == nil || *p.Running || p.Pending == nil || len(t.turns) == 0 {
+		if json.Unmarshal(e.Payload, &p) != nil {
 			return nil, nil
+		}
+		// A prompt from any client, Hermelien's own included (the server
+		// drops those: they are journaled already, under the same id).
+		events = append(events, t.userPrompts(p)...)
+		if p.Running == nil || *p.Running || p.Pending == nil || len(t.turns) == 0 {
+			return events, nil
 		}
 		pending := map[string]bool{}
 		for _, a := range *p.Pending {
 			pending[a.AdmissionID] = true
 		}
+		closed := false
 		for adm, tr := range t.turns {
 			if pending[adm] {
 				continue
@@ -245,8 +264,9 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 			tr.msg.State = protocol.StateFailed
 			events = append(events, t.close(adm))
 			events = append(events, t.endTurnTask(adm, true)...)
+			closed = true
 		}
-		if len(events) > 0 && len(t.turns) == 0 {
+		if closed && len(t.turns) == 0 {
 			events = t.setStatus(events, StatusIdle)
 		}
 
@@ -261,6 +281,100 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 	// agent.step, session.usage, subagent.thinking/progress/text,
 	// global change events, hermes.KindResync and anything unknown: nothing.
 	return events, live
+}
+
+// userPrompts turns the prompts session.info lists as pending into user
+// messages, once per input id: a prompt typed into the Bot Chat from another
+// client (Hermes Desktop, the CLI) shows up in Hermelien too. Its id is
+// UserMessageID(input id), the id Hermelien gives its own sends (their input
+// id is the clientId). Automation turns (wake-ups after background work) are
+// not user messages, as in the transcript.
+func (t *Translator) userPrompts(p sessionInfoPayload) []protocol.Event {
+	if p.Pending == nil {
+		return nil
+	}
+	var events []protocol.Event
+	for _, q := range *p.Pending {
+		if q.InputID == "" || strings.TrimSpace(q.Text) == "" || q.Automation || (q.DisplayKind != nil && *q.DisplayKind != "") || t.inputs[q.InputID] {
+			continue
+		}
+		t.inputs[q.InputID] = true
+		t.inputOrder = append(t.inputOrder, q.InputID)
+		if len(t.inputOrder) > inputMemory {
+			delete(t.inputs, t.inputOrder[0])
+			t.inputOrder = t.inputOrder[1:]
+		}
+		events = append(events, protocol.MessageUpserted(protocol.Message{
+			ID:        UserMessageID(q.InputID),
+			AgentID:   t.agentID,
+			ClientID:  q.InputID,
+			Role:      protocol.RoleUser,
+			Text:      q.Text,
+			State:     protocol.StateComplete,
+			CreatedAt: t.now().UTC(),
+		}))
+	}
+	return events
+}
+
+// OpenTurn is a reply still streaming (see OpenTurns).
+type OpenTurn struct {
+	AdmissionID string
+	Text        string // streamed so far
+	CreatedAt   time.Time
+}
+
+// OpenTurns lists the replies still streaming, oldest first.
+func (t *Translator) OpenTurns() []OpenTurn {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]OpenTurn, 0, len(t.turns))
+	for adm, tr := range t.turns {
+		out = append(out, OpenTurn{AdmissionID: adm, Text: tr.msg.Text, CreatedAt: tr.msg.CreatedAt})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].AdmissionID < out[j].AdmissionID
+	})
+	return out
+}
+
+// Settle completes a reply still streaming with its final text, found in the
+// transcript after its message.complete was missed (a gap). Nothing if the
+// turn is not open.
+func (t *Translator) Settle(admissionID, text string) []protocol.Event {
+	return t.finish(admissionID, text, false)
+}
+
+// Abandon fails a reply still streaming that the session no longer runs nor
+// queues and that the transcript does not have (it was interrupted while
+// events were missed). Nothing if the turn is not open.
+func (t *Translator) Abandon(admissionID string) []protocol.Event {
+	return t.finish(admissionID, "", true)
+}
+
+func (t *Translator) finish(admissionID, text string, failed bool) []protocol.Event {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	tr := t.turns[admissionID]
+	if tr == nil {
+		return nil
+	}
+	if text != "" {
+		tr.msg.Text = text
+	}
+	tr.msg.State = protocol.StateComplete
+	if failed {
+		tr.msg.State = protocol.StateFailed
+	}
+	events := []protocol.Event{t.close(admissionID)}
+	events = append(events, t.endTurnTask(admissionID, failed)...)
+	if len(t.turns) == 0 {
+		events = t.setStatus(events, StatusIdle)
+	}
+	return events
 }
 
 // open starts tracking a turn and returns its first (streaming) upsert.

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -48,6 +49,36 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 	for _, p := range s.cfg.OriginPatterns {
 		if ok, _ := path.Match(strings.ToLower(p), host); ok {
 			return true
+		}
+	}
+	return false
+}
+
+// hostAllowed reports whether the server answers to this Host header (see
+// Config.AllowedHosts). An IP literal can't be rebound, so any is fine; a
+// name must be a loopback or Tailscale one, or configured.
+func (s *Server) hostAllowed(hostport string) bool {
+	h := strings.ToLower(hostport)
+	name := h
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		name = host
+	}
+	name = strings.TrimSuffix(strings.Trim(name, "[]"), ".")
+	if name == "" {
+		return false
+	}
+	if net.ParseIP(name) != nil || name == "localhost" || strings.HasSuffix(name, ".localhost") || strings.HasSuffix(name, ".ts.net") {
+		return true
+	}
+	for _, list := range [][]string{s.cfg.AllowedHosts, s.cfg.OriginPatterns} {
+		for _, p := range list {
+			p = strings.ToLower(p)
+			if ok, _ := path.Match(p, h); ok {
+				return true
+			}
+			if ok, _ := path.Match(p, name); ok {
+				return true
+			}
 		}
 	}
 	return false
