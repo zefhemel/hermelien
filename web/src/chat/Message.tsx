@@ -21,9 +21,6 @@ export interface MessageProps {
   onRetry?: (msg: ChatMessage) => void;
 }
 
-/** Id prefix of the placeholder row shown while waiting for a reply to start. */
-export const TYPING_ID_PREFIX = "typing:";
-
 const reducedMotion = () =>
   typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -169,6 +166,12 @@ function TypingDots() {
   );
 }
 
+/** The placeholder shown while waiting for a reply to start. It animates in. */
+export function Typing({ agentId }: { agentId: string }) {
+  const line = thinkingLine(agentId);
+  return <div class="msg msg-agent appear">{line ? <Thinking line={line} /> : <TypingDots />}</div>;
+}
+
 /**
  * Renders a reply chunk by chunk (splitBlocks), reusing the HTML of chunks
  * that did not change: a growing reply re-parses only its end.
@@ -200,13 +203,8 @@ export function Message({ msg, onRetry }: MessageProps) {
   );
   const html = useMemo(() => (isAgent && !blocks ? renderMarkdown(text) : ""), [isAgent, text, blocks]);
   const failed = msg.state === "failed";
-  // Animate in once: messages sent from this device, and the typing placeholder.
-  const [appear] = useState(
-    () =>
-      msg.id.startsWith(TYPING_ID_PREFIX) ||
-      freshIds.delete(msg.id) ||
-      (msg.clientId ? freshIds.delete(msg.clientId) : false),
-  );
+  // Animate in once: messages sent from this device.
+  const [appear] = useState(() => freshIds.delete(msg.id) || (msg.clientId ? freshIds.delete(msg.clientId) : false));
   const cls = `bubble bubble-${msg.role} is-${msg.state}`;
   const streaming = isAgent && msg.state === "streaming";
   const step = streaming ? currentStep(msg.activity, text !== "") : undefined;

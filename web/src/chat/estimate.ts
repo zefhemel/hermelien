@@ -6,6 +6,7 @@
 // with 0.6em gaps.
 
 import type { Message, Prompt, Task } from "../protocol";
+import type { Item } from "./timeline";
 
 const LINE = 22.4; // 16px × 1.4
 const CODE_LINE = 20;
@@ -137,6 +138,23 @@ const TASK_CARD = 10 * 2 + BORDER + 21 + 4 + 18;
 /** Estimated row height (px) of a task card. */
 export function estimateTaskHeight(_t: Task): number {
   return ROW_PAD + TASK_CARD;
+}
+
+// The typing placeholder: an empty agent bubble (as estimateHeight has it).
+const TYPING = ROW_PAD + BUBBLE_PAD_Y + BORDER + LINE;
+
+/** Estimated row height (px) of a timeline row in a list `listWidth` wide. */
+export function estimateItem(i: Item, listWidth: number): number {
+  switch (i.kind) {
+    case "message":
+      return estimateHeight(i.msg, listWidth);
+    case "typing":
+      return TYPING;
+    case "prompt":
+      return estimatePromptHeight(i.prompt, listWidth);
+    case "task":
+      return estimateTaskHeight(i.task);
+  }
 }
 
 /**

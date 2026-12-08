@@ -33,11 +33,11 @@ import { noteUnauthorized } from "../server";
 import { answerPrompt } from "../sync/actions";
 import { consumeRestoredAnchor, provideScrollAnchor } from "../update";
 import { ConnectionContext } from "./ConnectionContext";
-import { Calibration, estimateHeight, estimatePromptHeight, estimateTaskHeight } from "./estimate";
+import { Calibration, estimateItem } from "./estimate";
 import { loadHeights, saveHeights } from "./heightCache";
-import { Message as MessageView, TYPING_ID_PREFIX } from "./Message";
+import { Message as MessageView, Typing } from "./Message";
 import { cardModule, loadCards } from "./lazyCards";
-import { buildTimeline, calibrationKey, isCardRow, isPromptRow, isTaskRow, lastShown, type Item } from "./timeline";
+import { buildTimeline, calibrationKey, growsAtEnd, lastShown, rowKey, settled, type Item } from "./timeline";
 import { Virtualizer, type Range } from "./virtualizer";
 
 const PAGE = 50;
@@ -220,10 +220,7 @@ function rawEstimate(s: ListState, m: Item): number {
   const w = s.width > 0 ? s.width : 360;
   const hit = estimates.get(m);
   if (hit && hit.w === w) return hit.h;
-  let h: number;
-  if (isPromptRow(m)) h = estimatePromptHeight(m.prompt, w);
-  else if (isTaskRow(m)) h = estimateTaskHeight(m.task);
-  else h = estimateHeight(m, w);
+  const h = estimateItem(m, w);
   estimates.set(m, { w, h });
   return h;
 }
@@ -249,21 +246,24 @@ function syncCount(s: ListState, list: Item[]): void {
   // Older messages prepended: the previous first message moved down.
   let prepended = 0;
   if (old.length > 0 && list.length > old.length) {
-    const at = list.findIndex((m) => m.id === old[0].id);
+    const first = rowKey(old[0]);
+    const at = list.findIndex((m) => rowKey(m) === first);
     if (at > 0) prepended = at;
   }
   s.grewAtEnd = old.length > 0 && prepended === 0;
-  s.index = new Map(list.map((m, i) => [m.id, i]));
+  s.index = new Map(list.map((m, i) => [rowKey(m), i]));
   const v = s.v;
   // The user just sent from here: bring them back to the bottom to see it.
-  const known = new Set(old.map((m) => m.id));
-  const sentNow = list.some((m) => m.role === "user" && m.state === "sending" && !known.has(m.id));
+  const known = new Set(old.map(rowKey));
+  const sentNow = list.some(
+    (m) => m.kind === "message" && m.msg.role === "user" && m.msg.state === "sending" && !known.has(m.msg.id),
+  );
   v.batch(() => {
     v.setCount(list.length, { prepended });
     // Indexes can shift for reasons other than a prepend (an optimistic copy
     // replaced by the server's): re-apply known heights by id.
     for (let i = 0; i < list.length; i++) {
-      const h = s.heights.get(list[i].id);
+      const h = s.heights.get(rowKey(list[i]));
       if (h === undefined) v.clearMeasured(i);
       else v.setMeasured(i, h);
     }
@@ -283,7 +283,7 @@ function savedAnchor(s: ListState): SavedAnchor | null {
   if (s.v.stickToBottom) return null;
   const a = s.v.anchor();
   const m = s.synced[a.index];
-  return m ? { agentId: s.agentId, id: m.id, offset: a.offsetFromViewportBottom } : null;
+  return m ? { agentId: s.agentId, id: rowKey(m), offset: a.offsetFromViewportBottom } : null;
 }
 
 /**
@@ -299,14 +299,14 @@ function markPinned(el: HTMLElement, s: ListState): void {
 function recordHeight(s: ListState, id: string, h: number): void {
   const i = s.index.get(id);
   const m = i === undefined ? undefined : s.synced[i];
-  if (m && !s.heights.has(id) && !id.startsWith(TYPING_ID_PREFIX) && m.state !== "streaming") {
+  // A row still growing is not its final height: no calibration from it.
+  if (m && !s.heights.has(id) && !growsAtEnd(m)) {
     if (s.calib.observe(calibrationKey(m), rawEstimate(s, m), h)) s.v.estimatesChanged();
   }
   s.heights.set(id, h);
   // A reply streaming in grows at its end: if the user has scrolled up into
   // it, its top (what they are reading) stays put (S11).
-  const growing = !!m && (m.state === "streaming" || id.startsWith(TYPING_ID_PREFIX));
-  if (i !== undefined) s.v.setMeasured(i, h, { grewAtEnd: growing });
+  if (i !== undefined) s.v.setMeasured(i, h, { grewAtEnd: !!m && growsAtEnd(m) });
 }
 
 /** Horizontal and vertical padding of the scroller, which is outside the virtualizer's coordinates. */
@@ -320,29 +320,17 @@ function paddings(el: HTMLElement): { x: number; y: number; left: string; right:
   };
 }
 
-/** The placeholder row shown after the user's message until the reply starts. */
-function typingRow(agentId: string, after: Message): Message {
-  return {
-    id: TYPING_ID_PREFIX + agentId,
-    agentId,
-    role: "agent",
-    text: "",
-    state: "streaming",
-    createdAt: after.createdAt,
-  };
-}
-
 const noOpen = () => {};
 
 function Row({ m, onRetry, onOpenTask }: { m: Item; onRetry?: (msg: Message) => void; onOpenTask?: (t: Task) => void }) {
   const conn = useContext(ConnectionContext);
-  if (isTaskRow(m)) {
+  if (m.kind === "task") {
     const t = m.task;
     const mod = cardModule.value;
     if (!mod) void loadCards().catch(() => {});
     const open = onOpenTask ? () => onOpenTask(t) : noOpen;
     return (
-      <div class="row row-card" data-id={m.id}>
+      <div class="row row-card" data-id={rowKey(m)}>
         {mod ? (
           <mod.TaskCard task={t} onOpen={open} />
         ) : (
@@ -355,12 +343,12 @@ function Row({ m, onRetry, onOpenTask }: { m: Item; onRetry?: (msg: Message) => 
       </div>
     );
   }
-  if (isPromptRow(m)) {
+  if (m.kind === "prompt") {
     const p = m.prompt;
     const mod = cardModule.value;
     if (!mod) void loadCards().catch(() => {});
     return (
-      <div class="row row-card" data-id={m.id}>
+      <div class="row row-card" data-id={rowKey(m)}>
         {mod ? (
           <mod.PromptCard prompt={p} online={connection.value === "online"} onAnswer={(a) => answerPrompt(conn, p, a)} />
         ) : (
@@ -371,9 +359,16 @@ function Row({ m, onRetry, onOpenTask }: { m: Item; onRetry?: (msg: Message) => 
       </div>
     );
   }
+  if (m.kind === "typing") {
+    return (
+      <div class="row row-agent" data-id={rowKey(m)}>
+        <Typing agentId={m.agentId} />
+      </div>
+    );
+  }
   return (
-    <div class={`row row-${m.role}`} data-id={m.id}>
-      <MessageView msg={m} onRetry={onRetry} />
+    <div class={`row row-${m.msg.role}`} data-id={m.msg.id}>
+      <MessageView msg={m.msg} onRetry={onRetry} />
     </div>
   );
 }
@@ -400,10 +395,9 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
     (waiting || Date.now() - typingFor.current.since < TYPING_HOLD_MS);
   const cards = prompts(agentId).value;
   const work = tasks(agentId).value;
-  const timeline = useMemo(() => buildTimeline(base, cards, work), [base, cards, work]);
-  const list = useMemo<Item[]>(
-    () => (showTyping ? [...timeline, typingRow(agentId, last)] : timeline),
-    [timeline, showTyping, agentId, last],
+  const list = useMemo(
+    () => buildTimeline(base, cards, work, showTyping ? agentId : undefined),
+    [base, cards, work, showTyping, agentId],
   );
 
   const stateRef = useRef<ListState | null>(null);
@@ -550,12 +544,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
   const persist = useCallback(() => {
     const st = stateRef.current;
     if (!st) return;
-    saveHeights(
-      st.agentId,
-      st.cacheWidth,
-      st.synced.map((m) => m.id),
-      st.heights,
-    );
+    saveHeights(st.agentId, st.cacheWidth, st.synced, st.heights);
   }, []);
 
   /**
@@ -589,7 +578,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
           render(
             <>
               {batch.map((m) => (
-                <Row key={m.id} m={m} />
+                <Row key={rowKey(m)} m={m} />
               ))}
             </>,
             box,
@@ -690,7 +679,8 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
       if (!st) return;
       let viewportChanged = false;
       let lastGrew = false;
-      const lastId = st.synced[st.synced.length - 1]?.id;
+      const lastRow = st.synced[st.synced.length - 1];
+      const lastId = lastRow && rowKey(lastRow);
       st.v.batch(() => {
         // A new width first: it drops the heights measured at the old width,
         // so the rows measured below (at the new width, in this same
@@ -901,7 +891,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!jumpTo || !el) return;
-    const cardId = (m: Item) => (isPromptRow(m) ? m.prompt.id : isTaskRow(m) ? m.task.id : "");
+    const cardId = (m: Item) => (m.kind === "prompt" ? m.prompt.id : m.kind === "task" ? m.task.id : "");
     const i = s.synced.findIndex((m) => cardId(m) === jumpTo.id);
     if (i < 0) return;
     stopFollow(false);
@@ -912,7 +902,8 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
     if (!isAway) setUnread(false);
     restore("snap");
     const raf = requestAnimationFrame(() => {
-      const id = s.synced[i]?.id;
+      const item = s.synced[i];
+      const id = item && rowKey(item);
       const row = id ? content.current?.querySelector<HTMLElement>(`:scope > [data-id="${CSS.escape(id)}"]`) : null;
       if (!row) return;
       row.classList.remove("is-flash");
@@ -937,7 +928,12 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
           <div class="list-pad" style={{ height: `${r.padTop}px` }} aria-hidden="true" />
           {list.slice(r.start, r.end).map((m) => (
             // Keyed by clientId so the optimistic bubble and the server's copy are one row.
-            <Row key={m.clientId || m.id} m={m} onRetry={onRetry} onOpenTask={onOpenTask} />
+            <Row
+              key={(m.kind === "message" && m.msg.clientId) || rowKey(m)}
+              m={m}
+              onRetry={onRetry}
+              onOpenTask={onOpenTask}
+            />
           ))}
           <div class="list-pad" style={{ height: `${r.padBottom}px` }} aria-hidden="true" />
         </div>
@@ -969,11 +965,9 @@ function nextUnmeasured(s: ListState, n: number): Item[] {
     return (
       !!m &&
       !s.v.isMeasured(i) &&
-      m.state !== "streaming" &&
-      m.state !== "sending" &&
-      !m.id.startsWith(TYPING_ID_PREFIX) &&
+      settled(m) &&
       // A card's placeholder isn't its height.
-      !(isCardRow(m) && !cardModule.value)
+      !((m.kind === "prompt" || m.kind === "task") && !cardModule.value)
     );
   };
   let up = s.rendered.start - 1;

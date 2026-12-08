@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Message, Prompt } from "../protocol";
-import { Calibration, estimateHeight, estimatePromptHeight, estimateTaskHeight } from "./estimate";
+import { Calibration, estimateHeight, estimateItem, estimatePromptHeight, estimateTaskHeight } from "./estimate";
 import { task } from "./testTask";
 
 const m = (role: "user" | "agent", text: string): Message => ({
@@ -102,5 +102,32 @@ describe("estimateTaskHeight", () => {
     expect(h).toBeGreaterThan(50);
     expect(h).toBeLessThan(90);
     expect(estimateTaskHeight(task({ state: "done", summary: "A long summary ".repeat(20) }))).toBe(h);
+  });
+});
+
+describe("estimateItem", () => {
+  it("estimates each row kind as its own estimate does", () => {
+    const msg = m("agent", "hello there");
+    expect(estimateItem({ kind: "message", msg }, 375)).toBe(estimateHeight(msg, 375));
+    const t = task();
+    expect(estimateItem({ kind: "task", task: t }, 375)).toBe(estimateTaskHeight(t));
+    const p: Prompt = {
+      id: "p:1",
+      agentId: "default",
+      kind: "approval",
+      state: "open",
+      createdAt: "2026-12-08T10:00:00Z",
+      messageId: "",
+      title: "Hermes wants to run a command",
+      detail: "ls",
+      cautious: false,
+      answer: "",
+    };
+    expect(estimateItem({ kind: "prompt", prompt: p }, 375)).toBe(estimatePromptHeight(p, 375));
+  });
+
+  it("estimates the typing row as an empty streaming agent bubble", () => {
+    const empty: Message = { ...m("agent", ""), state: "streaming" };
+    expect(estimateItem({ kind: "typing", agentId: "default" }, 375)).toBe(estimateHeight(empty, 375));
   });
 });

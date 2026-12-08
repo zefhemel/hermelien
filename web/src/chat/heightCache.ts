@@ -3,6 +3,8 @@
 // first frame. Storage is injected (IndexedDB meta rows in the app, nothing in
 // tests).
 
+import { rowKey, type Item } from "./timeline";
+
 /** A height record's key: one per agent (see keyOf). */
 export type HeightKey = `heights:${string}`;
 
@@ -41,8 +43,11 @@ export async function loadHeights(agentId: string, width: number): Promise<Map<s
 
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
-/** Saves (debounced) the heights of the given ids, in list order. */
-export function saveHeights(agentId: string, width: number, ids: string[], heights: Map<string, number>): void {
+/**
+ * Saves (debounced) the heights of the given rows, in list order. The typing
+ * placeholder is left out: it is transient.
+ */
+export function saveHeights(agentId: string, width: number, rows: readonly Item[], heights: Map<string, number>): void {
   if (!store || !(width > 0)) return;
   const key = keyOf(agentId);
   clearTimeout(timers.get(key));
@@ -51,10 +56,12 @@ export function saveHeights(agentId: string, width: number, ids: string[], heigh
     setTimeout(() => {
       timers.delete(key);
       const rec: Record<string, number> = { [WIDTH_KEY]: Math.round(width) };
-      const from = Math.max(0, ids.length - MAX_ENTRIES);
-      for (let i = from; i < ids.length; i++) {
-        const h = heights.get(ids[i]);
-        if (h !== undefined && !ids[i].startsWith("typing:")) rec[ids[i]] = Math.round(h * 10) / 10;
+      const from = Math.max(0, rows.length - MAX_ENTRIES);
+      for (let i = from; i < rows.length; i++) {
+        if (rows[i].kind === "typing") continue;
+        const id = rowKey(rows[i]);
+        const h = heights.get(id);
+        if (h !== undefined) rec[id] = Math.round(h * 10) / 10;
       }
       void store?.set(key, rec).catch(() => {});
     }, SAVE_DELAY_MS),

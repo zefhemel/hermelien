@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message, Prompt } from "../protocol";
 import { task } from "./testTask";
-import { buildTimeline, calibrationKey, isPromptRow, isTaskRow, lastShown } from "./timeline";
+import { buildTimeline, calibrationKey, growsAtEnd, lastShown, rowKey, settled, type Item } from "./timeline";
 
 const msg = (id: string, sec: number, role: "user" | "agent" = "agent"): Message => ({
   id,
@@ -25,7 +25,9 @@ const prompt = (id: string, sec: number, over: Partial<Prompt> = {}): Prompt => 
   ...over,
 });
 const ids = (items: ReturnType<typeof buildTimeline>) =>
-  items.map((i) => (isPromptRow(i) ? i.prompt.id : isTaskRow(i) ? i.task.id : i.id));
+  items.map((i) =>
+    i.kind === "prompt" ? i.prompt.id : i.kind === "task" ? i.task.id : i.kind === "typing" ? "typing" : i.msg.id,
+  );
 
 describe("buildTimeline", () => {
   it("puts a prompt card before its reply, else by time", () => {
@@ -47,12 +49,24 @@ describe("buildTimeline", () => {
   it("gives a closed card a new row id", () => {
     const [open] = buildTimeline([], [prompt("p:1", 1)]);
     const [closed] = buildTimeline([], [prompt("p:1", 1, { state: "expired" })]);
-    expect(open.id).not.toBe(closed.id);
+    expect(rowKey(open)).not.toBe(rowKey(closed));
   });
 
-  it("returns the message list itself when there are no cards", () => {
-    const msgs = [msg("a1", 1)];
-    expect(buildTimeline(msgs, [])).toBe(msgs);
+  it("keeps one row object per message across rebuilds", () => {
+    const msgs = [msg("a1", 1), msg("a2", 2)];
+    const first = buildTimeline(msgs, []);
+    expect(first.map((i) => i.kind === "message" && i.msg)).toEqual(msgs);
+    const again = buildTimeline([...msgs, msg("a3", 3)], [prompt("p:1", 4)]);
+    expect(again[0]).toBe(first[0]);
+    expect(again[1]).toBe(first[1]);
+  });
+
+  it("ends with the typing row when a reply is awaited", () => {
+    const msgs = [msg("u1", 1, "user")];
+    expect(ids(buildTimeline(msgs, [prompt("p:1", 2)], [], "default"))).toEqual(["u1", "p:1", "typing"]);
+    expect(ids(buildTimeline(msgs, [], [], "default"))).toEqual(["u1", "typing"]);
+    expect(ids(buildTimeline(msgs, []))).toEqual(["u1"]);
+    expect(ids(buildTimeline([], [], [], "default"))).toEqual(["typing"]);
   });
 
   it("puts a task card after its message, and leaves out checklist turns", () => {
@@ -110,6 +124,45 @@ describe("calibrationKey", () => {
     };
     const rows = buildTimeline([msg("a", 0), msg("u", 2, "user")], [p], [task({ messageId: "a" })]);
     expect(rows.map(calibrationKey)).toEqual(["card", "agent", "task", "user"]);
+  });
+
+  it("calibrates the typing row with agent bubbles", () => {
+    expect(calibrationKey({ kind: "typing", agentId: "default" })).toBe("agent");
+  });
+});
+
+describe("row helpers", () => {
+  const typing: Item = { kind: "typing", agentId: "default" };
+  const row = (m: Message): Item => ({ kind: "message", msg: m });
+  const state = (s: Message["state"]) => row({ ...msg("m1", 1), state: s });
+  const card: Item = { kind: "prompt", prompt: prompt("p:1", 1) };
+  const work: Item = { kind: "task", task: task({ id: "t:1" }) };
+
+  it("rowKey: the message id, the agent's typing key, a prompt with its state, the task id", () => {
+    expect(rowKey(state("complete"))).toBe("m1");
+    expect(rowKey(typing)).toBe("typing:default");
+    expect(rowKey(card)).toBe("p:1#open");
+    expect(rowKey({ kind: "prompt", prompt: prompt("p:1", 1, { state: "answered" }) })).toBe("p:1#answered");
+    expect(rowKey(work)).toBe("t:1");
+  });
+
+  it("growsAtEnd: a streaming reply and the typing row", () => {
+    expect(growsAtEnd(state("streaming"))).toBe(true);
+    expect(growsAtEnd(typing)).toBe(true);
+    expect(growsAtEnd(state("complete"))).toBe(false);
+    expect(growsAtEnd(state("sending"))).toBe(false);
+    expect(growsAtEnd(card)).toBe(false);
+    expect(growsAtEnd(work)).toBe(false);
+  });
+
+  it("settled: neither growing nor still sending", () => {
+    expect(settled(state("complete"))).toBe(true);
+    expect(settled(state("failed"))).toBe(true);
+    expect(settled(card)).toBe(true);
+    expect(settled(work)).toBe(true);
+    expect(settled(state("streaming"))).toBe(false);
+    expect(settled(state("sending"))).toBe(false);
+    expect(settled(typing)).toBe(false);
   });
 });
 
