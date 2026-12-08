@@ -1,0 +1,143 @@
+// @vitest-environment happy-dom
+import { render } from "preact";
+import { act } from "preact/test-utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Composer, resetInputMode } from "./Composer";
+import { setKeyboardHeightForTest } from "./viewport";
+
+let host: HTMLElement;
+let sent: string[];
+
+function mockPointer(coarse: boolean) {
+  vi.stubGlobal("matchMedia", (q: string) => ({
+    matches: q.includes("coarse") ? coarse : false,
+    media: q,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+}
+
+function mount() {
+  act(() => render(<Composer onSend={(t) => sent.push(t)} />, host));
+  return host.querySelector("textarea")!;
+}
+
+function type(ta: HTMLTextAreaElement, text: string) {
+  act(() => {
+    ta.value = text;
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function key(ta: HTMLTextAreaElement, init: KeyboardEventInit & { keyCode?: number }) {
+  const e = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+  if (init.keyCode !== undefined) Object.defineProperty(e, "keyCode", { value: init.keyCode });
+  act(() => {
+    ta.dispatchEvent(e);
+  });
+  return e;
+}
+
+beforeEach(() => {
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  sent = [];
+  resetInputMode();
+  setKeyboardHeightForTest(0);
+  mockPointer(false);
+});
+
+afterEach(() => {
+  act(() => render(null, host));
+  host.remove();
+  vi.unstubAllGlobals();
+});
+
+describe("Composer", () => {
+  it("does not send on Enter while composing", () => {
+    const ta = mount();
+    type(ta, "こんにちは");
+    const e1 = key(ta, { key: "Enter", isComposing: true });
+    const e2 = key(ta, { key: "Enter", keyCode: 229 });
+    expect(sent).toEqual([]);
+    expect(e1.defaultPrevented).toBe(false);
+    expect(e2.defaultPrevented).toBe(false);
+    expect(ta.value).toBe("こんにちは");
+  });
+
+  it("Enter sends and clears on hardware keyboard", () => {
+    const ta = mount();
+    ta.focus();
+    type(ta, "hello there");
+    const e = key(ta, { key: "Enter" });
+    expect(e.defaultPrevented).toBe(true);
+    expect(sent).toEqual(["hello there"]);
+    expect(ta.value).toBe("");
+    expect(document.activeElement).toBe(ta); // focus stays after sending
+  });
+
+  it("Shift+Enter inserts newline", () => {
+    const ta = mount();
+    type(ta, "line one");
+    const e = key(ta, { key: "Enter", shiftKey: true });
+    expect(e.defaultPrevented).toBe(false); // the browser inserts the newline
+    expect(sent).toEqual([]);
+  });
+
+  it("Enter inserts newline on coarse pointer before any hardware key seen", () => {
+    mockPointer(true);
+    setKeyboardHeightForTest(300); // the software keyboard is up
+    const ta = mount();
+    type(ta, "on my phone");
+    const e = key(ta, { key: "Enter" });
+    expect(e.defaultPrevented).toBe(false);
+    expect(sent).toEqual([]);
+
+    // The send button still sends.
+    act(() => {
+      host.querySelector<HTMLButtonElement>("button.send")!.click();
+    });
+    expect(sent).toEqual(["on my phone"]);
+  });
+
+  it("Enter sends on coarse pointer once a hardware key has been seen", () => {
+    mockPointer(true);
+    setKeyboardHeightForTest(300);
+    const ta = mount();
+    key(ta, { key: "ArrowLeft" }); // software keyboards don't have arrow keys
+    type(ta, "ipad with keyboard");
+    const e = key(ta, { key: "Enter" });
+    expect(e.defaultPrevented).toBe(true);
+    expect(sent).toEqual(["ipad with keyboard"]);
+  });
+
+  it("whitespace-only message is not sent", () => {
+    const ta = mount();
+    type(ta, "   \n\t ");
+    key(ta, { key: "Enter" });
+    act(() => {
+      host.querySelector<HTMLButtonElement>("button.send")!.click();
+    });
+    expect(sent).toEqual([]);
+  });
+
+  it("trims the sent text", () => {
+    const ta = mount();
+    type(ta, "  hi \n");
+    key(ta, { key: "Enter" });
+    expect(sent).toEqual(["hi"]);
+  });
+
+  it("Esc blurs", () => {
+    const ta = mount();
+    ta.focus();
+    expect(document.activeElement).toBe(ta);
+    key(ta, { key: "Escape" });
+    expect(document.activeElement).not.toBe(ta);
+  });
+
+  it("send button is never disabled", () => {
+    mount();
+    expect(host.querySelector<HTMLButtonElement>("button.send")!.disabled).toBe(false);
+  });
+});

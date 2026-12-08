@@ -1,51 +1,83 @@
 import { render } from "preact";
-import { useState } from "preact/hooks";
-import { consumeRestoredDraft, startUpdates } from "./update";
+import { ChatView } from "./chat/ChatView";
+import { installViewport } from "./chat/viewport";
+import { hydrate, liveText, replaceAgents } from "./store/chat";
+import { getAgents, getMeta, loadRecent, openDB, requestPersist, schedulePurge, setMeta, type DB } from "./store/db";
+import { connect, type Connection } from "./sync/connection";
+import { consumeRestoredDraft, setUpdateHooks, startUpdates } from "./update";
 
 window.__hermelien = { build: __BUILD_ID__ };
 
-// App shell. Mirrors the static skeleton in index.html so the first render
-// replaces it without a layout shift. The chat list, composer behaviour and
-// sync are filled in by later tasks.
-function App() {
-  const [draft, setDraft] = useState(() => consumeRestoredDraft() ?? "");
-  return (
-    <>
-      <header class="header">
-        <div class="avatar" aria-hidden="true">
-          H
-        </div>
-        <div class="header-text">
-          <h1 class="title">Hermes</h1>
-          <div class="status" aria-live="polite"></div>
-        </div>
-      </header>
-      <main class="list" aria-label="Conversation"></main>
-      <form class="composer" data-composer onSubmit={(e) => e.preventDefault()}>
-        <textarea
-          rows={1}
-          placeholder="Message"
-          aria-label="Message"
-          enterkeyhint="send"
-          value={draft}
-          onInput={(e) => setDraft(e.currentTarget.value)}
-        />
-        <button class="send" type="submit" aria-label="Send" disabled={draft.trim() === ""}>
-          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-            <path fill="currentColor" d="M12 4l7 7-1.4 1.4L13 7.8V20h-2V7.8l-4.6 4.6L5 11z" />
-          </svg>
-        </button>
-      </form>
-    </>
+const DEFAULT_AGENT = "default";
+const DRAFT_SAVE_MS = 400;
+const draftKey = (agentId: string) => `draft:${agentId}`;
+
+function wsURL(): string {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${location.host}/ws`;
+}
+
+// Boot order: IndexedDB → cached messages → first render → network. The first
+// render never waits on the network.
+async function boot(): Promise<void> {
+  const root = document.getElementById("app")!;
+  installViewport(root);
+
+  let db: DB | null = null;
+  let agentId = DEFAULT_AGENT;
+  let draft = consumeRestoredDraft();
+  try {
+    db = await openDB();
+    agentId = (await getMeta<string>(db, "lastAgent")) ?? DEFAULT_AGENT;
+    const [recent, cachedAgents, savedDraft] = await Promise.all([
+      loadRecent(db, agentId),
+      getAgents(db),
+      draft === null ? getMeta<string>(db, draftKey(agentId)) : Promise.resolve(undefined),
+    ]);
+    replaceAgents(cachedAgents);
+    hydrate(agentId, recent);
+    draft ??= savedDraft ?? null;
+  } catch (err) {
+    // No IndexedDB (e.g. some private modes): run without a cache.
+    console.error("hermelien: cache unavailable", err);
+    db = null;
+  }
+
+  let conn: Connection | null = null;
+  const saveDraft = (text: string) => (db ? setMeta(db, draftKey(agentId), text) : undefined);
+  let draftTimer: ReturnType<typeof setTimeout> | undefined;
+  const onDraft = (text: string) => {
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => void saveDraft(text), DRAFT_SAVE_MS);
+  };
+  const onSend = (text: string) => {
+    clearTimeout(draftTimer);
+    void saveDraft("");
+    conn?.send(agentId, text);
+  };
+
+  setUpdateHooks({
+    saveDraft,
+    streaming: () => liveText.size > 0,
+  });
+
+  root.textContent = "";
+  render(
+    <ChatView agentId={agentId} onSend={onSend} initialDraft={draft ?? ""} onDraft={onDraft} />,
+    root,
   );
+
+  if (db) {
+    conn = connect({ url: wsURL(), db });
+    void requestPersist();
+    schedulePurge(db);
+  }
+
+  // Service worker registration and update checks start after first paint.
+  // `pnpm dev` never registers a worker.
+  if (import.meta.env.PROD) {
+    requestAnimationFrame(() => setTimeout(startUpdates, 0));
+  }
 }
 
-const root = document.getElementById("app")!;
-root.textContent = "";
-render(<App />, root);
-
-// Service worker registration and update checks start after first paint.
-// `pnpm dev` never registers a worker.
-if (import.meta.env.PROD) {
-  requestAnimationFrame(() => setTimeout(startUpdates, 0));
-}
+void boot();

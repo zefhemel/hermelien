@@ -75,14 +75,21 @@
         font: 16px/1.4 var(--font);
         -webkit-text-size-adjust: 100%;
         -webkit-tap-highlight-color: transparent;
+        overflow: hidden;
         overscroll-behavior: none;
       }
+      /* The document never scrolls. The root is sized to the visual viewport and
+         follows its pan offset (src/chat/viewport.ts sets --vvh and --vv-top),
+         so the composer sits on top of the iOS keyboard. */
       #app {
         position: fixed;
-        inset: 0;
+        top: 0;
+        left: 0;
+        right: 0;
         display: flex;
         flex-direction: column;
-        height: 100dvh;
+        height: var(--vvh, 100dvh);
+        transform: translateY(var(--vv-top, 0px));
         overflow: hidden;
       }
       .header {
@@ -165,11 +172,20 @@
         background: var(--bg);
         border-top: 1px solid var(--line);
       }
+      /* The home-indicator inset only applies while the keyboard is closed. */
+      #app[data-kb="open"] .composer {
+        padding-bottom: 8px;
+      }
+      /* Chromium VirtualKeyboard API: the keyboard overlays the content. */
+      #app.vk[data-kb="open"] .composer {
+        padding-bottom: calc(8px + env(keyboard-inset-height, 0px));
+      }
       .composer textarea {
         flex: 1;
         min-height: 40px;
-        max-height: 40vh;
+        height: 42px; /* one line, as Composer.tsx autosizes it: no shift on first render */
         resize: none;
+        overflow-y: hidden; /* autosized up to 6 lines, then scrolls (Composer.tsx) */
         margin: 0;
         padding: 9px 14px;
         border: 1px solid var(--line);
@@ -199,7 +215,7 @@
       .send:active {
         transform: scale(0.92);
       }
-      .send:disabled {
+      .send-empty {
         opacity: 0.35;
       }
       .load-error {
@@ -229,7 +245,7 @@
       <main class="list" aria-label="Conversation"></main>
       <form class="composer" data-composer>
         <textarea rows="1" placeholder="Message" aria-label="Message" enterkeyhint="send"></textarea>
-        <button class="send" type="submit" aria-label="Send" disabled>
+        <button class="send send-empty" type="submit" aria-label="Send">
           <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
             <path fill="currentColor" d="M12 4l7 7-1.4 1.4L13 7.8V20h-2V7.8l-4.6 4.6L5 11z" />
           </svg>

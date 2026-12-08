@@ -1,0 +1,148 @@
+// Message composer: an autosizing textarea and a send button.
+//
+// Keys:
+// - Enter sends, Shift+Enter inserts a newline (hardware keyboard).
+// - Nothing is sent during IME composition (`isComposing`, keyCode 229).
+// - Esc blurs.
+// - On touch-primary devices, until a hardware keyboard has been seen, Enter
+//   inserts a newline and only the send button sends.
+// The send button is never disabled (offline messages queue in the outbox) and
+// keeps focus in the textarea, so the keyboard stays up after sending.
+
+import type { JSX } from "preact";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { keyboardOpen } from "./viewport";
+
+const MAX_LINES = 6;
+
+export interface ComposerProps {
+  onSend: (text: string) => void;
+  /** Initial draft (e.g. restored after an update reload). */
+  initialText?: string;
+  /** Called with the draft text on every change. */
+  onDraft?: (text: string) => void;
+}
+
+/** Whether a hardware keyboard has been used in this page. */
+let hardwareKeySeen = false;
+
+/** Tests only. */
+export function resetInputMode(): void {
+  hardwareKeySeen = false;
+}
+
+function coarsePointer(): boolean {
+  return typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+}
+
+/** Keys a software keyboard never produces. */
+const HARDWARE_ONLY = /^(Tab|Escape|Arrow(Up|Down|Left|Right)|Home|End|PageUp|PageDown|F\d+)$/;
+
+function noteHardwareKey(e: KeyboardEvent): void {
+  if (hardwareKeySeen) return;
+  if (HARDWARE_ONLY.test(e.key) || e.metaKey || e.ctrlKey || e.altKey) {
+    hardwareKeySeen = true;
+    return;
+  }
+  // A key typed into the focused field while no software keyboard is showing
+  // came from a hardware keyboard (iPad with a keyboard attached).
+  if (coarsePointer() && !keyboardOpen()) hardwareKeySeen = true;
+}
+
+/** Enter sends on desktop, and on touch devices once a hardware keyboard was seen. */
+function enterSends(): boolean {
+  return hardwareKeySeen || !coarsePointer();
+}
+
+function autosize(el: HTMLTextAreaElement): void {
+  const cs = getComputedStyle(el);
+  const line = parseFloat(cs.lineHeight) || 21.6;
+  const chrome =
+    (parseFloat(cs.paddingTop) || 0) +
+    (parseFloat(cs.paddingBottom) || 0) +
+    (parseFloat(cs.borderTopWidth) || 0) +
+    (parseFloat(cs.borderBottomWidth) || 0);
+  const max = Math.ceil(line * MAX_LINES + chrome);
+  el.style.height = "auto";
+  const want = el.scrollHeight + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+  if (want <= 0) {
+    el.style.height = "";
+    return;
+  }
+  el.style.height = `${Math.min(want, max)}px`;
+  el.style.overflowY = want > max ? "auto" : "hidden";
+}
+
+export function Composer({ onSend, initialText = "", onDraft }: ComposerProps) {
+  const [text, setText] = useState(initialText);
+  const ta = useRef<HTMLTextAreaElement>(null);
+
+  useLayoutEffect(() => {
+    if (ta.current) autosize(ta.current);
+  }, [text]);
+
+  const update = (v: string) => {
+    setText(v);
+    onDraft?.(v);
+  };
+
+  const send = () => {
+    const el = ta.current;
+    const value = (el?.value ?? text).trim();
+    if (value === "") return;
+    const keepFocus = !!el && document.activeElement === el;
+    onSend(value);
+    if (el) el.value = "";
+    update("");
+    if (keepFocus) el!.focus();
+  };
+
+  const onKeyDown = (e: JSX.TargetedKeyboardEvent<HTMLTextAreaElement>) => {
+    // IME composition (Japanese, Chinese, dictation): Enter confirms the
+    // candidate. Never send, never treat it as evidence of anything.
+    if (e.isComposing || e.keyCode === 229) return;
+    noteHardwareKey(e);
+    if (e.key === "Escape") {
+      e.currentTarget.blur();
+      return;
+    }
+    if (e.key !== "Enter" || e.shiftKey || e.altKey) return;
+    if (!enterSends()) return; // the browser inserts a newline
+    e.preventDefault();
+    send();
+  };
+
+  return (
+    <form
+      class="composer"
+      data-composer
+      onSubmit={(e) => {
+        e.preventDefault();
+        send();
+      }}
+    >
+      <textarea
+        ref={ta}
+        rows={1}
+        placeholder="Message"
+        aria-label="Message"
+        enterkeyhint="send"
+        autocomplete="off"
+        value={text}
+        onInput={(e) => update(e.currentTarget.value)}
+        onKeyDown={onKeyDown}
+      />
+      <button
+        class={text.trim() === "" ? "send send-empty" : "send"}
+        type="submit"
+        aria-label="Send"
+        // Keep focus (and the keyboard) in the textarea when tapping send.
+        onMouseDown={(e) => e.preventDefault()}
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="currentColor" d="M12 4l7 7-1.4 1.4L13 7.8V20h-2V7.8l-4.6 4.6L5 11z" />
+        </svg>
+      </button>
+    </form>
+  );
+}

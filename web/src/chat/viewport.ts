@@ -1,0 +1,131 @@
+// Keyboard and visual-viewport handling.
+//
+// The app root is `position: fixed`, sized to the visual viewport
+// (`--vvh`) and shifted by its pan offset (`--vv-top`), so when iOS pans the
+// layout viewport to reveal a focused field, the root follows the visible
+// area instead of sliding under the keyboard. The document itself never
+// scrolls; any pan that does happen is undone.
+//
+// In Chromium with the VirtualKeyboard API the keyboard overlays the content
+// instead, and the composer is lifted with `env(keyboard-inset-height)` (see
+// the `.vk` rules in index.html).
+
+/** Below this height the "keyboard" is a toolbar or rounding noise. */
+export const KEYBOARD_MIN_PX = 40;
+
+export interface ViewportVars {
+  vvh: number;
+  top: number;
+  keyboard: number;
+}
+
+/** Pure: the CSS vars and keyboard height for a visual viewport inside a layout viewport. */
+export function computeViewportVars(
+  vv: { height: number; offsetTop: number },
+  layoutHeight: number,
+): ViewportVars {
+  return {
+    vvh: Math.round(vv.height),
+    top: Math.max(0, Math.round(vv.offsetTop)),
+    keyboard: Math.max(0, Math.round(layoutHeight - vv.height)),
+  };
+}
+
+let kbHeight = 0;
+let vkHeight = 0;
+
+/** Current software keyboard height in CSS px (0 when closed). */
+export function keyboardHeight(): number {
+  return Math.max(kbHeight, vkHeight);
+}
+
+/** Whether a software keyboard is currently showing. */
+export function keyboardOpen(): boolean {
+  return keyboardHeight() >= KEYBOARD_MIN_PX;
+}
+
+/** Tests only. */
+export function setKeyboardHeightForTest(h: number): void {
+  kbHeight = h;
+  vkHeight = 0;
+}
+
+interface VirtualKeyboardLike extends EventTarget {
+  overlaysContent: boolean;
+  boundingRect: DOMRectReadOnly;
+}
+
+/**
+ * Keeps `--vvh`/`--vv-top` on `root` in step with the visual viewport (one
+ * write per animation frame) and `data-kb="open"` while a keyboard shows.
+ * Returns a cleanup function.
+ */
+export function installViewport(root: HTMLElement): () => void {
+  const vv = window.visualViewport;
+  const vk = (navigator as Navigator & { virtualKeyboard?: VirtualKeyboardLike }).virtualKeyboard;
+  let frame = 0;
+  let pending = false;
+
+  const layoutHeight = () => document.documentElement.clientHeight || window.innerHeight;
+
+  const apply = () => {
+    pending = false;
+    const v = vv
+      ? computeViewportVars(vv, layoutHeight())
+      : { vvh: window.innerHeight, top: 0, keyboard: 0 };
+    kbHeight = v.keyboard;
+    const s = root.style;
+    const vvh = `${v.vvh}px`;
+    const top = `${v.top}px`;
+    if (s.getPropertyValue("--vvh") !== vvh) s.setProperty("--vvh", vvh);
+    if (s.getPropertyValue("--vv-top") !== top) s.setProperty("--vv-top", top);
+    const open = keyboardOpen();
+    if (open && root.dataset.kb !== "open") root.dataset.kb = "open";
+    else if (!open && root.dataset.kb !== undefined) delete root.dataset.kb;
+  };
+
+  const schedule = () => {
+    if (pending) return;
+    pending = true;
+    frame = requestAnimationFrame(apply);
+  };
+
+  const onScroll = () => {
+    // The document never scrolls; undo any pan of the layout viewport.
+    if (window.scrollY !== 0) window.scrollTo(0, 0);
+    schedule();
+  };
+
+  const onGeometry = () => {
+    vkHeight = vk ? Math.round(vk.boundingRect.height) : 0;
+    schedule();
+  };
+
+  if (vk) {
+    try {
+      vk.overlaysContent = true;
+      root.classList.add("vk");
+      vk.addEventListener("geometrychange", onGeometry);
+    } catch {
+      // Not allowed here (e.g. in an iframe); fall back to visualViewport.
+    }
+  }
+  if (vv) {
+    vv.addEventListener("resize", schedule);
+    vv.addEventListener("scroll", onScroll);
+  } else {
+    window.addEventListener("resize", schedule);
+  }
+  window.addEventListener("scroll", onScroll, { passive: true });
+  schedule();
+
+  return () => {
+    if (pending && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
+    pending = false;
+    vv?.removeEventListener("resize", schedule);
+    vv?.removeEventListener("scroll", onScroll);
+    if (!vv) window.removeEventListener("resize", schedule);
+    window.removeEventListener("scroll", onScroll);
+    vk?.removeEventListener("geometrychange", onGeometry);
+  };
+}
