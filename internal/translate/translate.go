@@ -104,6 +104,17 @@ type completePayload struct {
 	Error   json.RawMessage `json:"error"`
 }
 
+type toolPayload struct {
+	ToolID    string   `json:"tool_id"`
+	Name      string   `json:"name"`
+	Context   string   `json:"context"`
+	DurationS *float64 `json:"duration_s"`
+	IsError   bool     `json:"is_error"`
+}
+
+// maxDetail bounds a step's detail (runes): it is a one-line hint, not output.
+const maxDetail = 120
+
 type sessionInfoPayload struct {
 	Running *bool `json:"running"`
 	Pending *[]struct {
@@ -166,6 +177,20 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 			events = t.setStatus(events, StatusIdle)
 		}
 
+	case "tool.start", "tool.complete":
+		var p toolPayload
+		if e.AdmissionID == "" || t.finished[e.AdmissionID] || json.Unmarshal(e.Payload, &p) != nil || p.ToolID == "" {
+			return nil, nil
+		}
+		tr := t.turns[e.AdmissionID]
+		if tr == nil {
+			events = append(events, t.open(e.AdmissionID))
+			tr = t.turns[e.AdmissionID]
+		}
+		if tr.applyTool(e.Kind, p) {
+			events = append(events, protocol.MessageUpserted(tr.snapshot()))
+		}
+
 	case "session.info":
 		// A turn the session no longer runs nor queues, but that never
 		// completed (interrupted, crashed), is closed as failed. Partial
@@ -204,12 +229,21 @@ func (t *Translator) open(admissionID string) protocol.Event {
 		CreatedAt: t.now().UTC(),
 	}}
 	t.turns[admissionID] = tr
-	return protocol.MessageUpserted(tr.msg)
+	return protocol.MessageUpserted(tr.snapshot())
 }
 
 // close stops tracking a turn and returns its final upsert.
 func (t *Translator) close(admissionID string) protocol.Event {
 	tr := t.turns[admissionID]
+	// Steps still running when the reply ended are over too.
+	for i := range tr.msg.Activity {
+		if tr.msg.Activity[i].State == protocol.StepRunning {
+			tr.msg.Activity[i].State = protocol.StepDone
+			if tr.msg.State == protocol.StateFailed {
+				tr.msg.Activity[i].State = protocol.StepFailed
+			}
+		}
+	}
 	delete(t.turns, admissionID)
 	t.finished[admissionID] = true
 	t.order = append(t.order, admissionID)
@@ -217,7 +251,63 @@ func (t *Translator) close(admissionID string) protocol.Event {
 		delete(t.finished, t.order[0])
 		t.order = t.order[1:]
 	}
-	return protocol.MessageUpserted(tr.msg)
+	return protocol.MessageUpserted(tr.snapshot())
+}
+
+// snapshot is the turn's message with its own copy of the activity, so a
+// returned event never changes when later steps update the turn.
+func (tr *turn) snapshot() protocol.Message {
+	m := tr.msg
+	if m.Activity != nil {
+		m.Activity = append([]protocol.Step(nil), m.Activity...)
+	}
+	return m
+}
+
+// applyTool records a tool call starting or finishing. It reports whether the
+// activity changed (a re-sent start does not).
+func (tr *turn) applyTool(kind string, p toolPayload) bool {
+	i := -1
+	for j, s := range tr.msg.Activity {
+		if s.ID == p.ToolID {
+			i = j
+			break
+		}
+	}
+	if kind == "tool.start" {
+		if i >= 0 {
+			return false
+		}
+		tr.msg.Activity = append(tr.msg.Activity, protocol.Step{
+			ID: p.ToolID, Tool: p.Name, Detail: shortDetail(p.Context), State: protocol.StepRunning,
+		})
+		return true
+	}
+	if i < 0 {
+		tr.msg.Activity = append(tr.msg.Activity, protocol.Step{ID: p.ToolID, Tool: p.Name, Detail: shortDetail(p.Context)})
+		i = len(tr.msg.Activity) - 1
+	}
+	s := &tr.msg.Activity[i]
+	s.State = protocol.StepDone
+	if p.IsError {
+		s.State = protocol.StepFailed
+	}
+	if p.DurationS != nil && *p.DurationS > 0 {
+		s.DurationMs = max(1, int64(*p.DurationS*1000+0.5))
+	}
+	return true
+}
+
+// shortDetail is the first line of a tool call's context, cut to maxDetail runes.
+func shortDetail(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = strings.TrimSpace(s[:i]) + " …"
+	}
+	if r := []rune(s); len(r) > maxDetail {
+		s = string(r[:maxDetail]) + "…"
+	}
+	return s
 }
 
 func (t *Translator) setStatus(events []protocol.Event, s string) []protocol.Event {
@@ -259,7 +349,13 @@ func (tr *turn) applyDelta(p deltaPayload) (protocol.Live, bool) {
 	}
 	delta := string(utf16.Decode(chunk))
 	tr.segUnits += len(chunk)
-	if tr.segUnits == len(chunk) && tr.units > 0 {
+	if tr.units == 0 {
+		// Hermes may open the text after a tool call with blank lines that the
+		// final text does not have.
+		if delta = strings.TrimLeft(delta, "\r\n"); delta == "" {
+			return protocol.Live{}, false
+		}
+	} else if tr.segUnits == len(chunk) {
 		delta = segmentSeparator + delta
 	}
 	l := protocol.Live{MessageID: tr.msg.ID, Offset: tr.units, Delta: delta}

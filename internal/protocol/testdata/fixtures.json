@@ -27,7 +27,11 @@
             "role": "agent",
             "text": "pong",
             "state": "complete",
-            "createdAt": "2026-12-08T09:00:00Z"
+            "createdAt": "2026-12-08T09:00:00Z",
+            "activity": [
+              { "id": "call_1", "tool": "terminal", "detail": "date", "state": "done", "durationMs": 147 },
+              { "id": "call_2", "tool": "web_search", "state": "running" }
+            ]
           }
         },
         { "seq": 3, "type": "agent.status", "agentId": "default", "data": { "status": "Typing…" } }

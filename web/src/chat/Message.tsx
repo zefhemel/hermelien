@@ -2,11 +2,14 @@
 // as typed. While a reply streams, the bubble subscribes to its own `liveText`
 // signal and reveals the text at a smoothed pace (reveal.ts), re-rendering at
 // most once per animation frame; nothing else in the list re-renders. A
-// streaming reply with no text yet shows typing dots.
+// streaming reply with no text yet shows typing dots. What the agent is doing
+// (a tool call) shows on a quiet line under a reply in progress, and folds into
+// a tappable summary above the reply once it is done (activity.ts).
 
 import { effect } from "@preact/signals";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { Message as ChatMessage } from "../protocol";
+import type { Message as ChatMessage, Step } from "../protocol";
+import { activitySummary, currentStep, formatDuration, stepLabel } from "./activity";
 import { freshIds, liveText } from "../store/chat";
 import { renderMarkdown } from "./markdown";
 import { revealStep } from "./reveal";
@@ -88,6 +91,49 @@ function useRevealedText(msg: ChatMessage): string {
   return received(msg).slice(0, shown.current);
 }
 
+/** Replies whose activity list is open; kept here so it survives rows unmounting while scrolled away. */
+const expanded = new Set<string>();
+
+function ActivityLine({ step }: { step: Step }) {
+  return (
+    <div class={`activity-line is-${step.state}`} role="status" aria-live="polite">
+      <span class="activity-dot" aria-hidden="true" />
+      <span class="activity-label">{stepLabel(step)}</span>
+      {step.detail && <code class="activity-detail">{step.detail}</code>}
+    </div>
+  );
+}
+
+function ActivitySummary({ id, steps }: { id: string; steps: Step[] }) {
+  const [open, setOpen] = useState(() => expanded.has(id));
+  const toggle = () => {
+    if (open) expanded.delete(id);
+    else expanded.add(id);
+    setOpen(!open);
+  };
+  const total = formatDuration(steps.reduce((sum, s) => sum + (s.durationMs ?? 0), 0));
+  return (
+    <div class={`activity${open ? " is-open" : ""}`}>
+      <button type="button" class="activity-chip" aria-expanded={open} onClick={toggle}>
+        <span>{activitySummary(steps)}</span>
+        {total && <span class="activity-time">{total}</span>}
+        <span class="activity-chev" aria-hidden="true" />
+      </button>
+      {open && (
+        <ol class="activity-list">
+          {steps.map((s) => (
+            <li key={s.id} class={`is-${s.state}`}>
+              <span class="activity-label">{stepLabel(s)}</span>
+              {s.detail && <code class="activity-detail">{s.detail}</code>}
+              {formatDuration(s.durationMs) && <span class="activity-time">{formatDuration(s.durationMs)}</span>}
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}
+
 function TypingDots() {
   return (
     <div class="bubble bubble-agent typing" role="status" aria-label="Typing">
@@ -111,22 +157,30 @@ export function Message({ msg, onRetry }: MessageProps) {
       (msg.clientId ? freshIds.delete(msg.clientId) : false),
   );
   const cls = `bubble bubble-${msg.role} is-${msg.state}`;
+  const streaming = isAgent && msg.state === "streaming";
+  const step = streaming ? currentStep(msg.activity, text !== "") : undefined;
 
-  if (isAgent && msg.state === "streaming" && text === "") {
+  if (streaming && text === "") {
     return (
       <div class={`msg msg-agent${appear ? " appear" : ""}`}>
         <TypingDots />
+        {step && <ActivityLine step={step} />}
       </div>
     );
   }
 
   return (
     <div class={`msg msg-${msg.role}${appear ? " appear" : ""}`}>
+      {/* Shown as soon as the reply's text starts (not at the end), so finishing never shifts the text. */}
+      {isAgent && msg.activity && msg.activity.length > 0 && (
+        <ActivitySummary id={msg.id} steps={msg.activity} />
+      )}
       {isAgent ? (
         <div class={`${cls} md`} dangerouslySetInnerHTML={{ __html: html }} />
       ) : (
         <div class={cls}>{text}</div>
       )}
+      {step && <ActivityLine step={step} />}
       {failed &&
         (isAgent ? (
           <div class="msg-failed" role="status">

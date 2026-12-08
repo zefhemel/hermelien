@@ -25,11 +25,16 @@ function wrapped(text: string, width: number, charW: number): number {
   return Math.max(1, Math.ceil(text.length / perLine));
 }
 
+/** The activity summary above a reply (collapsed). */
+function activityHeight(msg: Message): number {
+  return msg.role === "agent" && msg.activity?.length ? 28 : 0;
+}
+
 /** Estimated row height (px) of a message in a list whose content box is `listWidth` wide. */
 export function estimateHeight(msg: Message, listWidth: number): number {
   const bubbleW = Math.min(listWidth * (msg.role === "agent" ? 0.92 : 0.85), 640);
   const textW = Math.max(80, bubbleW - BUBBLE_PAD_X - BORDER);
-  const chrome = ROW_PAD + BUBBLE_PAD_Y + (msg.role === "agent" ? BORDER : 0);
+  const chrome = ROW_PAD + BUBBLE_PAD_Y + (msg.role === "agent" ? BORDER : 0) + activityHeight(msg);
   const text = msg.text ?? "";
   if (text === "") return chrome + LINE + (msg.state === "failed" ? 20 : 0);
 

@@ -1,0 +1,202 @@
+[
+  {
+    "kind": "message.start",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:3429",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:adcfa2ef409d446caee803a44e0098f8",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z"
+        }
+      },
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "Thinking…"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "tool.start",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:3435",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:adcfa2ef409d446caee803a44e0098f8",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "activity": [
+            {
+              "id": "call_a9UGp1jLMo7Du7EqJ3sMv6fA",
+              "tool": "terminal",
+              "detail": "date",
+              "state": "running"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "kind": "tool.complete",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:3436",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:adcfa2ef409d446caee803a44e0098f8",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "activity": [
+            {
+              "id": "call_a9UGp1jLMo7Du7EqJ3sMv6fA",
+              "tool": "terminal",
+              "detail": "date",
+              "state": "done",
+              "durationMs": 147
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:3441",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "Typing…"
+        }
+      }
+    ],
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:adcfa2ef409d446caee803a44e0098f8",
+        "offset": 0,
+        "delta": "The shell reports: **Tue Dec 8 10:28:20 CET"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:3442",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:adcfa2ef409d446caee803a44e0098f8",
+        "offset": 43,
+        "delta": " 2026**. A recent sea otter news item reported that stormy conditions"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:3443",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:adcfa2ef409d446caee803a44e0098f8",
+        "offset": 112,
+        "delta": " and unusually high surf separated several pups"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:3444",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:adcfa2ef409d446caee803a44e0098f8",
+        "offset": 159,
+        "delta": " from their mothers near Carmel,"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:3445",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:adcfa2ef409d446caee803a44e0098f8",
+        "offset": 191,
+        "delta": " California, prompting rescue efforts. "
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:3446",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:adcfa2ef409d446caee803a44e0098f8",
+        "offset": 230,
+        "delta": "([carmelpinecone.com](https://carmelpinecone.com/261120PCA.pdf?utm_source=openai#page=8))"
+      }
+    ]
+  },
+  {
+    "kind": "message.complete",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:3450",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:adcfa2ef409d446caee803a44e0098f8",
+          "agentId": "default",
+          "role": "agent",
+          "text": "The shell reports: **Tue Dec 8 10:28:20 CET 2026**. A recent sea otter news item reported that stormy conditions and unusually high surf separated several pups from their mothers near Carmel, California, prompting rescue efforts. ([carmelpinecone.com](https://carmelpinecone.com/261120PCA.pdf?utm_source=openai#page=8))",
+          "state": "complete",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "activity": [
+            {
+              "id": "call_a9UGp1jLMo7Du7EqJ3sMv6fA",
+              "tool": "terminal",
+              "detail": "date",
+              "state": "done",
+              "durationMs": 147
+            }
+          ]
+        }
+      },
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": ""
+        }
+      }
+    ]
+  }
+]
