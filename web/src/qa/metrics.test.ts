@@ -30,6 +30,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  document.body.innerHTML = "";
   qa?.stop();
   qa = null;
   vi.useRealTimers();
@@ -97,6 +98,72 @@ describe("startQA", () => {
     qa.stop();
     qa = null;
     expect(document.querySelector("[data-qa-badge]")).toBeNull();
+  });
+
+  it("a tap followed by a programmatic jump-and-ease is not momentum", async () => {
+    // "Jump to latest": the list jumps close to the bottom, then eases in.
+    // Only a drag (or wheel) leaves momentum behind; a tap does not.
+    const list = document.createElement("main");
+    list.className = "list";
+    const content = document.createElement("div");
+    content.className = "list-content";
+    const row = document.createElement("div");
+    row.dataset.id = "m1";
+    content.appendChild(row);
+    list.appendChild(content);
+    document.body.appendChild(list);
+    Object.defineProperty(list, "scrollHeight", { value: 5000 });
+    Object.defineProperty(list, "clientHeight", { value: 500 });
+    Object.defineProperty(list, "scrollTop", { value: 1000 });
+    list.getBoundingClientRect = () => ({ top: 0, bottom: 500 }) as DOMRect;
+    let rowBottom = 520;
+    row.getBoundingClientRect = () => ({ top: rowBottom - 3000, bottom: rowBottom }) as DOMRect;
+
+    qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S22" });
+    await vi.advanceTimersByTimeAsync(50);
+    window.dispatchEvent(new Event("touchstart"));
+    window.dispatchEvent(new Event("touchend"));
+    for (const d of [-658, -16, -19, -14, -12, -10, -7, -6, -5, -3, -3, -2, -1, 0, 0]) {
+      rowBottom += d;
+      await vi.advanceTimersByTimeAsync(17);
+    }
+    await vi.advanceTimersByTimeAsync(600);
+    const jumps = posted().flatMap((p) => p.body.samples.filter((x) => x.k === "jump"));
+    expect(jumps).toEqual([]);
+    list.remove();
+  });
+
+  it("momentum after a drag that stops dead is a jump", async () => {
+    const list = document.createElement("main");
+    list.className = "list";
+    const content = document.createElement("div");
+    content.className = "list-content";
+    const row = document.createElement("div");
+    row.dataset.id = "m1";
+    content.appendChild(row);
+    list.appendChild(content);
+    document.body.appendChild(list);
+    Object.defineProperty(list, "scrollHeight", { value: 5000 });
+    Object.defineProperty(list, "clientHeight", { value: 500 });
+    Object.defineProperty(list, "scrollTop", { value: 1000 });
+    list.getBoundingClientRect = () => ({ top: 0, bottom: 500 }) as DOMRect;
+    let rowBottom = 520;
+    row.getBoundingClientRect = () => ({ top: rowBottom - 3000, bottom: rowBottom }) as DOMRect;
+
+    qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S18" });
+    await vi.advanceTimersByTimeAsync(50);
+    window.dispatchEvent(new Event("touchstart"));
+    window.dispatchEvent(new Event("touchmove"));
+    window.dispatchEvent(new Event("touchend"));
+    for (const d of [100, 100, 100, 100, 100, 100, 100, 100, 0, 0, 0, 0]) {
+      rowBottom += d;
+      document.dispatchEvent(new Event("scroll"));
+      await vi.advanceTimersByTimeAsync(17);
+    }
+    await vi.advanceTimersByTimeAsync(600);
+    const jumps = posted().flatMap((p) => p.body.samples.filter((x) => x.k === "jump"));
+    expect(jumps.length).toBeGreaterThan(0);
+    list.remove();
   });
 
   it("labels samples with the scenario current when recorded", async () => {

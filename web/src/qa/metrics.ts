@@ -236,9 +236,12 @@ export function startQA(opts: QAOptions): QAHandle {
     lastUser = now();
   };
   const userActive = () => touching || now() - lastUser < USER_INPUT_MS;
-  on(window, "wheel", user, { passive: true, capture: true });
-  on(window, "touchstart", (() => { touching = true; user(); }) as EventListener, { passive: true, capture: true });
-  on(window, "touchmove", user, { passive: true, capture: true });
+  // Momentum only follows a drag or a wheel; after a tap, motion is the
+  // app's own (e.g. "jump to latest" jumping close and easing in).
+  let dragged = false;
+  on(window, "wheel", (() => { dragged = true; user(); }) as EventListener, { passive: true, capture: true });
+  on(window, "touchstart", (() => { touching = true; dragged = false; user(); }) as EventListener, { passive: true, capture: true });
+  on(window, "touchmove", (() => { dragged = true; user(); }) as EventListener, { passive: true, capture: true });
   for (const type of ["touchend", "touchcancel"]) {
     on(window, type, (() => { touching = false; user(); }) as EventListener, { passive: true, capture: true });
   }
@@ -366,7 +369,7 @@ export function startQA(opts: QAOptions): QAHandle {
     // fling cut short, or content skipping ahead. Motion is compared in
     // 4-frame windows because rAF and the compositor's scroll updates drift
     // in and out of phase (single frames read 0, then double).
-    if (anchor && anchor.el.isConnected && !touching && userActive() && !(wasAtBottom && atBottom)) {
+    if (anchor && anchor.el.isConnected && !touching && dragged && userActive() && !(wasAtBottom && atBottom)) {
       const motion = anchor.el.getBoundingClientRect().bottom - bottom - anchor.off;
       record("mv", round(motion));
       motions.push(motion);
