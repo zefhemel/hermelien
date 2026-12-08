@@ -9,7 +9,7 @@
 import { effect } from "@preact/signals";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Message as ChatMessage, Step } from "../protocol";
-import { activitySummary, currentStep, formatDuration, stepLabel } from "./activity";
+import { activitySummary, currentStep, detailIsCode, formatDuration, stepLabel } from "./activity";
 import { freshIds, liveText, status } from "../store/chat";
 import { renderMarkdown } from "./markdown";
 import { revealStep } from "./reveal";
@@ -94,12 +94,19 @@ function useRevealedText(msg: ChatMessage): string {
 /** Replies whose activity list is open; kept here so it survives rows unmounting while scrolled away. */
 const expanded = new Set<string>();
 
+/** A step's detail: code for commands and files, plain text for a question or a goal. */
+function StepDetail({ step }: { step: Step }) {
+  if (!step.detail) return null;
+  if (detailIsCode(step.tool)) return <code class="activity-detail">{step.detail}</code>;
+  return <span class="activity-detail is-text">{step.detail}</span>;
+}
+
 function ActivityLine({ step }: { step: Step }) {
   return (
     <div class={`activity-line is-${step.state}`} role="status" aria-live="polite">
       <span class="activity-dot" aria-hidden="true" />
       <span class="activity-label">{stepLabel(step)}</span>
-      {step.detail && <code class="activity-detail">{step.detail}</code>}
+      <StepDetail step={step} />
     </div>
   );
 }
@@ -124,7 +131,7 @@ function ActivitySummary({ id, steps }: { id: string; steps: Step[] }) {
           {steps.map((s) => (
             <li key={s.id} class={`is-${s.state}`}>
               <span class="activity-label">{stepLabel(s)}</span>
-              {s.detail && <code class="activity-detail">{s.detail}</code>}
+              <StepDetail step={s} />
               {formatDuration(s.durationMs) && <span class="activity-time">{formatDuration(s.durationMs)}</span>}
             </li>
           ))}

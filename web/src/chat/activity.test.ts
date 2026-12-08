@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Step } from "../protocol";
-import { activitySummary, currentStep, formatDuration, stepLabel } from "./activity";
+import { activitySummary, currentStep, detailIsCode, formatDuration, stepLabel } from "./activity";
 
 const step = (tool: string, state: Step["state"] = "done", id = tool): Step => ({ id, tool, state });
 
@@ -47,5 +47,15 @@ describe("formatDuration", () => {
     expect(formatDuration(1470)).toBe("1.5s");
     expect(formatDuration(12_400)).toBe("12s");
     expect(formatDuration(125_000)).toBe("2m 5s");
+  });
+});
+
+describe("detailIsCode", () => {
+  it("is code for commands and files, text for questions, goals and plans", () => {
+    expect(detailIsCode("terminal")).toBe(true);
+    expect(detailIsCode("read_file")).toBe(true);
+    expect(detailIsCode("clarify")).toBe(false);
+    expect(detailIsCode("delegate_task")).toBe(false);
+    expect(detailIsCode("todo")).toBe(false);
   });
 });

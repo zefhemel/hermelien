@@ -151,6 +151,15 @@ describe("Message activity", () => {
     expect(host.querySelector(".activity-chip")).toBeNull();
   });
 
+  it("shows a question or a helper's goal as text, not as code", () => {
+    const asking: Msg["activity"] = [{ id: "q1", tool: "clarify", detail: "Pick a colour", state: "running" }];
+    act(() => render(<Message msg={msg({ id: "a-ask", state: "streaming", activity: asking })} />, host));
+    const line = host.querySelector(".activity-line")!;
+    expect(line.textContent).toBe("Asking youPick a colour");
+    expect(line.querySelector("code")).toBeNull();
+    expect(line.querySelector(".activity-detail.is-text")?.textContent).toBe("Pick a colour");
+  });
+
   it("puts the summary above the reply as soon as its text starts", () => {
     act(() => render(<Message msg={msg({ id: "a-live", state: "streaming", text: "Hi", activity: steps })} />, host));
     flushAllFrames();

@@ -47,6 +47,14 @@ export function stepLabel(step: Step): string {
   return step.state === "running" ? running : done;
 }
 
+/** Tools whose detail is words for a person (a question, a goal, a plan), not a command or a path. */
+const PROSE_DETAIL = new Set(["clarify", "delegate_task", "todo", "send_message"]);
+
+/** Whether a step's detail reads as code (a command, a file) rather than as words. */
+export function detailIsCode(tool: string): boolean {
+  return !PROSE_DETAIL.has(tool);
+}
+
 /** "0.4s", "12s", "2m 5s"; "" for no or tiny durations. */
 export function formatDuration(ms: number | undefined): string {
   if (!ms || ms < 100) return "";
