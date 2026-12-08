@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { computeViewportVars, installViewport, keyboardHeight } from "./viewport";
+import { computeViewportVars, installViewport, keyboardHeight, nextViewport } from "./viewport";
 
 describe("computeViewportVars", () => {
   it("never reports a negative viewport height (S12: iPhone landscape with the keyboard reports -32)", () => {
@@ -29,6 +29,53 @@ describe("computeViewportVars", () => {
     const v = computeViewportVars({ height: 900, offsetTop: 120 }, 844);
     expect(v.top).toBe(120);
     expect(v.keyboard).toBe(0);
+  });
+});
+
+describe("nextViewport", () => {
+  const base = { vvH: 812, vvTop: 0, scale: 1, layoutH: 812, innerW: 375, focused: false, resumed: false };
+
+  it("follows the visual viewport and tracks the full height while nothing is focused", () => {
+    const r = nextViewport({ fullW: 375, fullH: 700 }, base);
+    expect(r).toEqual({ state: { keyboard: 0, stale: false, vvh: 812, top: 0 }, fullW: 375, fullH: 812 });
+  });
+
+  it("ignores a keyboard-sized viewport on resume while nothing editable is focused (S7)", () => {
+    const r = nextViewport({ fullW: 375, fullH: 812 }, { ...base, vvH: 392, resumed: true });
+    expect(r.state).toEqual({ keyboard: 0, stale: true, vvh: 812, top: 0 });
+  });
+
+  it("is not stale on resume once something is focused, or while pinch-zoomed (S7)", () => {
+    const focused = nextViewport({ fullW: 375, fullH: 812 }, { ...base, vvH: 416, resumed: true, focused: true });
+    expect(focused.state).toEqual({ keyboard: 396, stale: false, vvh: 416, top: 0 });
+    const zoomed = nextViewport({ fullW: 375, fullH: 812 }, { ...base, vvH: 392, resumed: true, scale: 2 });
+    expect(zoomed.state.stale).toBe(false);
+    expect(zoomed.state.vvh).toBe(392);
+  });
+
+  it("measures the keyboard against the full height when the layout viewport shrinks with it (resizes-content)", () => {
+    const prev = nextViewport({ fullW: 375, fullH: 0 }, base);
+    const r = nextViewport(prev, { ...base, vvH: 420, layoutH: 420, focused: true });
+    expect(r.state).toEqual({ keyboard: 392, stale: false, vvh: 420, top: 0 });
+    // The full height is the largest seen while focused at this width.
+    expect([r.fullW, r.fullH]).toEqual([375, 812]);
+  });
+
+  it("re-takes the full height when the width changes, even while focused (rotation)", () => {
+    const r = nextViewport({ fullW: 375, fullH: 812 }, { ...base, vvH: 300, layoutH: 375, innerW: 812, focused: true });
+    expect([r.fullW, r.fullH]).toEqual([812, 375]);
+    expect(r.state.keyboard).toBe(75);
+  });
+
+  it("clamps a negative height in landscape with the keyboard (S12)", () => {
+    const r = nextViewport({ fullW: 812, fullH: 292 }, { ...base, vvH: -32, layoutH: 292, innerW: 812, focused: true });
+    expect(r.state).toEqual({ keyboard: 292, stale: false, vvh: 0, top: 0 });
+  });
+
+  it("keeps a fractional pan offset (S8)", () => {
+    const r = nextViewport({ fullW: 375, fullH: 714 }, { ...base, vvH: 324.33, vvTop: 14.66, layoutH: 714, focused: true });
+    expect(r.state.top).toBe(14.66);
+    expect(r.state.vvh).toBe(324.33);
   });
 });
 

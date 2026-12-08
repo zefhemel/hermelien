@@ -3,7 +3,11 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Composer, composerFocused, composerHasText, composerText, resetInputMode } from "./Composer";
-import { setKeyboardHeightForTest } from "./viewport";
+import { viewportState } from "./viewport";
+
+const setKeyboard = (keyboard: number) => {
+  viewportState.value = { ...viewportState.value, keyboard };
+};
 
 let host: HTMLElement;
 let sent: string[];
@@ -43,7 +47,7 @@ beforeEach(() => {
   document.body.appendChild(host);
   sent = [];
   resetInputMode();
-  setKeyboardHeightForTest(0);
+  setKeyboard(0);
   mockPointer(false);
 });
 
@@ -102,7 +106,7 @@ describe("Composer", () => {
 
   it("Enter inserts newline on coarse pointer before any hardware key seen", () => {
     mockPointer(true);
-    setKeyboardHeightForTest(300); // the software keyboard is up
+    setKeyboard(300); // the software keyboard is up
     const ta = mount();
     type(ta, "on my phone");
     const e = key(ta, { key: "Enter" });
@@ -118,7 +122,7 @@ describe("Composer", () => {
 
   it("Enter sends on coarse pointer once a hardware key has been seen", () => {
     mockPointer(true);
-    setKeyboardHeightForTest(300);
+    setKeyboard(300);
     const ta = mount();
     key(ta, { key: "ArrowLeft" }); // software keyboards don't have arrow keys
     type(ta, "ipad with keyboard");
@@ -180,7 +184,7 @@ describe("Composer", () => {
 
     it("blurs the field when the page is hidden with the software keyboard open", () => {
       mockPointer(true);
-      setKeyboardHeightForTest(300);
+      setKeyboard(300);
       const ta = mount();
       ta.focus();
       setVisibility("hidden");

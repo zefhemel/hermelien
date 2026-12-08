@@ -44,7 +44,7 @@
 //   i2p       input-to-paint latency of a send (tap on the send button, or
 //             Enter in the composer): event time to the frame after it.
 
-import { visualViewportStale } from "../chat/viewport";
+import { viewportState } from "../chat/viewport";
 
 /** The events the QA listens to: window's, and the document's visibilitychange. */
 type QAEvents = WindowEventMap & Pick<DocumentEventMap, "visibilitychange">;
@@ -392,7 +392,7 @@ export function startQA(opts: QAOptions): QAHandle {
 
   // While the app ignores a stale keyboard-sized visualViewport (iOS 27
   // standalone after a resume, S7), the visible area is the layout viewport.
-  const useVV = () => !!vv && !visualViewportStale();
+  const useVV = () => !!vv && !viewportState.peek().stale;
   const visibleBottom = (): number => {
     let bottom = useVV() ? vv!.offsetTop + vv!.height : window.innerHeight;
     const vk = (navigator as Navigator & { virtualKeyboard?: VirtualKeyboardLike }).virtualKeyboard;

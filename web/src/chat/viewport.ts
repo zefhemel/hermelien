@@ -10,6 +10,8 @@
 // instead, and the composer is lifted with `env(keyboard-inset-height)` (see
 // the `.vk` rules in index.html).
 
+import { signal } from "@preact/signals";
+
 /** Frames without a visualViewport change before the per-frame check stops. */
 const SETTLE_FRAMES = 30;
 
@@ -55,23 +57,21 @@ function editableFocused(): boolean {
   return el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.isContentEditable;
 }
 
-let kbHeight = 0;
-let vkHeight = 0;
-let vvStale = false;
-
-/** Whether the app is ignoring a stale keyboard-sized visualViewport (see installViewport). */
-export function visualViewportStale(): boolean {
-  return vvStale;
+export interface ViewportState {
+  /** Software keyboard height in CSS px (0 when closed). */
+  keyboard: number;
+  /** Whether the app is ignoring a stale keyboard-sized visualViewport (S7, see installViewport). */
+  stale: boolean;
+  vvh: number;
+  top: number;
 }
 
-/** Tests only. */
-export function setViewportStaleForTest(stale: boolean): void {
-  vvStale = stale;
-}
+/** The visible area and keyboard, kept current by installViewport. Tests write it directly. */
+export const viewportState = signal<ViewportState>({ keyboard: 0, stale: false, vvh: 0, top: 0 });
 
 /** Current software keyboard height in CSS px (0 when closed). */
 export function keyboardHeight(): number {
-  return Math.max(kbHeight, vkHeight);
+  return viewportState.value.keyboard;
 }
 
 /** Whether a software keyboard is currently showing. */
@@ -79,11 +79,59 @@ export function keyboardOpen(): boolean {
   return keyboardHeight() >= KEYBOARD_MIN_PX;
 }
 
-/** Tests only. */
-export function setKeyboardHeightForTest(h: number): void {
-  kbHeight = h;
-  vkHeight = 0;
+export interface ViewportInputs {
+  vvH: number;
+  vvTop: number;
+  /** visualViewport.scale (1 unless pinch-zoomed). */
+  scale: number;
+  layoutH: number;
+  innerW: number;
+  /** Whether an editable element has focus. */
+  focused: boolean;
+  /** Whether nothing editable was focused since the app last became visible. */
+  resumed: boolean;
 }
+
+/**
+ * Pure: the next viewport state from the visualViewport readings, plus the
+ * full (keyboard-less) height at the current width carried between calls.
+ * The software keyboard's height here excludes the VirtualKeyboard API's.
+ *
+ * - Stale (S7): on iOS 27 standalone, a keyboard closed while the app was in
+ *   the background leaves visualViewport at the keyboard-open height after
+ *   resume. A software keyboard only shows for a focused editable, so until
+ *   one is focused after a resume (and while not pinch-zoomed) the layout
+ *   viewport is used instead.
+ * - resizes-content: where the layout viewport shrinks with the keyboard,
+ *   layout minus visual height reads 0, so the keyboard is also measured
+ *   against the full height: taken while nothing editable is focused or the
+ *   width changes, and kept as the largest height seen while focused.
+ */
+export function nextViewport(
+  prev: { fullW: number; fullH: number },
+  inp: ViewportInputs,
+): { state: ViewportState; fullW: number; fullH: number } {
+  const { focused, layoutH } = inp;
+  const stale = inp.resumed && !focused && inp.scale === 1;
+  let fullW = prev.fullW;
+  let fullH: number;
+  if (inp.innerW !== fullW || !focused) {
+    fullW = inp.innerW;
+    fullH = layoutH;
+  } else {
+    fullH = Math.max(prev.fullH, layoutH);
+  }
+  const v = stale
+    ? { vvh: layoutH, top: 0, keyboard: 0 }
+    : computeViewportVars({ height: inp.vvH, offsetTop: inp.vvTop }, layoutH);
+  const keyboard = !stale && focused
+    ? Math.max(v.keyboard, Math.round(fullH - Math.max(0, inp.vvH)))
+    : v.keyboard;
+  return { state: { keyboard, stale, vvh: v.vvh, top: v.top }, fullW, fullH };
+}
+
+const sameState = (a: ViewportState, b: ViewportState) =>
+  a.keyboard === b.keyboard && a.stale === b.stale && a.vvh === b.vvh && a.top === b.top;
 
 interface VirtualKeyboardLike extends EventTarget {
   overlaysContent: boolean;
@@ -110,39 +158,39 @@ export function installViewport(root: HTMLElement): () => void {
   // iOS 27 standalone: when the keyboard closes while the app is in the
   // background (the composer blurs on hide), visualViewport keeps reporting
   // the keyboard-open height after resume (392 of 812) with no keyboard drawn
-  // and never corrects itself, so the composer sat mid-screen (S7). An iOS
-  // software keyboard only shows for a focused editable element, so until
-  // something is focused again after a resume, a short viewport is stale.
+  // and never corrects itself, so the composer sat mid-screen (S7). Set on
+  // resume, cleared on focus; see nextViewport.
   let resumed = false;
+  // Keyboard height reported by the VirtualKeyboard API (Chromium).
+  let vkHeight = 0;
 
   // Where `interactive-widget=resizes-content` is honoured (a real iPhone in
   // standalone; not the iOS 27 simulator), the layout viewport shrinks with
   // the keyboard, so layout minus visual height reads 0 and the composer
-  // kept its home-indicator padding above the keyboard. So the keyboard is
-  // also measured against the full height at this width: taken while nothing
-  // editable is focused (no software keyboard shows then), and kept as the
-  // largest height seen while something is.
-  let fullW = window.innerWidth;
-  let fullH = layoutHeight();
+  // kept its home-indicator padding above the keyboard. The full height at
+  // this width is carried here; see nextViewport.
+  let full = { fullW: window.innerWidth, fullH: layoutHeight() };
 
   const apply = () => {
     if (!active) return;
-    const focused = editableFocused();
-    const stale = !!vv && resumed && !focused && ((vv as { scale?: number }).scale ?? 1) === 1;
-    vvStale = stale;
-    const lh = layoutHeight();
-    if (window.innerWidth !== fullW || !focused) {
-      fullW = window.innerWidth;
-      fullH = lh;
+    let v: ViewportState;
+    if (vv) {
+      const r = nextViewport(full, {
+        vvH: vv.height,
+        vvTop: vv.offsetTop,
+        scale: (vv as { scale?: number }).scale ?? 1,
+        layoutH: layoutHeight(),
+        innerW: window.innerWidth,
+        focused: editableFocused(),
+        resumed,
+      });
+      full = r;
+      v = r.state;
     } else {
-      fullH = Math.max(fullH, lh);
+      v = { keyboard: 0, stale: false, vvh: window.innerHeight, top: 0 };
     }
-    const v = vv && !stale
-      ? computeViewportVars(vv, lh)
-      : { vvh: vv ? lh : window.innerHeight, top: 0, keyboard: 0 };
-    kbHeight = vv && !stale && focused
-      ? Math.max(v.keyboard, Math.round(fullH - Math.max(0, vv.height)))
-      : v.keyboard;
+    v.keyboard = Math.max(v.keyboard, vkHeight);
+    if (!sameState(viewportState.peek(), v)) viewportState.value = v;
     const s = root.style;
     const vvh = `${v.vvh}px`;
     const top = `${v.top}px`;

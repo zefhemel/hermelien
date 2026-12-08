@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
-import { setViewportStaleForTest } from "../chat/viewport";
+import { viewportState } from "../chat/viewport";
 import { startQA, type QAHandle } from "./metrics";
 
 interface Posted {
@@ -601,7 +601,7 @@ describe("startQA", () => {
     composer.dataset.composer = "";
     document.body.appendChild(composer);
     composer.getBoundingClientRect = () => ({ top: 753, bottom: 812, height: 59 }) as DOMRect;
-    setViewportStaleForTest(true);
+    viewportState.value = { ...viewportState.value, stale: true };
     try {
       qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S7" });
       await vi.advanceTimersByTimeAsync(100);
@@ -609,7 +609,7 @@ describe("startQA", () => {
       const gaps = posted().flatMap((p) => p.body.samples.filter((x) => x.k === "gap").map((x) => x.v));
       expect(Math.max(0, ...gaps.map(Math.abs))).toBe(0);
     } finally {
-      setViewportStaleForTest(false);
+      viewportState.value = { ...viewportState.value, stale: false };
       (window as { innerHeight: number }).innerHeight = 768;
     }
   });
