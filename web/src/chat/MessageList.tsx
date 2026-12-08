@@ -139,6 +139,8 @@ interface ListState {
   pointerDown: boolean;
   /** Scroll events before this time follow user input (wheel, touch, keys, momentum). */
   userUntil: number;
+  /** The scroller's clientHeight the virtualizer last saw. */
+  clientH: number;
   /** When the width last changed: row resizes then are re-wrapping, not new content. */
   widthChangedAt: number;
   lastScrollAt: number;
@@ -166,6 +168,7 @@ function newState(agentId: string): ListState {
     touching: false,
     pointerDown: false,
     userUntil: 0,
+    clientH: 0,
     widthChangedAt: 0,
     lastScrollAt: 0,
     restTimer: undefined,
@@ -579,6 +582,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
         // painted every row at its estimate until the height cache loaded.
         if (entries.some((e) => e.target === el)) {
           viewportChanged = true;
+          st.clientH = el.clientHeight;
           st.v.setViewport(el.clientHeight - paddings(el).y);
           onWidth(el, false);
         }
@@ -601,6 +605,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
     });
     observer.current = ro;
     ro.observe(el);
+    if (stateRef.current) stateRef.current.clientH = el.clientHeight;
     stateRef.current?.v.setViewport(el.clientHeight - paddings(el).y);
     onWidth(el);
 
@@ -721,6 +726,13 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
     // Our own follow writes: the virtualizer already sits at the target.
     if (follow.current.active) return;
     const t = now();
+    // The scroller resized (the keyboard closing on a tap outside, a
+    // rotation) and the browser clamped scrollTop before the ResizeObserver
+    // ran: that is layout even with a finger down, and must not unpin.
+    if (s.clientH !== 0 && el.clientHeight !== s.clientH) {
+      restore("snap");
+      return;
+    }
     if (!(s.touching || s.pointerDown || t < s.userUntil)) {
       // Not the user: the browser clamped or re-laid out (a resize, content
       // re-wrapping). Put the list back where it belongs instead of treating

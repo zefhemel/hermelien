@@ -95,6 +95,39 @@ test.describe("keyboard", () => {
   });
 });
 
+test.describe("keyboard close", () => {
+  test.use({ serverOptions: { seed: 200 } });
+
+  // S3 (standalone, small iPhone): a tap outside closes the keyboard. The
+  // list grows and the browser clamps its scrollTop while the finger is still
+  // down; that clamp is layout, not the user scrolling, so the list stays
+  // pinned to the bottom.
+  test("closing the keyboard with a tap keeps the list at the bottom", async ({ page }) => {
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: size.width, height: 400 });
+    await page.goto("/?qa=1");
+    await waitOnline(page);
+    await expect(page.locator('[data-id="seed:199"]')).toBeInViewport({ timeout: 30_000 });
+    await page.waitForTimeout(500);
+
+    const list = await page.locator("main.list").boundingBox();
+    await page.mouse.move(list!.x + 40, list!.y + list!.height / 2);
+    await page.mouse.down();
+    await page.setViewportSize(size);
+    await page.waitForTimeout(100);
+    await page.mouse.up();
+    await page.waitForTimeout(500);
+
+    const off = await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>("main.list")!;
+      return Math.round(el.scrollHeight - el.clientHeight - el.scrollTop);
+    });
+    expect(off).toBeLessThanOrEqual(1);
+    await expect(page.locator('[data-id="seed:199"]')).toBeInViewport();
+    await expect(page.locator(".jump.is-visible")).toHaveCount(0);
+  });
+});
+
 test.describe("rotation", () => {
   test.use({ serverOptions: { seed: 200 } });
 
