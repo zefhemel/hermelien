@@ -357,10 +357,13 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
     c.style.transform = st.dev ? `translate3d(0, ${-st.dev}px, 0)` : "";
   }, []);
 
-  /** A touch drag or its momentum is in flight. */
+  /**
+   * A touch drag or its momentum is in flight: the user's scroll events are
+   * still arriving (lastScrollAt is only set for those, and at touchend).
+   */
   const touchScrolling = useCallback(() => {
     const st = stateRef.current;
-    return !!st && (st.touching || (st.dev !== 0 && now() - st.lastScrollAt < SCROLL_REST_MS));
+    return !!st && (st.touching || now() - st.lastScrollAt < SCROLL_REST_MS);
   }, []);
 
   const stopFollow = useCallback((snapToTarget: boolean) => {
@@ -437,6 +440,8 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
         if (Math.abs(delta) >= 0.5) {
           st.dev += delta;
           applyDev();
+          // Fold it in once the scroll comes to rest.
+          (el as HTMLElement & { __settle?: () => void }).__settle?.();
         }
         return;
       }
@@ -624,7 +629,11 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
       // Re-wrapped rows can leave the anchor out of view (a rotation): anchor
       // on the row now at the bottom, which stays where it is.
       if (viewportChanged || rewrapping) st.v.keepAnchorInView();
-      restore(viewportChanged || rewrapping ? "snap" : lastGrew ? "smooth" : "auto");
+      // Mid-fling (the keyboard's late viewport resize after a flick closed
+      // it) a scrollTop write is overwritten by the momentum on the next
+      // frame: absorb the change as a deviation instead ("auto").
+      const snap = (viewportChanged || rewrapping) && !touchScrolling();
+      restore(snap ? "snap" : lastGrew ? "smooth" : "auto");
       persist();
     });
     observer.current = ro;
@@ -698,7 +707,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
       st0.measureTimer = undefined;
       stopFollow(false);
     };
-  }, [restore, stopFollow, onWidth, persist]);
+  }, [restore, stopFollow, onWidth, persist, touchScrolling]);
 
   // After every render: observe and measure new rows, unobserve gone ones,
   // then restore scroll before the browser paints.
@@ -754,7 +763,16 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
     // rotation) and the browser clamped scrollTop before the ResizeObserver
     // ran: that is layout even with a finger down, and must not unpin.
     if (s.clientH !== 0 && el.clientHeight !== s.clientH) {
-      restore("snap");
+      if (touchScrolling()) {
+        // Mid-fling (the keyboard's late resize after a flick closed it):
+        // this is still the user's momentum, and its later events must stay
+        // theirs. A scrollTop write now would be overwritten by it.
+        s.userUntil = Math.max(s.userUntil, t + MOMENTUM_GAP_MS);
+        s.lastScrollAt = t;
+        restore("auto");
+      } else {
+        restore("snap");
+      }
       return;
     }
     if (!(s.touching || s.pointerDown || t < s.userUntil)) {

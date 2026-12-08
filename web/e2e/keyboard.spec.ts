@@ -126,6 +126,67 @@ test.describe("keyboard close", () => {
     await expect(page.locator('[data-id="seed:199"]')).toBeInViewport();
     await expect(page.locator(".jump.is-visible")).toHaveCount(0);
   });
+
+  // S20 (Safari): a flick dismisses the keyboard, and iOS resizes the visual
+  // viewport late, while the finger or its momentum is still scrolling. A
+  // scrollTop write then is overwritten by the scroll on the next frame, so
+  // the list shows one frame 300 px off. The resize must be absorbed as a
+  // deviation and folded into scrollTop once the scroll comes to rest.
+  // (Headless WebKit cannot hold momentum timing, so a finger stays down.)
+  test("a viewport resize while the user scrolls does not write scrollTop", async ({ page }) => {
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: size.width, height: size.height - 330 });
+    await page.goto("/?qa=1");
+    await waitOnline(page);
+    await expect(page.locator('[data-id="seed:199"]')).toBeInViewport({ timeout: 30_000 });
+    await page.evaluate(() => {
+      const list = document.querySelector<HTMLElement>("main.list")!;
+      list.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+      list.scrollTop = list.scrollHeight / 2;
+    });
+    await page.waitForTimeout(1500);
+    await page.evaluate(() => {
+      const list = document.querySelector<HTMLElement>("main.list")!;
+      const desc = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
+      const w = window as unknown as { __appWrites: number[]; __mine: boolean; __done: Promise<void> };
+      w.__appWrites = [];
+      w.__mine = false;
+      Object.defineProperty(list, "scrollTop", {
+        configurable: true,
+        get() {
+          return desc.get!.call(this);
+        },
+        set(v: number) {
+          if (!w.__mine) w.__appWrites.push(performance.now());
+          desc.set!.call(this, v);
+        },
+      });
+      list.dispatchEvent(new Event("touchstart"));
+      w.__done = (async () => {
+        for (let i = 0; i < 30; i++) {
+          w.__mine = true;
+          list.scrollTop = list.scrollTop - 12;
+          w.__mine = false;
+          await new Promise((r) => setTimeout(r, 16));
+        }
+      })();
+    });
+    await page.waitForTimeout(250);
+    await page.setViewportSize(size);
+    const res = await page.evaluate(async () => {
+      const w = window as unknown as { __appWrites: number[]; __done: Promise<void> };
+      await w.__done;
+      const during = w.__appWrites.length;
+      document.querySelector<HTMLElement>("main.list")!.dispatchEvent(new Event("touchend"));
+      await new Promise((r) => setTimeout(r, 800));
+      const content = document.querySelector<HTMLElement>("main.list .list-content");
+      return { during, after: w.__appWrites.length - during, transform: content?.style.transform ?? "" };
+    });
+    expect(res.during).toBe(0);
+    // At rest, the deviation is folded into scrollTop.
+    expect(res.after).toBeGreaterThan(0);
+    expect(res.transform).toBe("");
+  });
 });
 
 test.describe("rotation", () => {
