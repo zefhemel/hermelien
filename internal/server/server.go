@@ -339,34 +339,6 @@ func gapAt(a *agent, resumed *hermes.Event) gap {
 	return gap{open: a.tr.OpenTurns(), resumed: resumed}
 }
 
-// lookup finds the agent a client frame is for. A frame for an agent this
-// server does not have gets the usual error and ok is false. (Handlers
-// validate the frame's clientId themselves, with their own error copy.)
-func (s *Server) lookup(sess *session, clientID, agentID string) (*agent, bool) {
-	a := s.agents[agentID]
-	if a == nil {
-		sess.enqueue(protocol.ErrorFrame{ClientID: clientID, Message: errCopyNoAgent})
-		return nil, false
-	}
-	return a, true
-}
-
-// goHermes runs fn in the background, counted by wg (so Run waits for it),
-// with a context that ends after timeout or at shutdown. An error fn returns
-// is logged as "hermes <what> failed", unless the server is shutting down.
-// fn answers its own client.
-func (s *Server) goHermes(timeout time.Duration, what string, fn func(ctx context.Context) error) {
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		ctx, cancel := context.WithTimeout(s.ctx, timeout)
-		defer cancel()
-		if err := fn(ctx); err != nil && s.ctx.Err() == nil {
-			s.log.Warn("hermes "+what+" failed", "err", err)
-		}
-	}()
-}
-
 // reconcileLater runs reconcile in the background (it reads the transcript
 // from Hermes, so it must not hold up the event pump), one at a time per
 // agent.
