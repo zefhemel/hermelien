@@ -65,8 +65,10 @@ func (t *Translator) ensureTurn(adm string) (*turn, []protocol.Event) {
 }
 
 // endTurn ends the open turn of adm (nothing if it is not open): complete,
-// with text unless it is "", or failed. Its checklist task ends with it, and
-// the status goes idle when no turn is left.
+// with text unless it is "", or failed. A reply that did not fail and has
+// nothing to say (see finalText) is silent. Its checklist task ends with it,
+// and the status goes idle when no turn is left. This is the one place a
+// reply closes, live and when a gap settles it.
 func (t *Translator) endTurn(adm, text string, failed bool) []protocol.Event {
 	tr, ok := t.turns.live(adm)
 	if !ok {
@@ -75,9 +77,9 @@ func (t *Translator) endTurn(adm, text string, failed bool) []protocol.Event {
 	if text != "" {
 		tr.msg.Text = text
 	}
-	tr.msg.State = protocol.StateComplete
-	if failed {
-		tr.msg.State = protocol.StateFailed
+	tr.msg.State = protocol.StateFailed
+	if !failed {
+		tr.msg.Text, tr.msg.State = finalText(tr.msg.Text)
 	}
 	events := []protocol.Event{t.close(adm, tr)}
 	events = append(events, t.endTurnTask(adm, failed)...)
@@ -85,6 +87,17 @@ func (t *Translator) endTurn(adm, text string, failed bool) []protocol.Event {
 		events = t.setStatus(events, StatusIdle)
 	}
 	return events
+}
+
+// finalText is a finished reply's text and state: StateSilent with no text
+// when it is empty or only a Hermes silence marker, else StateComplete
+// without a silence marker closing it.
+func finalText(text string) (string, protocol.MessageState) {
+	text = hermes.StripTrailingSilence(text)
+	if strings.TrimSpace(text) == "" || hermes.IsSilence(text) {
+		return "", protocol.StateSilent
+	}
+	return text, protocol.StateComplete
 }
 
 // open starts tracking a turn and returns it with its first (streaming)

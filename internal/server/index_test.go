@@ -246,3 +246,21 @@ func TestMarkTurnTieBreaksByID(t *testing.T) {
 		}
 	}
 }
+
+// A silent reply, or a message of another kind than chat, never answers a
+// turn nor counts as a known reply.
+func TestSilentReplyIsNotAnAnswer(t *testing.T) {
+	idx := newMsgIndex()
+	t0 := time.Now().UTC()
+	idx.index(userMsg("u1", protocol.StateComplete, t0))
+	idx.index(protocol.Message{ID: "a:1", AgentID: "default", Role: protocol.RoleAgent, State: protocol.StateStreaming, Text: "NO_RE", CreatedAt: t0.Add(time.Second)})
+	idx.index(protocol.Message{ID: "a:1", AgentID: "default", Role: protocol.RoleAgent, State: protocol.StateSilent, CreatedAt: t0.Add(time.Second)})
+	idx.index(protocol.Message{ID: "n:1", AgentID: "default", Role: protocol.RoleAgent, Kind: protocol.KindNotice, Text: "Earlier conversation summarized", State: protocol.StateComplete, CreatedAt: t0.Add(2 * time.Second)})
+	v := idx.view("default")
+	if v.AnsweredBetween(t0, time.Time{}) {
+		t.Error("a silent reply or a notice answered the turn")
+	}
+	if v.ReplyKnown("Earlier conversation summarized") {
+		t.Error("a notice's text is a known reply")
+	}
+}

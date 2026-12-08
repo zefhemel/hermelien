@@ -166,6 +166,19 @@ describe("row helpers", () => {
   });
 });
 
+describe("silent replies", () => {
+  const silent = (id: string, sec: number): Message => ({ ...msg(id, sec), text: "", state: "silent" });
+  it("leaves a silent agent message out of the timeline", () => {
+    expect(ids(buildTimeline([msg("ask", 1, "user"), silent("quiet", 2), msg("u2", 3, "user")], [], []))).toEqual([
+      "ask",
+      "u2",
+    ]);
+  });
+  it("is skipped by lastShown", () => {
+    expect(lastShown([msg("ask", 1, "user"), silent("quiet", 2)])?.id).toBe("ask");
+  });
+});
+
 describe("lastShown", () => {
   it("skips waiting and cancelled messages, so a busy send adds no second typing row", () => {
     const q = (id: string, sec: number, state: Message["state"]): Message => ({ ...msg(id, sec, "user"), state });

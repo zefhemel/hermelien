@@ -28,6 +28,7 @@ describe("model", () => {
     expect(isHiddenMessage(msg("user", "steering"))).toBe(true);
     expect(isHiddenMessage(msg("user", "cancelled"))).toBe(true);
     expect(isHiddenMessage(msg("user", "complete"))).toBe(false);
+    expect(isHiddenMessage(msg("agent", "silent"))).toBe(true);
     expect(isWaitingMessage(msg("user", "queued"))).toBe(true);
     expect(isWaitingMessage(msg("user", "steering"))).toBe(true);
     expect(isWaitingMessage(msg("user", "cancelled"))).toBe(false);

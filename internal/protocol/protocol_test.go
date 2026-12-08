@@ -262,3 +262,34 @@ func TestInProcessEventsCarryTheirValue(t *testing.T) {
 		t.Errorf("lazy decode = %+v, %v, %q", v, err, back.EntityID())
 	}
 }
+
+// The fixtures carry a scheduled report (kind and title) and a silent reply,
+// and both decode as such.
+func TestFixturesHaveReportAndSilentMessages(t *testing.T) {
+	var report, silent bool
+	for _, raw := range loadFixtures(t).Server {
+		fr, err := protocol.DecodeServerFrame(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev, ok := fr.(protocol.EventsFrame)
+		if !ok {
+			continue
+		}
+		for _, e := range ev.Events {
+			v, err := e.Decode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, ok := v.(protocol.Message)
+			if !ok {
+				continue
+			}
+			report = report || (m.Kind == protocol.KindReport && m.Title == "Morning digest")
+			silent = silent || (m.State == protocol.StateSilent && m.Kind == "")
+		}
+	}
+	if !report || !silent {
+		t.Errorf("report %v, silent %v: fixtures.json lacks a scheduled report or a silent message", report, silent)
+	}
+}

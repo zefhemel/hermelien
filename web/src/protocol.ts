@@ -14,7 +14,8 @@ export type { WireMessage };
  * Where a message is in its life. "sending" is client-only (an optimistic message
  * not yet acked); the server never sends it. "queued", "steering" and "cancelled"
  * are waiting messages (user messages only): held in Hermes's queue until the
- * current reply ends, not chat bubbles until they become "complete".
+ * current reply ends, not chat bubbles until they become "complete". "silent" is
+ * an agent reply that ended with nothing to say: never a chat bubble.
  */
 export type MessageState = WireMessageState | "sending";
 

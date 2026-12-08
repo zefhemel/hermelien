@@ -12,8 +12,9 @@ const waiting = (m: Pick<Message, "state">) => m.state === "queued" || m.state =
 /** A user message Hermes holds in its queue, or is handing to the running reply (the up next tray). */
 export const isWaitingMessage = (m: Pick<Message, "role" | "state">) => m.role === "user" && waiting(m);
 
-/** Waiting (up next) or cancelled: not a row in the chat. */
-export const isHiddenMessage = (m: Pick<Message, "state">) => waiting(m) || m.state === "cancelled";
+/** Waiting (up next), cancelled or silent: not a row in the chat. */
+export const isHiddenMessage = (m: Pick<Message, "state">) =>
+  waiting(m) || m.state === "cancelled" || m.state === "silent";
 
 /**
  * The step to show as current: the newest running one; else, with

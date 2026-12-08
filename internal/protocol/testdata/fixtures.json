@@ -167,6 +167,33 @@
         }
       ]
     },
+    {
+      "t": "events",
+      "cursor": 12,
+      "events": [
+        {
+          "seq": 11,
+          "type": "message.upserted",
+          "agentId": "default",
+          "data": {
+            "id": "rep:9a41",
+            "agentId": "default",
+            "role": "user",
+            "text": "## Morning digest\n\nNo new invoices today.",
+            "state": "complete",
+            "createdAt": "2026-12-08T07:00:00Z",
+            "kind": "scheduled_report",
+            "title": "Morning digest"
+          }
+        },
+        {
+          "seq": 12,
+          "type": "message.upserted",
+          "agentId": "default",
+          "data": { "id": "a:9a41", "agentId": "default", "role": "agent", "text": "", "state": "silent", "createdAt": "2026-12-08T07:00:01Z" }
+        }
+      ]
+    },
     { "t": "events", "cursor": 0, "events": [] },
     {
       "t": "snapshot",

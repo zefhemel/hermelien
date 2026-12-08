@@ -46,7 +46,7 @@ func (j *fakeJournal) SentUserAt(id string) (time.Time, bool) {
 
 func (j *fakeJournal) ReplyKnown(text string) bool {
 	for _, m := range j.msgs {
-		if m.Role == protocol.RoleAgent && m.State != protocol.StateStreaming && m.Text != "" &&
+		if m.Role == protocol.RoleAgent && isReply(m) && m.Text != "" &&
 			strings.TrimSpace(m.Text) == strings.TrimSpace(text) {
 			return true
 		}
@@ -54,9 +54,15 @@ func (j *fakeJournal) ReplyKnown(text string) bool {
 	return false
 }
 
+// isReply: what the server index counts as a reply (a chat agent message
+// that is finished and not silent).
+func isReply(m protocol.Message) bool {
+	return m.Role != protocol.RoleUser && m.Kind == "" && m.State != protocol.StateStreaming && m.State != protocol.StateSilent
+}
+
 func (j *fakeJournal) AnsweredBetween(from, to time.Time) bool {
 	for _, m := range j.msgs {
-		if m.Role != protocol.RoleUser && m.State != protocol.StateStreaming &&
+		if isReply(m) &&
 			!m.CreatedAt.Before(from) && (to.IsZero() || m.CreatedAt.Before(to)) {
 			return true
 		}
@@ -316,5 +322,23 @@ func TestReconcileGapKnowsItsOwnEndedReplyText(t *testing.T) {
 	j := newFakeJournal(protocol.Message{ID: "a:A", AgentID: "default", Role: protocol.RoleAgent, State: protocol.StateStreaming, CreatedAt: fixedNow})
 	if got := ids(messages(t, tr.ReconcileGap(rows, nil, tr.GapMark(), j))); got != "a:A r:8" {
 		t.Fatalf("journaled %q, want the unknown prompt and the settled reply", got)
+	}
+}
+
+// A silent reply journaled after a prompt does not answer it: the real reply
+// the transcript has after it is journaled.
+func TestReconcileSilentReplyIsNotAnAnswer(t *testing.T) {
+	t0 := fixedNow.Add(-time.Hour)
+	rows := FromHistory("default", []hermes.RawMessage{
+		rawRow("3", "user", "anything new?", t0, "c-u"),
+		rawRow("4", "assistant", "Yes, one thing.", t0.Add(2*time.Second), ""),
+	})
+	j := newFakeJournal(
+		protocol.Message{ID: "u:c-u", AgentID: "default", ClientID: "c-u", Role: protocol.RoleUser, Text: "anything new?", State: protocol.StateComplete, CreatedAt: t0},
+		protocol.Message{ID: "a:S", AgentID: "default", Role: protocol.RoleAgent, State: protocol.StateSilent, CreatedAt: t0.Add(time.Second)},
+	)
+	tr := newTest()
+	if got := ids(messages(t, tr.ReconcileGap(rows, resumed, tr.GapMark(), j))); got != "r:4" {
+		t.Fatalf("journaled %q, want the real reply r:4", got)
 	}
 }

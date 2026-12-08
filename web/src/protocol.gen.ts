@@ -10,8 +10,12 @@ export type Role = (typeof ROLES)[number];
  * has "sending" for optimistic messages that were not acked yet; the server
  * never sends it.
  */
-export const MESSAGE_STATES = ["streaming", "complete", "failed", "queued", "steering", "cancelled"] as const;
+export const MESSAGE_STATES = ["streaming", "complete", "failed", "queued", "steering", "cancelled", "silent"] as const;
 export type MessageState = (typeof MESSAGE_STATES)[number];
+
+/** MessageKind is what a message is, beyond ordinary chat ("" = chat). */
+export const MESSAGE_KINDS = ["scheduled_report", "notice"] as const;
+export type MessageKind = (typeof MESSAGE_KINDS)[number];
 
 /**
  * EventType is the type of a journaled event. Each constant's "Data:"
@@ -106,6 +110,13 @@ export interface Message {
    * running reply (QueueActionSteer).
    */
   canSteer?: boolean;
+  /**
+   * Kind is what the message is beyond chat ("" = chat). Optional for the
+   * client: journals and caches from before it existed lack it.
+   */
+  kind?: MessageKind;
+  /** Title is a report's job name (KindReport), else "". */
+  title?: string;
 }
 
 /** Step is one thing an agent did while working on a reply: a tool call. */
@@ -383,7 +394,7 @@ export interface Wire {
 }
 export const SCHEMAS: Readonly<Record<keyof Wire, Readonly<Record<string, string>>>> = {
   Agent: { id: "string", name: "string", title: "string", avatar: "string", color: "string?", shape: "string?", status: "string", unread: "number" },
-  Message: { id: "string", agentId: "string", clientId: "string?", role: "Role", text: "string", state: "MessageState", createdAt: "string", activity: "Step[]?", canSteer: "boolean?" },
+  Message: { id: "string", agentId: "string", clientId: "string?", role: "Role", text: "string", state: "MessageState", createdAt: "string", activity: "Step[]?", canSteer: "boolean?", kind: "MessageKind?", title: "string?" },
   Step: { id: "string", tool: "string", detail: "string?", state: "StepState", durationMs: "number?" },
   Prompt: { id: "string", agentId: "string", kind: "PromptKind", state: "PromptState", createdAt: "string", expiresAt: "string?", messageId: "string", title: "string", detail: "string", cautious: "boolean", choices: "ApprovalChoice[]?", questions: "Question[]?", answer: "string" },
   Question: { id: "string", text: "string", choices: "string[]?", recommended: "number", multi: "boolean" },
@@ -399,6 +410,7 @@ export const SCHEMAS: Readonly<Record<keyof Wire, Readonly<Record<string, string
 export const ENUMS: Readonly<Record<string, readonly string[]>> = {
   Role: ROLES,
   MessageState: MESSAGE_STATES,
+  MessageKind: MESSAGE_KINDS,
   StepState: STEP_STATES,
   PromptKind: PROMPT_KINDS,
   PromptState: PROMPT_STATES,

@@ -310,7 +310,8 @@ func (t *Translator) setStatus(events []protocol.Event, s string) []protocol.Eve
 
 // FromHistory converts transcript bubbles (oldest first) to complete
 // messages. Ids are "r:" + row id (see HistoryRowID); a user message keeps its
-// submission id as ClientID.
+// submission id as ClientID. An assistant row with nothing to say is silent,
+// and a silence marker closing one is dropped, as live (see finalText).
 func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
 	out := make([]protocol.Message, 0, len(msgs))
 	for _, m := range msgs {
@@ -327,13 +328,17 @@ func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
 		if m.ID == "" {
 			continue
 		}
+		text, state := m.Text, protocol.StateComplete
+		if role == protocol.RoleAgent {
+			text, state = finalText(text)
+		}
 		out = append(out, protocol.Message{
 			ID:        historyPrefix + m.ID,
 			AgentID:   agentID,
 			ClientID:  clientID,
 			Role:      role,
-			Text:      m.Text,
-			State:     protocol.StateComplete,
+			Text:      text,
+			State:     state,
 			CreatedAt: m.CreatedAt.UTC(),
 		})
 	}

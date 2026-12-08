@@ -34,7 +34,7 @@ type Exact<T, K extends readonly PropertyKey[]> = [Exclude<keyof T, K[number]>] 
 const keys = <T,>() => <const K extends readonly (keyof T)[]>(k: K & Exact<T, K>) => k;
 type Fields<T> = { [P in keyof T]: unknown };
 const OPTIONAL: Record<string, readonly string[]> = {
-  message: ["clientId", "activity", "canSteer"],
+  message: ["clientId", "activity", "canSteer", "kind", "title"],
   step: ["detail", "durationMs"],
   error: ["clientId"],
   prompt: ["expiresAt", "choices", "questions"],
@@ -47,7 +47,19 @@ const OPTIONAL: Record<string, readonly string[]> = {
 };
 const FIELDS: Record<string, readonly string[]> = {
   agent: keys<Agent>()(["id", "name", "title", "avatar", "color", "shape", "status", "unread"]),
-  message: keys<Message>()(["id", "agentId", "clientId", "role", "text", "state", "createdAt", "activity", "canSteer"]),
+  message: keys<Message>()([
+    "id",
+    "agentId",
+    "clientId",
+    "role",
+    "text",
+    "state",
+    "createdAt",
+    "activity",
+    "canSteer",
+    "kind",
+    "title",
+  ]),
   step: keys<Step>()(["id", "tool", "detail", "state", "durationMs"]),
   event: keys<Fields<Event>>()(["seq", "type", "agentId", "data"]),
   hello: keys<Extract<ClientFrame, { t: "hello" }>>()(["t", "cursor"]),

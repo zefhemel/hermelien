@@ -102,7 +102,7 @@ export function calibrationKey(i: Item): string {
   }
 }
 
-/** The newest message the chat shows (waiting and cancelled ones are not in it). */
+/** The newest message the chat shows (waiting, cancelled and silent ones are not in it). */
 export function lastShown(list: readonly Message[]): Message | undefined {
   for (let i = list.length - 1; i >= 0; i--) if (!isHiddenMessage(list[i])) return list[i];
   return undefined;

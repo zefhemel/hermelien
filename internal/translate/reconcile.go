@@ -14,12 +14,12 @@ type JournalView interface {
 	// SentUserAt is the journaled CreatedAt of user message msgID, false
 	// if it is not journaled.
 	SentUserAt(msgID string) (time.Time, bool)
-	// ReplyKnown reports whether a finished reply with this text (trimmed)
-	// is journaled.
+	// ReplyKnown reports whether a finished chat reply with this text
+	// (trimmed) is journaled.
 	ReplyKnown(text string) bool
-	// AnsweredBetween reports whether an agent message that is not
-	// streaming is journaled with CreatedAt in [from, to); a zero to is
-	// open-ended.
+	// AnsweredBetween reports whether a reply (a chat agent message that
+	// is neither streaming nor silent) is journaled with CreatedAt in
+	// [from, to); a zero to is open-ended.
 	AnsweredBetween(from, to time.Time) bool
 	// NextSentUser is the earliest CreatedAt after after of a user message
 	// journaled sent (complete or failed): waiting and cancelled ones do

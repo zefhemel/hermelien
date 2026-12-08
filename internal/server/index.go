@@ -84,7 +84,7 @@ type turnMark struct {
 	// sentUser: a user message journaled complete or failed (a waiting or
 	// cancelled one does not bound a turn).
 	sentUser bool
-	// reply: an agent message not streaming.
+	// reply: an agent message that answers a turn (isReply).
 	reply bool
 }
 
@@ -133,6 +133,12 @@ func waitingState(state protocol.MessageState) bool {
 	return state == protocol.StateQueued || state == protocol.StateSteering
 }
 
+// isReply reports whether m, an agent message, counts as a reply: a chat
+// message (no Kind) that is finished and not silent.
+func isReply(m protocol.Message) bool {
+	return m.Kind == "" && m.State != protocol.StateStreaming && m.State != protocol.StateSilent
+}
+
 // index records a journaled message.
 func (x *msgIndex) index(m protocol.Message) {
 	x.mu.Lock()
@@ -142,7 +148,7 @@ func (x *msgIndex) index(m protocol.Message) {
 	}
 	x.msgTimes[m.ID] = m.CreatedAt
 	x.markTurn(m)
-	if m.Role == protocol.RoleAgent && m.State != protocol.StateStreaming && m.Text != "" {
+	if m.Role == protocol.RoleAgent && isReply(m) && m.Text != "" {
 		texts := x.agentTexts[m.AgentID]
 		if texts == nil {
 			texts = bounded.New[uint64, struct{}](replyMemory)
@@ -190,7 +196,7 @@ func (x *msgIndex) markTurn(m protocol.Message) {
 	marks[m.ID] = turnMark{
 		createdAt: m.CreatedAt,
 		sentUser:  m.Role == protocol.RoleUser && (m.State == protocol.StateComplete || m.State == protocol.StateFailed),
-		reply:     m.Role != protocol.RoleUser && m.State != protocol.StateStreaming,
+		reply:     m.Role != protocol.RoleUser && isReply(m),
 	}
 	if len(marks) <= turnMemory {
 		return

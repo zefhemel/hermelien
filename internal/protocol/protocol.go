@@ -40,6 +40,18 @@ const (
 	StateQueued    MessageState = "queued"    // waiting its turn
 	StateSteering  MessageState = "steering"  // being handed to the running reply
 	StateCancelled MessageState = "cancelled" // removed from the queue before it ran
+
+	// StateSilent: the reply ended with nothing to say (no text, or only a
+	// Hermes silence marker). Never a chat row, and never counts as a reply.
+	StateSilent MessageState = "silent"
+)
+
+// MessageKind is what a message is, beyond ordinary chat ("" = chat).
+type MessageKind string
+
+const (
+	KindReport MessageKind = "scheduled_report" // a scheduled job's output delivered to the chat
+	KindNotice MessageKind = "notice"           // a one-line machine notice (background work, compaction)
 )
 
 // EventType is the type of a journaled event. Each constant's "Data:"
@@ -89,6 +101,11 @@ type Message struct {
 	// CanSteer: a waiting message (StateQueued) Hermes can hand to the
 	// running reply (QueueActionSteer).
 	CanSteer bool `json:"canSteer,omitempty"`
+	// Kind is what the message is beyond chat ("" = chat). Optional for the
+	// client: journals and caches from before it existed lack it.
+	Kind MessageKind `json:"kind,omitempty" ts:"MessageKind?"`
+	// Title is a report's job name (KindReport), else "".
+	Title string `json:"title,omitempty" ts:"string?"`
 }
 
 // StepState is where a step is.
