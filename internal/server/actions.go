@@ -123,10 +123,7 @@ func ackResult(promptID string, events []protocol.Event, res hermes.AnswerResult
 		if e.Type != protocol.TypePromptUpserted || e.EntityID() != promptID {
 			continue
 		}
-		v, err := e.Decode()
-		if err != nil {
-			continue
-		}
+		v, _ := e.Decode() // built in-process: never fails
 		switch v.(protocol.Prompt).State {
 		case protocol.PromptAnswered:
 			return protocol.ResultResolved

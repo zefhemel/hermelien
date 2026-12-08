@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -229,5 +230,35 @@ func TestWaitingMessageStatesRoundTrip(t *testing.T) {
 		if err != nil || v.(protocol.AckFrame).Result != r {
 			t.Errorf("ack %s: %+v %v", r, v, err)
 		}
+	}
+}
+
+func TestInProcessEventsCarryTheirValue(t *testing.T) {
+	m := protocol.Message{ID: "m:1", AgentID: "a", Role: protocol.RoleAgent, Text: "hi", State: protocol.StateComplete}
+	e := protocol.MessageUpserted(m)
+	wire, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Data = json.RawMessage(`{corrupt`) // Decode and EntityID must not read it
+	v, err := e.Decode()
+	if err != nil || !reflect.DeepEqual(v, m) {
+		t.Fatalf("Decode = %+v, %v; want %+v", v, err, m)
+	}
+	if e.EntityID() != "m:1" {
+		t.Errorf("EntityID = %q", e.EntityID())
+	}
+	// The cached fields are not serialised.
+	if strings.Contains(string(wire), "value") || strings.Contains(string(wire), "entityID") {
+		t.Errorf("wire form leaks cache: %s", wire)
+	}
+	// An event read from JSON still decodes lazily.
+	var back protocol.Event
+	if err := json.Unmarshal(wire, &back); err != nil {
+		t.Fatal(err)
+	}
+	v, err = back.Decode()
+	if err != nil || !reflect.DeepEqual(v, m) || back.EntityID() != "m:1" {
+		t.Errorf("lazy decode = %+v, %v, %q", v, err, back.EntityID())
 	}
 }

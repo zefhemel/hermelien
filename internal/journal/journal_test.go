@@ -330,3 +330,21 @@ func TestSnapshotPromptsAndTasks(t *testing.T) {
 		t.Errorf("tasks %s, want %s", got, want)
 	}
 }
+
+func TestEventsReadBackDecodeLazily(t *testing.T) {
+	j, _ := openTemp(t)
+	if _, err := j.Append(msg("m:1", "hello", protocol.StateComplete, time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC))); err != nil {
+		t.Fatal(err)
+	}
+	evs, _, err := j.Since(0, 0)
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("Since: %v %v", evs, err)
+	}
+	v, err := evs[0].Decode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := v.(protocol.Message); m.Text != "hello" || evs[0].EntityID() != "m:1" {
+		t.Errorf("decoded %+v, entity %q", m, evs[0].EntityID())
+	}
+}

@@ -94,10 +94,7 @@ func (h *hub) appendLocked(events ...protocol.Event) ([]protocol.Event, error) {
 		return nil, err
 	}
 	for _, e := range out {
-		v, err := e.Decode()
-		if err != nil {
-			continue
-		}
+		v, _ := e.Decode() // built in-process: never fails
 		switch d := v.(type) {
 		case protocol.Message:
 			h.indexMessage(d)
@@ -219,15 +216,14 @@ func (h *hub) upsertUser(evs []protocol.Event, sentAt func(id string) (time.Time
 	out := make([]protocol.Event, 0, len(evs))
 	for _, e := range evs {
 		if e.Type == protocol.TypeMessageUpserted {
-			if v, err := e.Decode(); err == nil {
-				if m, ok := v.(protocol.Message); ok && m.Role == protocol.RoleUser {
-					at, sent := sentAt(m.ID)
-					merged, keep := h.idx.upsertUser(m, at, sent)
-					if !keep {
-						continue
-					}
-					e = protocol.MessageUpserted(merged)
+			v, _ := e.Decode() // built in-process: never fails
+			if m, ok := v.(protocol.Message); ok && m.Role == protocol.RoleUser {
+				at, sent := sentAt(m.ID)
+				merged, keep := h.idx.upsertUser(m, at, sent)
+				if !keep {
+					continue
 				}
+				e = protocol.MessageUpserted(merged)
 			}
 		}
 		out = append(out, e)

@@ -218,6 +218,14 @@ type Event struct {
 	Type    string          `json:"type"`
 	AgentID string          `json:"agentId"`
 	Data    json.RawMessage `json:"data"`
+
+	// entityID and value are set by the constructors below, so consumers of
+	// events built in-process need not decode the JSON the process just
+	// encoded. They are not serialised. Events read from JSON (the journal)
+	// leave them unset and decode lazily; nothing is cached on such an event,
+	// so copying an Event by value shares no mutable state.
+	entityID string
+	value    any
 }
 
 func newEvent(typ, agentID string, data any) Event {
@@ -226,7 +234,19 @@ func newEvent(typ, agentID string, data any) Event {
 		// Only plain structs of this package are marshaled here.
 		panic(fmt.Sprintf("protocol: marshal %s: %v", typ, err))
 	}
-	return Event{Type: typ, AgentID: agentID, Data: b}
+	return Event{Type: typ, AgentID: agentID, Data: b, entityID: entityOf(typ, agentID, data), value: data}
+}
+
+func entityOf(typ, agentID string, data any) string {
+	switch d := data.(type) {
+	case Message:
+		return d.ID
+	case Prompt:
+		return d.ID
+	case Task:
+		return d.ID
+	}
+	return agentID
 }
 
 // AgentUpserted returns an agent.upserted event for a.
@@ -247,7 +267,12 @@ func PromptUpserted(p Prompt) Event { return newEvent(TypePromptUpserted, p.Agen
 func TaskUpserted(t Task) Event { return newEvent(TypeTaskUpserted, t.AgentID, t) }
 
 // Decode returns the event's Data as Agent, Message, Status, Prompt or Task.
+// An event built in-process returns the value it was built from; one read from
+// JSON parses Data.
 func (e Event) Decode() (any, error) {
+	if e.value != nil {
+		return e.value, nil
+	}
 	var err error
 	switch e.Type {
 	case TypeAgentUpserted:
@@ -279,6 +304,9 @@ func (e Event) Decode() (any, error) {
 // prompt.upserted and task.upserted. Later events with the same (Type,
 // EntityID) supersede earlier ones.
 func (e Event) EntityID() string {
+	if e.value != nil {
+		return e.entityID
+	}
 	switch e.Type {
 	case TypeMessageUpserted, TypePromptUpserted, TypeTaskUpserted:
 		var m struct {
