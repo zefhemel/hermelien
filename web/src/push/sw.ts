@@ -112,7 +112,7 @@ export async function onNotificationClick(n: { data?: unknown; close(): void }, 
 
 // base64url (padding optional) → bytes, for applicationServerKey: every
 // browser takes a BufferSource, not every one a string.
-function keyBytes(b64url: string): Uint8Array {
+export function keyBytes(b64url: string): Uint8Array {
   const b64 = b64url.replace(/-/g, "+").replace(/_/g, "/");
   const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
   return Uint8Array.from(bin, (c) => c.charCodeAt(0));
