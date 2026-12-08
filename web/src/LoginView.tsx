@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState } from "preact/hooks";
 import { BotFace } from "./chat/Header";
 import { readLook } from "./chat/look";
 import { login } from "./server";
+import "./login.css";
 
 export interface LoginViewProps {
   /** After a successful login (the app reloads). */

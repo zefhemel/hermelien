@@ -1,0 +1,37 @@
+/* Login (src/LoginView.tsx): the face and a small form, centered. */
+.login {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow-y: auto;
+  padding: calc(var(--safe-top) + 24px) calc(20px + var(--safe-right)) calc(var(--safe-bottom) + 24px)
+    calc(20px + var(--safe-left));
+}
+.login-card {
+  width: min(100%, 22rem);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.login-face {
+  align-self: center;
+  width: 72px;
+  height: 72px;
+  filter: drop-shadow(0 8px 16px rgb(0 0 0 / 0.16));
+}
+.login-face .face {
+  width: 72px;
+  height: 72px;
+}
+.login-title {
+  margin: -4px 0 4px;
+  text-align: center;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.login-btn {
+  min-height: 44px;
+  border-radius: 22px;
+}

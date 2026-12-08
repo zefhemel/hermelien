@@ -1,5 +1,5 @@
 // Cards (prompts, tasks) and their sheets load as their own chunk (cards.ts),
-// so they stay out of the first-screen budget: preloaded once the app is
+// with their CSS, so they stay out of the first-screen budget: preloaded once the app is
 // idle, or as soon as a card is in the chat. Until then a card shows its
 // title only.
 
