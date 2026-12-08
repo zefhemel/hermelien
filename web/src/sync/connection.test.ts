@@ -485,6 +485,29 @@ describe("prompts and tasks", () => {
     await expect(r).resolves.toBeUndefined();
   });
 
+  it("queueAction rejects with Hermes's refusal (ack result, then the server's error frame)", async () => {
+    const { s } = await online();
+    const m: Message = { id: "u-1", agentId: "default", role: "user", text: "x", state: "queued", createdAt: "2026-12-08T10:00:00Z" };
+    const cases: [string, string | undefined, string | null][] = [
+      ["started", "It already started.", "It already started."],
+      ["unavailable", "It can't take that right now.", "It can't take that right now."],
+      ["gone", undefined, null],
+    ];
+    for (const [result, copy, want] of cases) {
+      const before = s.sent.length;
+      const r = queueAction(m, "steer");
+      const settled = r.then(
+        () => null,
+        (e: Error) => e.message,
+      );
+      await until(() => s.sent.length > before, "frame");
+      const f = s.sent[s.sent.length - 1] as { clientId: string };
+      s.serverSend({ t: "ack", clientId: f.clientId, messageId: "", result: result as "started" });
+      if (copy) s.serverSend({ t: "error", clientId: f.clientId, message: copy });
+      expect(await settled).toBe(want);
+    }
+  });
+
   it("a queueAction in flight when the socket drops is not resent", async () => {
     const { s } = await online();
     const m: Message = { id: "u-1", agentId: "default", role: "user", text: "x", state: "queued", createdAt: "2026-12-08T10:00:00Z" };

@@ -617,12 +617,13 @@ func TestIdleQueuedIsNotWaiting(t *testing.T) {
 		t.Errorf("started row produced %v", evs)
 	}
 
-	// Never started: cancelled while idle, it leaves the list (cancelled,
-	// so a client that journaled it drops it).
+	// Dropped from the list before its start was seen: Hermes took it. It
+	// is sent (complete), never cancelled, which would undo a send a client
+	// journaled as complete.
 	tr = newTest()
 	tr.Apply(pendingInfo(false, pendingRow("Y1", "y", "queued", false, `"steer"`, "bye")))
 	evs, _ = tr.Apply(pendingInfo(false))
-	if m := oneUserMessage(t, evs); m.State != protocol.StateCancelled || m.Text != "bye" {
+	if m := oneUserMessage(t, evs); m.State != protocol.StateComplete || m.Text != "bye" || !m.CreatedAt.Equal(fixedNow) {
 		t.Errorf("idle row gone %+v", m)
 	}
 
@@ -943,5 +944,41 @@ func TestListedStartedIsSentNow(t *testing.T) {
 	tr.Apply(pendingInfo(true, runningRow))
 	if at, ok := tr.SentAt(UserMessageID("z")); !ok || !at.Equal(clock) {
 		t.Errorf("steer SentAt = %v, %v", at, ok)
+	}
+}
+
+// A running turn stopped before any of its events reached a fresh translator
+// (restart mid-turn, then a stop): its cancelled completion ends the turn
+// and the status goes idle. A waiting row's cancel still settles only it.
+func TestCancelledCompletionOfUnseenTurnEndsIt(t *testing.T) {
+	tr := newTest()
+	tr.Apply(pendingInfo(true, runningRow))
+	// Shown busy (as when a status was set before this translator's turn
+	// tracking lost the turn).
+	tr.status = StatusThinking
+	evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "R", Generation: 7,
+		Payload: json.RawMessage(`{"text":"","outcome":"cancelled","status":"interrupted"}`)})
+	if got := statuses(t, evs); len(got) == 0 || got[len(got)-1] != StatusIdle {
+		t.Fatalf("statuses %q, want idle at the end (events %v)", got, evs)
+	}
+	if len(agentMessages(t, evs)) == 0 {
+		t.Errorf("the stopped turn's reply was not closed: %v", evs)
+	}
+	if open := tr.OpenTurns(); len(open) != 0 {
+		t.Errorf("open turns %+v", open)
+	}
+
+	// A queued row's cancel (no execution generation) while a turn runs:
+	// only the row is settled, the turn goes on.
+	tr = newTest()
+	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "R", Payload: json.RawMessage(`{}`)})
+	tr.Apply(pendingInfo(true, runningRow, pendingRow("X1", "x", "queued", false, `"steer"`, "one")))
+	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "X1",
+		Payload: json.RawMessage(`{"admission_id":"X1","text":"","content":"","outcome":"cancelled"}`)})
+	if m := oneUserMessage(t, evs); m.State != protocol.StateCancelled {
+		t.Fatalf("cancelled row %+v", m)
+	}
+	if len(statuses(t, evs)) != 0 || len(agentMessages(t, evs)) != 0 {
+		t.Errorf("a queued cancel touched the running turn: %v", evs)
 	}
 }

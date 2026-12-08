@@ -2,8 +2,8 @@
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Message, MessageState, QueueAction } from "../protocol";
-import { resetChat, upsert } from "../store/chat";
+import type { AckFrame, Message, MessageState, QueueAction } from "../protocol";
+import { releaseRequester, resetChat, setRequester, upsert, type Requester } from "../store/chat";
 import { UpNextTray } from "./UpNextTray";
 
 let host: HTMLElement;
@@ -167,17 +167,38 @@ describe("UpNextTray", () => {
       // Back in the queue (the turn never took it), then steered again.
       act(() => upsert({ ...m, state: "steering", canSteer: false }));
       act(() => upsert({ ...m, state: "queued", canSteer: true }));
-      await act(async () => vi.advanceTimersByTime(6000));
+      await act(async () => {
+        vi.advanceTimersByTime(6000);
+      });
       await click(steerIn(rows()[0]));
       expect(rows()[0].textContent).toContain("Steering…");
       // The first hold's timer fires: the second hold stays.
-      await act(async () => vi.advanceTimersByTime(5000));
+      await act(async () => {
+        vi.advanceTimersByTime(5000);
+      });
       expect(rows()[0].textContent).toContain("Steering…");
       // Its own timer ends it if the server never reports a change.
-      await act(async () => vi.advanceTimersByTime(6000));
+      await act(async () => {
+        vi.advanceTimersByTime(6000);
+      });
       expect(steerIn(rows()[0])).toBeDefined();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("shows Hermes's refusal carried by the ack (the store's own queueAction)", async () => {
+    waiting("go right");
+    const r: Requester = async (f) => ({ t: "ack", clientId: f.clientId, messageId: "", result: "started" }) as AckFrame;
+    setRequester(r);
+    try {
+      act(() => render(<UpNextTray agentId="default" online={true} />, host));
+      await click(steerIn(rows()[0]));
+      await act(async () => {});
+      expect(host.querySelector("[role=alert]")?.textContent).toBe("It already started.");
+      expect(steerIn(rows()[0])).toBeDefined();
+    } finally {
+      releaseRequester(r);
     }
   });
 

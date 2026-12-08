@@ -188,9 +188,16 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 			return nil, nil
 		}
 		tr := t.turns[e.AdmissionID]
-		if tr == nil && (p.Outcome == outcomeCancelled || p.Outcome == outcomeSteered) {
+		w := t.inputs[t.byAdmission[e.AdmissionID]]
+		waitingRow := w != nil && !w.final()
+		if tr == nil && (p.Outcome == outcomeSteered ||
+			(p.Outcome == outcomeCancelled && (waitingRow || e.Generation == 0))) {
 			// A waiting message cancelled or steered (handed to the running
-			// turn): no turn of its own, and the running one goes on.
+			// turn): no turn of its own, and the running one goes on. A
+			// cancelled completion of a turn that ran (it has an execution
+			// generation) and that is not still waiting here, say one stopped
+			// after a restart before any of its events arrived, ends that turn
+			// below, so the status goes idle.
 			return t.settleWaiting(e.AdmissionID, p.Outcome), nil
 		}
 		if tr == nil {
@@ -388,6 +395,11 @@ func (t *Translator) userPrompts(rows []hermes.PendingAdmission, running, gap bo
 		case w.msg.State == protocol.StateSteering:
 			// The running turn took it.
 			events = append(events, t.sendWaiting(w)...)
+		case w.msg.State == "":
+			// An idle send, followed but never shown as waiting: Hermes
+			// took it (its start may come later, or was folded in). Not a
+			// cancel, which would undo the send a client journaled.
+			events = append(events, t.setWaiting(w, protocol.StateComplete)...)
 		default:
 			events = append(events, t.setWaiting(w, protocol.StateCancelled)...)
 		}

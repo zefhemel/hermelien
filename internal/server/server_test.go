@@ -1326,3 +1326,36 @@ func TestOwnQueuedStateChangesReachClients(t *testing.T) {
 		t.Errorf("desktop prompt: %d upserts", n)
 	}
 }
+
+// A cancelled (or waiting) user message journaled inside a turn does not
+// split it: the turn's reply still counts as journaled, so the transcript's
+// copy of it is not journaled again.
+func TestGapIgnoresUnsentMessagesInTurns(t *testing.T) {
+	base := time.Now().Add(-time.Hour)
+	rows := []hermes.RawMessage{
+		{ID: "3", Role: "user", Text: "what time is it?", CreatedAt: base.Add(time.Minute), SubmissionID: "c-live"},
+		{ID: "4", Role: "assistant", Text: "Let me check.", CreatedAt: base.Add(time.Minute + time.Second)},
+		{ID: "5", Role: "assistant", Text: "It is noon.", CreatedAt: base.Add(time.Minute + 3*time.Second)},
+	}
+	port := newStubPort(0, time.Now())
+	port.rows = rows
+	at := func(d time.Duration) time.Time { return base.Add(d).Add(500 * time.Millisecond) }
+	e := newStubEnv(t, port, func(j *journal.Journal) {
+		for _, m := range []protocol.Message{
+			{ID: "u:c-live", AgentID: "default", ClientID: "c-live", Role: protocol.RoleUser, Text: "what time is it?", State: protocol.StateComplete, CreatedAt: at(time.Minute - time.Second)},
+			{ID: "u:c-drop", AgentID: "default", ClientID: "c-drop", Role: protocol.RoleUser, Text: "never mind", State: protocol.StateCancelled, CreatedAt: at(time.Minute - 600*time.Millisecond)},
+			{ID: "u:c-wait", AgentID: "default", ClientID: "c-wait", Role: protocol.RoleUser, Text: "later", State: protocol.StateQueued, CreatedAt: at(time.Minute - 550*time.Millisecond)},
+			{ID: "a:x", AgentID: "default", Role: protocol.RoleAgent, Text: "Let me check.\n\nIt is noon.", State: protocol.StateComplete, CreatedAt: at(time.Minute)},
+		} {
+			j.Append(protocol.MessageUpserted(m))
+		}
+	})
+	port.events <- hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Gap: true, Running: true,
+		Pending: []hermes.PendingAdmission{{AdmissionID: "W", InputID: "c-wait", Status: "queued", Text: "later"}}}
+	time.Sleep(300 * time.Millisecond)
+	for _, m := range journalMessages(t, e.j) {
+		if strings.HasPrefix(m.ID, "r:") {
+			t.Errorf("transcript copy journaled again: %+v", m)
+		}
+	}
+}

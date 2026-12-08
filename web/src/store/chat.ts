@@ -367,5 +367,15 @@ export async function taskAction(t: Task, action: TaskAction, text?: string): Pr
 export async function queueAction(m: Message, action: QueueAction): Promise<void> {
   if (!requester) throw new Error(OFFLINE_COPY);
   const frame: QueueActionFrame = { t: "queueAction", clientId: newClientId(), agentId: m.agentId, messageId: m.id, action };
-  await requester(frame);
+  const ack = await requester(frame);
+  // Hermes's refusals come as the ack's result (the server's error frame
+  // after it finds nothing left to settle). "gone": nothing to do any more.
+  const refusal = QUEUE_REFUSAL_COPY[ack.result ?? ""];
+  if (refusal) throw new Error(refusal);
 }
+
+/** What a queue action's refused result says (the server's copy, actions.go). */
+const QUEUE_REFUSAL_COPY: Record<string, string> = {
+  started: "It already started.",
+  unavailable: "It can't take that right now.",
+};

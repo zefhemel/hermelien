@@ -454,7 +454,12 @@ func (s *Server) reconcile(ctx context.Context, agentID string, port AgentPort, 
 		}
 		switch {
 		case m.Role == protocol.RoleUser:
-			users = append(users, m.CreatedAt)
+			// Only messages that were sent bound a turn: a waiting or
+			// cancelled one (in Hermes's queue, or never run) would split
+			// the window of the turn it sits in.
+			if m.State == protocol.StateComplete || m.State == protocol.StateFailed {
+				users = append(users, m.CreatedAt)
+			}
 		case m.State != protocol.StateStreaming:
 			replies = append(replies, m.CreatedAt)
 		}
