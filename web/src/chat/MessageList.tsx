@@ -39,6 +39,10 @@ const PREFETCH_VIEWPORTS = 4;
 const NEAR_TOP_ITEMS = 30;
 /** Time constant of the follow-the-bottom ease. */
 const FOLLOW_TAU_MS = 70;
+/** Scroll events this long after user input are the user's. */
+const USER_SCROLL_MS = 300;
+/** A gap between scroll events longer than this ends a momentum scroll. */
+const MOMENTUM_GAP_MS = 150;
 /** How far from the bottom before "jump to latest" shows. */
 const AWAY_PX = 240;
 /** A scroll with no new scroll event for this long has come to rest. */
@@ -47,6 +51,8 @@ const SCROLL_REST_MS = 140;
 const MEASURE_SLICE_MS = 8;
 const MEASURE_BATCH = 12;
 const EMPTY: Message[] = [];
+/** How long the typing indicator holds on after the status goes quiet. */
+const TYPING_HOLD_MS = 60_000;
 
 export type FetchHistory = (agentId: string, before: string, limit: number) => Promise<Message[]>;
 
@@ -96,6 +102,12 @@ interface ListState {
   /** Content offset applied as a transform while a touch scroll is in flight. */
   dev: number;
   touching: boolean;
+  /** Mouse button down on the list (a scrollbar drag). */
+  pointerDown: boolean;
+  /** Scroll events before this time follow user input (wheel, touch, keys, momentum). */
+  userUntil: number;
+  /** When the width last changed: row resizes then are re-wrapping, not new content. */
+  widthChangedAt: number;
   lastScrollAt: number;
   restTimer: ReturnType<typeof setTimeout> | undefined;
   measureTimer: ReturnType<typeof setTimeout> | undefined;
@@ -118,6 +130,9 @@ function newState(agentId: string): ListState {
     calib: new Calibration(),
     dev: 0,
     touching: false,
+    pointerDown: false,
+    userUntil: 0,
+    widthChangedAt: 0,
     lastScrollAt: 0,
     restTimer: undefined,
     measureTimer: undefined,
@@ -222,7 +237,17 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
     last.role === "user" &&
     last.state !== "failed" &&
     (awaitingReply.value.has(agentId) || (status.value.get(agentId) ?? "") !== "");
-  const list = useMemo(() => (waiting ? [...base, typingRow(agentId, last)] : base), [base, waiting, agentId, last]);
+  // Once shown for a message, the indicator stays until the reply arrives (or
+  // a minute passes), so a flickering status can't add and remove a row.
+  const typingFor = useRef<{ id: string; since: number } | null>(null);
+  if (waiting && typingFor.current?.id !== last.id) typingFor.current = { id: last.id, since: Date.now() };
+  const showTyping =
+    !!last &&
+    last.role === "user" &&
+    last.state !== "failed" &&
+    typingFor.current?.id === last.id &&
+    (waiting || Date.now() - typingFor.current.since < TYPING_HOLD_MS);
+  const list = useMemo(() => (showTyping ? [...base, typingRow(agentId, last)] : base), [base, showTyping, agentId, last]);
 
   const stateRef = useRef<ListState | null>(null);
   if (!stateRef.current || stateRef.current.agentId !== agentId) {
@@ -411,6 +436,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
       if (width === st.width && el.clientWidth === st.cacheWidth) return;
       const hadWidth = st.width > 0;
       st.width = width;
+      st.widthChangedAt = now();
       st.cacheWidth = el.clientWidth;
       const box = measureBox.current;
       if (box) {
@@ -478,6 +504,8 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
       const st = stateRef.current;
       if (!st) return;
       let viewportChanged = false;
+      let lastGrew = false;
+      const lastId = st.synced[st.synced.length - 1]?.id;
       st.v.batch(() => {
         for (const e of entries) {
           const box = e.borderBoxSize?.[0];
@@ -489,12 +517,16 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
           const id = observed.current.get(e.target);
           if (id === undefined) continue;
           const h = box ? box.blockSize : (e.target as HTMLElement).getBoundingClientRect().height;
+          if (id === lastId && h > (st.heights.get(id) ?? 0)) lastGrew = true;
           recordHeight(st, id, h);
         }
       });
       if (viewportChanged) onWidth(el);
-      // The keyboard opening must keep the last message glued to the composer.
-      restore(viewportChanged ? "snap" : "smooth");
+      // Ease only for a growing last message (a reply streaming in). The
+      // keyboard opening, a resize re-wrapping rows, or rows above changing
+      // snap: easing those reads as the content bobbing.
+      const rewrapping = now() - st.widthChangedAt < 400;
+      restore(viewportChanged || rewrapping ? "snap" : lastGrew ? "smooth" : "auto");
       persist();
     });
     observer.current = ro;
@@ -510,8 +542,15 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
         if (st0.dev !== 0) restore("snap"); // fold the deviation into scrollTop
       }, SCROLL_REST_MS);
     };
-    // Any user input takes over from the follow.
-    const cancel = () => stopFollow(true);
+    // Any user input takes over from the follow, and marks the scroll events
+    // that follow as the user's (only those may move or unpin the list).
+    const markUser = () => {
+      st0.userUntil = now() + USER_SCROLL_MS;
+    };
+    const cancel = () => {
+      markUser();
+      stopFollow(true);
+    };
     const onTouchStart = () => {
       cancel();
       st0.touching = true;
@@ -519,14 +558,27 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
     const onTouchEnd = () => {
       st0.touching = false;
       st0.lastScrollAt = now();
+      markUser();
       settleLater();
+    };
+    const onPointerDown = () => {
+      cancel();
+      st0.pointerDown = true;
+    };
+    const onPointerUp = () => {
+      if (!st0.pointerDown) return;
+      st0.pointerDown = false;
+      markUser();
     };
     const opts = { passive: true } as const;
     el.addEventListener("wheel", cancel, opts);
     el.addEventListener("touchstart", onTouchStart, opts);
+    el.addEventListener("touchmove", markUser, opts);
     el.addEventListener("touchend", onTouchEnd, opts);
     el.addEventListener("touchcancel", onTouchEnd, opts);
-    el.addEventListener("pointerdown", cancel, opts);
+    el.addEventListener("pointerdown", onPointerDown, opts);
+    window.addEventListener("pointerup", onPointerUp, opts);
+    window.addEventListener("pointercancel", onPointerUp, opts);
     el.addEventListener("keydown", cancel);
     (el as HTMLElement & { __settle?: () => void }).__settle = settleLater;
     return () => {
@@ -535,9 +587,12 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
       observed.current.clear();
       el.removeEventListener("wheel", cancel);
       el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", markUser);
       el.removeEventListener("touchend", onTouchEnd);
       el.removeEventListener("touchcancel", onTouchEnd);
-      el.removeEventListener("pointerdown", cancel);
+      el.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
       el.removeEventListener("keydown", cancel);
       clearTimeout(st0.restTimer);
       clearTimeout(st0.measureTimer);
@@ -590,7 +645,17 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
     if (!el) return;
     // Our own follow writes: the virtualizer already sits at the target.
     if (follow.current.active) return;
-    s.lastScrollAt = now();
+    const t = now();
+    if (!(s.touching || s.pointerDown || t < s.userUntil)) {
+      // Not the user: the browser clamped or re-laid out (a resize, content
+      // re-wrapping). Put the list back where it belongs instead of treating
+      // this as a scroll, which would unpin it from the bottom.
+      restore("snap");
+      return;
+    }
+    // Momentum keeps firing scroll events after the input ends.
+    s.userUntil = Math.max(s.userUntil, t + MOMENTUM_GAP_MS);
+    s.lastScrollAt = t;
     s.v.onScroll(el.scrollTop + s.dev);
     if (s.dev !== 0) (el as HTMLElement & { __settle?: () => void }).__settle?.();
     if (!sameRange(s.v.range(), s.rendered)) rerender();

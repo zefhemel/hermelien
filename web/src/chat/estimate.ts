@@ -2,7 +2,7 @@
 // come from measuring (on screen, or in the background measurer), so these only
 // need to be close: they size the scrollbar and place rows until then. They
 // follow the layout in index.html: 16px/1.4 text, bubbles at most
-// min(80%, 40rem) wide with 8px/14px padding, 3px row padding, markdown blocks
+// min(92%, 40rem) wide (user min(85%, 40rem)) with 8px/14px padding, 3px row padding, markdown blocks
 // with 0.6em gaps.
 
 import type { Message } from "../protocol";
@@ -27,7 +27,7 @@ function wrapped(text: string, width: number, charW: number): number {
 
 /** Estimated row height (px) of a message in a list whose content box is `listWidth` wide. */
 export function estimateHeight(msg: Message, listWidth: number): number {
-  const bubbleW = Math.min(listWidth * 0.8, 640);
+  const bubbleW = Math.min(listWidth * (msg.role === "agent" ? 0.92 : 0.85), 640);
   const textW = Math.max(80, bubbleW - BUBBLE_PAD_X - BORDER);
   const chrome = ROW_PAD + BUBBLE_PAD_Y + (msg.role === "agent" ? BORDER : 0);
   const text = msg.text ?? "";
