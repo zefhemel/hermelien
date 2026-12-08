@@ -89,6 +89,12 @@ const MOMENTUM_WINDOW = 4;
 /** Still frames after which motion resuming is a new gesture, not momentum. */
 const REST_FRAMES = 2;
 const GAP_EPSILON_PX = 0.5;
+/**
+ * A finger touching down stops (or, flicking the other way, turns) momentum
+ * in the compositor at once, but its touchstart reaches the page up to a few
+ * frames later. A momentum verdict waits this long for such a touch.
+ */
+const CATCH_MS = 120;
 /** Input this recent (or a scroll chained to it, e.g. momentum) counts as the user scrolling. */
 const USER_INPUT_MS = 300;
 const NAV_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " ", "Enter"]);
@@ -259,8 +265,14 @@ export function startQA(opts: QAOptions): QAHandle {
   // A new touch starts a new gesture: a flick landing mid-fling (all its
   // touch events between two frames) speeds the fling up, legitimately.
   let newGesture = false;
+  /** Momentum verdicts waiting out CATCH_MS (see there). */
+  const pendingMomentum = new Set<ReturnType<typeof setTimeout>>();
+  const caught = () => {
+    for (const t of pendingMomentum) clearTimeout(t);
+    pendingMomentum.clear();
+  };
   on(window, "wheel", (() => { dragged = true; user(); }) as EventListener, { passive: true, capture: true });
-  on(window, "touchstart", (() => { touching = true; dragged = false; newGesture = true; user(); }) as EventListener, { passive: true, capture: true });
+  on(window, "touchstart", (() => { caught(); touching = true; dragged = false; newGesture = true; user(); }) as EventListener, { passive: true, capture: true });
   on(window, "touchmove", (() => { dragged = true; user(); }) as EventListener, { passive: true, capture: true });
   for (const type of ["touchend", "touchcancel"]) {
     on(window, type, (() => { touching = false; user(); }) as EventListener, { passive: true, capture: true });
@@ -524,9 +536,22 @@ export function startQA(opts: QAOptions): QAHandle {
           const reversed = w * lastWindow < 0 && Math.abs(w) > 40;
           // A fling running into the top or bottom edge stops there.
           const atEdge = list.scrollTop <= 1 || list.scrollHeight - list.scrollTop - list.clientHeight <= 1;
-          const stopped = !atEdge && Math.abs(lastWindow) > 300 && Math.abs(w) < Math.abs(lastWindow) * 0.25;
-          if (faster || reversed || stopped) {
-            record("jump", round(w - lastWindow), { momentum: faster ? "skip" : reversed ? "reverse" : "stop" });
+          const halted = !atEdge && Math.abs(lastWindow) > 300 && Math.abs(w) < Math.abs(lastWindow) * 0.25;
+          if (faster || reversed || halted) {
+            const v = round(w - lastWindow);
+            const momentum = faster ? "skip" : reversed ? "reverse" : "stop";
+            // A slowdown or turn may be a finger catching the fling: unless a
+            // touch follows, it is a jump. Speeding up without a touch is one
+            // either way.
+            if (faster) {
+              record("jump", v, { momentum });
+            } else {
+              const timer = setTimeout(() => {
+                pendingMomentum.delete(timer);
+                if (!stopped) record("jump", v, { momentum });
+              }, CATCH_MS);
+              pendingMomentum.add(timer);
+            }
           }
         }
         lastWindow = w;
@@ -645,6 +670,7 @@ export function startQA(opts: QAOptions): QAHandle {
     flush,
     stop() {
       stopped = true;
+      caught();
       for (const c of cleanups.splice(0)) c();
       if (window.__qa === api) delete window.__qa;
     },

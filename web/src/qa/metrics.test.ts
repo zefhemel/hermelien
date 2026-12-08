@@ -167,6 +167,48 @@ describe("startQA", () => {
     list.remove();
   });
 
+  it("momentum stopped or turned by a finger catching it is not a jump (S18: the touchstart reaches the page a frame later)", async () => {
+    const list = document.createElement("main");
+    list.className = "list";
+    const content = document.createElement("div");
+    content.className = "list-content";
+    const row = document.createElement("div");
+    row.dataset.id = "m1";
+    content.appendChild(row);
+    list.appendChild(content);
+    document.body.appendChild(list);
+    Object.defineProperty(list, "scrollHeight", { value: 50000 });
+    Object.defineProperty(list, "clientHeight", { value: 500 });
+    Object.defineProperty(list, "scrollTop", { value: 20000 });
+    list.getBoundingClientRect = () => ({ top: 0, bottom: 500 }) as DOMRect;
+    let rowBottom = 520;
+    row.getBoundingClientRect = () => ({ top: rowBottom - 30000, bottom: rowBottom }) as DOMRect;
+    const frames = async (ds: number[]) => {
+      for (const d of ds) {
+        rowBottom += d;
+        document.dispatchEvent(new Event("scroll"));
+        await vi.advanceTimersByTimeAsync(17);
+      }
+    };
+
+    qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S18" });
+    await vi.advanceTimersByTimeAsync(50);
+    window.dispatchEvent(new Event("touchstart"));
+    window.dispatchEvent(new Event("touchmove"));
+    window.dispatchEvent(new Event("touchend"));
+    // A fast fling, caught dead by the next finger: the compositor stops the
+    // scroll at once, the touch events reach the page a frame later.
+    await frames([400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 0, 0, 0, 0]);
+    window.dispatchEvent(new Event("touchstart"));
+    window.dispatchEvent(new Event("touchmove"));
+    window.dispatchEvent(new Event("touchend"));
+    await frames([-150, -150, -150, -150, -140, -130, -120, -110, -100, -90, -80, -70, -60, -50, -40, -30]);
+    await vi.advanceTimersByTimeAsync(600);
+    const jumps = posted().flatMap((p) => p.body.samples.filter((x) => x.k === "jump"));
+    expect(jumps).toEqual([]);
+    list.remove();
+  });
+
   it("a reply growing and eased into view while pinned to the bottom is not a jump (S10)", async () => {
     const list = document.createElement("main");
     list.className = "list";
