@@ -1,0 +1,89 @@
+// Activity: what the agent needs from you and what it is doing in the
+// background. Three sections: "Needs you" (open prompts, answerable here),
+// "Running" (live tasks, checklist turns included) and "Finished" (tasks that
+// ended in the last 24 hours, newest first). Each prompt can jump to its card
+// in the chat; each task opens its sheet.
+
+import { useRef } from "preact/hooks";
+import type { Prompt, Task } from "../protocol";
+import { answerPrompt, connection, prompts, tasks } from "../store/chat";
+import { PromptCard } from "./PromptCard";
+import { Sheet } from "./Sheet";
+import { TaskCard, isLive } from "./TaskCard";
+
+/** How long finished tasks stay listed. */
+export const FINISHED_MS = 24 * 60 * 60 * 1000;
+
+export interface ActivitySheetProps {
+  agentId: string;
+  onClose: () => void;
+  onOpenTask: (t: Task) => void;
+  /** Scrolls the chat to a prompt's card (and closes the sheet). */
+  onJump: (promptId: string) => void;
+}
+
+const ms = (t: string | undefined) => {
+  const v = t ? Date.parse(t) : NaN;
+  return Number.isFinite(v) ? v : 0;
+};
+
+export function ActivitySheet({ agentId, onClose, onOpenTask, onJump }: ActivitySheetProps) {
+  const online = connection.value === "online";
+  // A prompt answered here stays listed (collapsed) while the sheet is open,
+  // so the answer shows where it was given.
+  const seen = useRef(new Set<string>());
+  const allPrompts = prompts(agentId).value;
+  for (const p of allPrompts) if (p.state === "open") seen.current.add(p.id);
+  const needsYou: Prompt[] = allPrompts.filter((p) => seen.current.has(p.id));
+
+  const now = Date.now();
+  const all = tasks(agentId).value;
+  const running = all.filter(isLive);
+  const finished = all
+    .filter((t) => !isLive(t) && now - ms(t.endedAt ?? t.startedAt) < FINISHED_MS)
+    .sort((a, b) => ms(b.endedAt ?? b.startedAt) - ms(a.endedAt ?? a.startedAt));
+
+  const taskList = (list: Task[]) => (
+    <ul class="activity-items">
+      {list.map((t) => (
+        <li key={t.id}>
+          <TaskCard task={t} onOpen={() => onOpenTask(t)} />
+        </li>
+      ))}
+    </ul>
+  );
+
+  const empty = needsYou.length === 0 && running.length === 0 && finished.length === 0;
+  return (
+    <Sheet title="Activity" onClose={onClose} class="activity-sheet">
+      {empty && <p class="sheet-note activity-empty">Nothing going on.</p>}
+      {needsYou.length > 0 && (
+        <section class="activity-section">
+          <h3>Needs you</h3>
+          <ul class="activity-items">
+            {needsYou.map((p) => (
+              <li key={p.id}>
+                <PromptCard prompt={p} online={online} onAnswer={(a) => answerPrompt(p, a)} />
+                <button type="button" class="sheet-btn is-quiet activity-jump" onClick={() => onJump(p.id)}>
+                  Jump to chat
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {running.length > 0 && (
+        <section class="activity-section">
+          <h3>Running</h3>
+          {taskList(running)}
+        </section>
+      )}
+      {finished.length > 0 && (
+        <section class="activity-section">
+          <h3>Finished</h3>
+          {taskList(finished)}
+        </section>
+      )}
+    </Sheet>
+  );
+}

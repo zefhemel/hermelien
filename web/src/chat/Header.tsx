@@ -2,11 +2,14 @@
 // top of the conversation, which scrolls underneath it. The face is alive: it
 // blinks and glances around, looks up while the bot is thinking and bobs
 // while it types. A small dot on it says whether we're connected (steady),
-// connecting (pulsing) or offline (grey, with a word under the name).
+// connecting (pulsing) or offline (grey, with a word under the name). When
+// something needs you or runs, a pill under the name says so and opens
+// Activity.
 
 import type { ComponentChildren, Ref } from "preact";
 import { useId } from "preact/hooks";
 import type { ConnectionState } from "../store/chat";
+import type { Attention } from "./attention";
 import type { Look } from "./look";
 
 export type Mood = "idle" | "thinking" | "typing";
@@ -128,13 +131,25 @@ export interface HeaderProps {
   onOpen?: () => void;
   /** Hide the connection word (something else explains it, e.g. a server update). */
   hideStatus?: boolean;
+  /** Open prompts and live tasks, for the Activity pill. */
+  attention?: Attention;
+  /** Tapping the Activity pill. */
+  onActivity?: () => void;
   /** Shown under the name (the update notice). */
   children?: ComponentChildren;
 }
 
-export function Header({ look, status, connection, innerRef, onOpen, hideStatus, children }: HeaderProps) {
+/** The Activity pill's words: what needs you comes first; nothing shows when idle. */
+function pillText(a: Attention | undefined): string {
+  if (!a) return "";
+  if (a.needsYou > 0) return `${a.needsYou} ${a.needsYou === 1 ? "needs" : "need"} you`;
+  return a.running > 0 ? `${a.running} running` : "";
+}
+
+export function Header({ look, status, connection, innerRef, onOpen, hideStatus, attention, onActivity, children }: HeaderProps) {
   const mood = connection === "online" ? moodOf(status) : "idle";
   const word = hideStatus ? "" : CONNECTION_WORD[connection];
+  const pill = pillText(attention);
   return (
     <header class={`header is-${connection}`} ref={innerRef}>
       <button type="button" class="header-face" onClick={onOpen} aria-label={`${look.title} settings`}>
@@ -153,6 +168,16 @@ export function Header({ look, status, connection, innerRef, onOpen, hideStatus,
         {word}
       </div>
       {children}
+      {pill && (
+        <button
+          type="button"
+          class={`activity-pill${attention!.needsYou > 0 ? " is-needs-you" : ""}`}
+          onClick={onActivity}
+          aria-label={`${pill}. Open Activity`}
+        >
+          {pill}
+        </button>
+      )}
     </header>
   );
 }

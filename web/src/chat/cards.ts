@@ -4,3 +4,4 @@
 export { PromptCard } from "./PromptCard";
 export { TaskCard } from "./TaskCard";
 export { TaskSheet } from "./TaskSheet";
+export { ActivitySheet } from "./ActivitySheet";

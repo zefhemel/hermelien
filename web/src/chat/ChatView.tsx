@@ -1,10 +1,12 @@
 // Chat screen: floating header (the bot's face and name, see Header.tsx), the message list (the
 // only scroller) and the composer, laid out as a column inside the
-// viewport-sized app root (see viewport.ts and index.html).
+// viewport-sized app root (see viewport.ts and index.html). The sheets (bot
+// settings, Activity, a task) open over it.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Message } from "../protocol";
-import { agents, connection, status, tasks } from "../store/chat";
+import { agents, connection, prompts, status, tasks } from "../store/chat";
+import { attentionOf } from "./attention";
 import { BotSheet } from "./BotSheet";
 import { Composer } from "./Composer";
 import { Header } from "./Header";
@@ -45,7 +47,15 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
   // The task whose sheet is open (by id, so the sheet follows its updates).
   const [openTask, setOpenTask] = useState<string | null>(null);
   const cards = cardModule.value;
-  const shownTask = openTask ? tasks(agentId).value.find((t) => t.id === openTask) : undefined;
+  const taskList = tasks(agentId).value;
+  const shownTask = openTask ? taskList.find((t) => t.id === openTask) : undefined;
+  const [activity, setActivity] = useState(false);
+  const [jump, setJump] = useState<{ id: string; n: number } | undefined>(undefined);
+  const attention = attentionOf(prompts(agentId).value, taskList);
+  const openTaskSheet = (id: string) => {
+    setOpenTask(id);
+    void loadCards().catch(() => {});
+  };
 
   useEffect(() => {
     applyTint(look.color);
@@ -103,6 +113,11 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
         connection={connection.value}
         onOpen={() => setEditing(true)}
         hideStatus={update.phase === "updating"}
+        attention={attention}
+        onActivity={() => {
+          setActivity(true);
+          void loadCards().catch(() => {});
+        }}
       >
         <UpdateNotice update={update} connection={connection.value} />
       </Header>
@@ -110,10 +125,8 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
         agentId={agentId}
         loadHistory={loadHistory}
         onRetry={onRetry}
-        onOpenTask={(t) => {
-          setOpenTask(t.id);
-          void loadCards().catch(() => {});
-        }}
+        onOpenTask={(t) => openTaskSheet(t.id)}
+        jumpTo={jump}
       />
       <Composer onSend={onSend} initialText={initialDraft} onDraft={onDraft} />
       {editing && (
@@ -125,6 +138,18 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
           onLogout={onLogout}
         />
       )}
+      {activity && cards && (
+        <cards.ActivitySheet
+          agentId={agentId}
+          onClose={() => setActivity(false)}
+          onOpenTask={(t) => openTaskSheet(t.id)}
+          onJump={(id) => {
+            setActivity(false);
+            setJump((j) => ({ id, n: (j?.n ?? 0) + 1 }));
+          }}
+        />
+      )}
+      {/* After Activity, so a task opened from it sits on top. */}
       {shownTask && cards && <cards.TaskSheet task={shownTask} onClose={() => setOpenTask(null)} />}
     </>
   );

@@ -69,7 +69,7 @@ export function TaskSheet({ task, onClose, online, onAction = taskAction }: Task
         <span>{STATE_WORD[task.state]}</span>
         <span class="task-time">{elapsedText(task, now)}</span>
       </p>
-      {!live && task.summary && <p class="task-summary">{task.summary}</p>}
+      {!live && task.summary && task.summary !== STATE_WORD[task.state] && <p class="task-summary">{task.summary}</p>}
       {steps.length > 0 && (
         <ol class="task-steps">
           {steps.map((s) => (

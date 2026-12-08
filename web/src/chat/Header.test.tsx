@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { render } from "preact";
 import { act } from "preact/test-utils";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Header, moodOf } from "./Header";
 import { LOOK_KEY, applyTint, lookOf, readLook, saveLook } from "./look";
 
@@ -40,6 +40,34 @@ describe("Header", () => {
     act(() => render(<Header look={look} status="" connection="connecting" />, host));
     expect(host.querySelector(".header")?.classList.contains("is-connecting")).toBe(true);
     expect(host.querySelector(".header-dot")?.getAttribute("aria-label")).toBe("Connecting…");
+  });
+
+  it("pill shows needs-you count first", () => {
+    const onActivity = vi.fn();
+    act(() =>
+      render(
+        <Header look={look} status="" connection="online" attention={{ needsYou: 1, running: 2 }} onActivity={onActivity} />,
+        host,
+      ),
+    );
+    const pill = host.querySelector<HTMLButtonElement>(".activity-pill");
+    expect(pill?.textContent).toBe("1 needs you");
+    expect(pill?.classList.contains("is-needs-you")).toBe(true);
+    act(() => pill!.click());
+    expect(onActivity).toHaveBeenCalledTimes(1);
+
+    act(() => render(<Header look={look} status="" connection="online" attention={{ needsYou: 0, running: 2 }} />, host));
+    expect(host.querySelector(".activity-pill")?.textContent).toBe("2 running");
+    expect(host.querySelector(".activity-pill")?.classList.contains("is-needs-you")).toBe(false);
+    act(() => render(<Header look={look} status="" connection="online" attention={{ needsYou: 3, running: 0 }} />, host));
+    expect(host.querySelector(".activity-pill")?.textContent).toBe("3 need you");
+  });
+
+  it("pill hidden when idle", () => {
+    act(() => render(<Header look={look} status="" connection="online" attention={{ needsYou: 0, running: 0 }} />, host));
+    expect(host.querySelector(".activity-pill")).toBeNull();
+    act(() => render(<Header look={look} status="" connection="online" />, host));
+    expect(host.querySelector(".activity-pill")).toBeNull();
   });
 
   it("maps statuses to moods", () => {
