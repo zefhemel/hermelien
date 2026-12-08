@@ -29,7 +29,7 @@ func postMetrics(t *testing.T, base, body string) {
 	}
 }
 
-func batch(scenario string, samples ...string) string {
+func metricsBody(scenario string, samples ...string) string {
 	return fmt.Sprintf(`{"scenario":%q,"ua":"test","standalone":false,"samples":[%s]}`,
 		scenario, strings.Join(samples, ","))
 }
@@ -53,9 +53,9 @@ func TestMetricsSummaryComputesMaxGapPxAndP95(t *testing.T) {
 		s1 = append(s1, sample("i2p", float64(i)))
 	}
 	// Split over two batches: the summary aggregates per scenario.
-	postMetrics(t, hs.URL, batch("s1", s1[:7]...))
-	postMetrics(t, hs.URL, batch("s1", s1[7:]...))
-	postMetrics(t, hs.URL, batch("s2", sample("gap", 0.5)))
+	postMetrics(t, hs.URL, metricsBody("s1", s1[:7]...))
+	postMetrics(t, hs.URL, metricsBody("s1", s1[7:]...))
+	postMetrics(t, hs.URL, metricsBody("s2", sample("gap", 0.5)))
 
 	res, body := get(t, hs.URL+"/debug/metrics/summary", "")
 	if res.StatusCode != 200 {
@@ -105,7 +105,7 @@ func TestMetricsRingDropsOldestBeyond10kSamples(t *testing.T) {
 		for i := range s {
 			s[i] = sample("frame", 21)
 		}
-		return batch(scenario, s...)
+		return metricsBody(scenario, s...)
 	}
 	postMetrics(t, hs.URL, many("old", 4000))
 	postMetrics(t, hs.URL, many("mid", 4000))

@@ -115,6 +115,8 @@ type Server struct {
 	claims *claims // answer and queueAction frames, handled once per clientId
 
 	looks looks // agent names, colours and pictures; Config is read-only after New
+
+	notifier *notifier // decides pushes; nil when push is off
 }
 
 // New returns a server for agents over journal j.
@@ -137,6 +139,10 @@ func New(cfg Config, ports map[string]AgentPort, j *journal.Journal) *Server {
 		log.Error("reading the journal failed", "err", err)
 	}
 	s.initSnap = snap
+	if cfg.Push != nil {
+		s.notifier = newNotifier(snap, func(id string) string { return s.looks.get(id).Name }, log)
+		s.hub.notify = func(events []protocol.Event, p presence) { s.notifier.observe(events, p) }
+	}
 
 	s.mux = http.NewServeMux()
 	s.mux.HandleFunc("GET /ws", s.serveWS)
@@ -215,6 +221,10 @@ func (s *Server) Run(ctx context.Context) error {
 		go func() { defer wg.Done(); s.pump(s.ctx, a) }()
 		wg.Add(1)
 		go func() { defer wg.Done(); s.refreshTasks(s.ctx, a) }()
+	}
+	if s.notifier != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); s.pushLoop(s.ctx) }()
 	}
 	if s.cfg.Bots != nil {
 		wg.Add(1)

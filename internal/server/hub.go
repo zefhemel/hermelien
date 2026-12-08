@@ -25,7 +25,7 @@ const snapshotPerAgent = 200
 // client that subscribes at cursor c receives every event after c exactly
 // once (from Since, then from broadcasts), and broadcasts go out in seq
 // order across agents. Lock order: agent.mu → hub.mu → translator.mu, with
-// msgIndex.mu a leaf (see msgIndex).
+// msgIndex.mu and notifier.mu leaves (see msgIndex, notifier).
 type hub struct {
 	j   *journal.Journal
 	log *slog.Logger
@@ -36,6 +36,10 @@ type hub struct {
 	// streaming is the text streamed so far of every message still in
 	// flight, so a client that joins mid-stream can catch up.
 	streaming map[string]*streamState
+
+	// notify, when set (push is on), is told every append after its
+	// broadcast, with the presence of that moment. Set once in New.
+	notify func(events []protocol.Event, p presence)
 }
 
 type streamState struct {
@@ -108,6 +112,9 @@ func (h *hub) appendLocked(events ...protocol.Event) ([]protocol.Event, error) {
 	frame := protocol.EventsFrame{Events: out, Cursor: out[len(out)-1].Seq}
 	for s := range h.sessions {
 		s.enqueue(frame)
+	}
+	if h.notify != nil {
+		h.notify(out, h.presenceLocked())
 	}
 	return out, nil
 }

@@ -1,0 +1,294 @@
+package server
+
+import (
+	"bytes"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"hermelien/internal/protocol"
+	"hermelien/internal/push"
+)
+
+var notifyNow = time.Unix(1_800_000_000, 0)
+
+// testNotifier is a notifier whose agents are all called "Hermes", at a fixed
+// time, logging to log (nil: discarded).
+func testNotifier(t *testing.T, seed protocol.Snapshot, log *bytes.Buffer) *notifier {
+	t.Helper()
+	h := slog.DiscardHandler
+	if log != nil {
+		h = slog.NewTextHandler(log, nil)
+	}
+	n := newNotifier(seed, func(string) string { return "Hermes" }, slog.New(h))
+	n.now = func() time.Time { return notifyNow }
+	return n
+}
+
+func nApproval(id string, state protocol.PromptState) protocol.Prompt {
+	return protocol.Prompt{ID: id, AgentID: "default", Kind: protocol.PromptApproval, State: state,
+		Title: "Hermes wants to delete a folder", Detail: "rm -rf /tmp/x"}
+}
+
+func nAgentMsg(id string, state protocol.MessageState, text string) protocol.Message {
+	return protocol.Message{ID: id, AgentID: "default", Role: protocol.RoleAgent, State: state, Text: text}
+}
+
+func nUserMsg(id string, state protocol.MessageState) protocol.Message {
+	return protocol.Message{ID: id, AgentID: "default", Role: protocol.RoleUser, State: state, Text: "Book me a flight"}
+}
+
+func nTask(id string, kind protocol.TaskKind, state protocol.TaskState) protocol.Task {
+	return protocol.Task{ID: id, AgentID: "default", Kind: kind, State: state, Title: "Research flights"}
+}
+
+// ev turns prompts, messages and tasks into journaled events.
+func ev(vs ...any) []protocol.Event {
+	var out []protocol.Event
+	for _, v := range vs {
+		switch d := v.(type) {
+		case protocol.Prompt:
+			out = append(out, protocol.PromptUpserted(d))
+		case protocol.Message:
+			out = append(out, protocol.MessageUpserted(d))
+		case protocol.Task:
+			out = append(out, protocol.TaskUpserted(d))
+		case protocol.Event:
+			out = append(out, d)
+		default:
+			panic("ev: unknown value")
+		}
+	}
+	return out
+}
+
+func observe(n *notifier, vs ...any) []notification {
+	return n.observe(ev(vs...), presence{})
+}
+
+func one(t *testing.T, got []notification) notification {
+	t.Helper()
+	if len(got) != 1 {
+		t.Fatalf("got %d notifications, want 1: %+v", len(got), got)
+	}
+	return got[0]
+}
+
+func none(t *testing.T, got []notification, what string) {
+	t.Helper()
+	if len(got) != 0 {
+		t.Errorf("%s: got %+v, want no notification", what, got)
+	}
+}
+
+func TestNotifyPromptOpen(t *testing.T) {
+	n := testNotifier(t, protocol.Snapshot{}, nil)
+	got := one(t, observe(n, nApproval("p:1", protocol.PromptOpen)))
+	want := push.Notification{AgentID: "default", Title: "Hermes", Body: "Hermes wants to delete a folder",
+		Tag: "default/p:1", Path: "/?agent=default&open=p%3A1", Renotify: true}
+	if got.Notification != want {
+		t.Errorf("notification %+v, want %+v", got.Notification, want)
+	}
+	if got.urgency != push.UrgencyHigh || got.audience != notForeground || got.key != "p|p:1" {
+		t.Errorf("urgency %q audience %v key %q", got.urgency, got.audience, got.key)
+	}
+	none(t, observe(n, nApproval("p:1", protocol.PromptOpen)), "open again")
+	none(t, observe(n, nApproval("p:1", protocol.PromptAnswered)), "answered")
+	none(t, observe(n, nApproval("p:2", protocol.PromptAnswered)), "answered, never seen open")
+}
+
+func TestNotifyOnComputerPrompt(t *testing.T) {
+	n := testNotifier(t, protocol.Snapshot{}, nil)
+	p := nApproval("p:1", protocol.PromptOpen)
+	p.Kind, p.Title = protocol.PromptOnComputer, "Hermes needs you at the computer"
+	if got := one(t, observe(n, p)); got.Body != "Hermes needs you at the computer" || got.audience != notForeground {
+		t.Errorf("on_computer: %+v", got)
+	}
+}
+
+func TestNotifyQuestionBody(t *testing.T) {
+	n := testNotifier(t, protocol.Snapshot{}, nil)
+	q := protocol.Prompt{ID: "p:q", AgentID: "default", Kind: protocol.PromptQuestion, State: protocol.PromptOpen,
+		Title: "Hermes has a question", Questions: []protocol.Question{{ID: "1", Text: "Which colour?"}}}
+	if got := one(t, observe(n, q)); got.Body != "Which colour?" {
+		t.Errorf("body %q", got.Body)
+	}
+	q.ID, q.Questions = "p:r", nil
+	if got := one(t, observe(n, q)); got.Body != "Hermes has a question" {
+		t.Errorf("body without questions %q", got.Body)
+	}
+}
+
+func TestNotifyApprovalHidesDetail(t *testing.T) {
+	n := testNotifier(t, protocol.Snapshot{}, nil)
+	got := one(t, observe(n, nApproval("p:1", protocol.PromptOpen)))
+	if strings.Contains(got.Body, "rm -rf") || strings.Contains(got.Title, "rm -rf") {
+		t.Errorf("the command leaked: %+v", got.Notification)
+	}
+}
+
+func TestNotifyPromptTTL(t *testing.T) {
+	at := func(d time.Duration) *time.Time { x := notifyNow.Add(d); return &x }
+	for _, tc := range []struct {
+		expires *time.Time
+		want    time.Duration
+	}{
+		{at(5 * time.Minute), 5 * time.Minute},
+		{at(10 * time.Second), 60 * time.Second},
+		{at(-time.Minute), 60 * time.Second},
+		{at(48 * time.Hour), 24 * time.Hour},
+		{nil, time.Hour},
+	} {
+		n := testNotifier(t, protocol.Snapshot{}, nil)
+		p := nApproval("p:1", protocol.PromptOpen)
+		p.ExpiresAt = tc.expires
+		if got := one(t, observe(n, p)); got.ttl != tc.want {
+			t.Errorf("expires %v: ttl %v, want %v", tc.expires, got.ttl, tc.want)
+		}
+	}
+}
+
+func TestNotifyTaskEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		kind  protocol.TaskKind
+		state protocol.TaskState
+		body  string // "": no notification
+	}{
+		{"subagent done", protocol.TaskSubagent, protocol.TaskDone, "Finished: Research flights"},
+		{"subagent failed", protocol.TaskSubagent, protocol.TaskFailed, "Failed: Research flights"},
+		{"process done", protocol.TaskProcess, protocol.TaskDone, "Finished: Research flights"},
+		{"process failed", protocol.TaskProcess, protocol.TaskFailed, "Failed: Research flights"},
+		{"turn done", protocol.TaskTurn, protocol.TaskDone, ""},
+		{"subagent cancelled", protocol.TaskSubagent, protocol.TaskCancelled, ""},
+		{"subagent running", protocol.TaskSubagent, protocol.TaskRunning, ""},
+		{"subagent needs you", protocol.TaskSubagent, protocol.TaskNeedsYou, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := testNotifier(t, protocol.Snapshot{}, nil)
+			got := observe(n, nTask("t:3", tc.kind, tc.state))
+			if tc.body == "" {
+				none(t, got, tc.name)
+				return
+			}
+			g := one(t, got)
+			if g.Body != tc.body || g.Tag != "default/t:3" || g.Path != "/?agent=default&open=t%3A3" ||
+				g.urgency != push.UrgencyNormal || g.ttl != 24*time.Hour || g.audience != notForeground || g.Renotify {
+				t.Errorf("got %+v", g)
+			}
+			none(t, observe(n, nTask("t:3", tc.kind, tc.state)), "ended twice")
+		})
+	}
+}
+
+func TestNotifyReplyVsProactive(t *testing.T) {
+	n := testNotifier(t, protocol.Snapshot{}, nil)
+	none(t, observe(n, nUserMsg("u:1", protocol.StateComplete)), "user message")
+	none(t, observe(n, nAgentMsg("a:1", protocol.StateStreaming, "Look")), "streaming")
+	got := one(t, observe(n, nAgentMsg("a:1", protocol.StateComplete, "**Looking** into it")))
+	if got.Tag != "default/chat" || got.audience != noneForeground || got.Path != "/?agent=default" ||
+		got.Body != "Looking into it" || got.Title != "Hermes" || got.urgency != push.UrgencyNormal || got.ttl != 24*time.Hour {
+		t.Errorf("reply: %+v", got)
+	}
+	got = one(t, observe(n, nAgentMsg("a:2", protocol.StateComplete, "Your flight is delayed")))
+	if got.Tag != "default/chat" || got.audience != notForeground {
+		t.Errorf("proactive: %+v", got)
+	}
+	// A failed reply pushes nothing.
+	observe(n, nUserMsg("u:2", protocol.StateComplete))
+	none(t, observe(n, nAgentMsg("a:3", protocol.StateFailed, "partial")), "failed")
+}
+
+func TestNotifyWakeUpReplyTakesTaskTag(t *testing.T) {
+	n := testNotifier(t, protocol.Snapshot{}, nil)
+	got := one(t, observe(n, nAgentMsg("a:9", protocol.StateStreaming, ""), nTask("t:3", protocol.TaskSubagent, protocol.TaskDone)))
+	if got.Tag != "default/t:3" || got.Body != "Finished: Research flights" {
+		t.Errorf("task: %+v", got)
+	}
+	got = one(t, observe(n, nAgentMsg("a:9", protocol.StateComplete, "The flights are researched")))
+	if got.Tag != "default/t:3" || got.audience != notForeground || got.Path != "/?agent=default" {
+		t.Errorf("follow-up: %+v", got)
+	}
+}
+
+func TestNotifySkips(t *testing.T) {
+	n := testNotifier(t, protocol.Snapshot{}, nil)
+	none(t, observe(n, nAgentMsg("r:5", protocol.StateComplete, "old news")), "history row")
+	none(t, observe(n, nAgentMsg("a:1", protocol.StateComplete, "")), "empty text")
+	none(t, observe(n, nAgentMsg("a:2", protocol.StateComplete, "  \n ")), "whitespace text")
+	none(t, observe(n, nAgentMsg("a:3", protocol.StateComplete, "```\ncode only\n```")), "code only")
+	none(t, observe(n, protocol.AgentStatus("default", "Thinking…")), "agent.status")
+	none(t, observe(n, protocol.AgentUpserted(protocol.Agent{ID: "default", Name: "Hermes"})), "agent.upserted")
+	none(t, observe(n, nUserMsg("u:q", protocol.StateQueued)), "queued user message")
+	none(t, observe(n, nUserMsg("r:6", protocol.StateComplete)), "user history row")
+	got := one(t, observe(n, nAgentMsg("a:4", protocol.StateComplete, "Hello")))
+	if got.audience != notForeground {
+		t.Errorf("a queued user message and a user history row make no reply: want proactive: %+v", got)
+	}
+}
+
+func TestNotifySeededFromSnapshot(t *testing.T) {
+	ended := notifyNow
+	done := nTask("t:1", protocol.TaskSubagent, protocol.TaskDone)
+	done.EndedAt = &ended
+	snap := protocol.Snapshot{
+		Prompts:  []protocol.Prompt{nApproval("p:1", protocol.PromptOpen)},
+		Tasks:    []protocol.Task{done},
+		Messages: []protocol.Message{nAgentMsg("a:1", protocol.StateComplete, "Hi")},
+	}
+	n := testNotifier(t, snap, nil)
+	none(t, observe(n, nApproval("p:1", protocol.PromptOpen)), "seeded prompt")
+	none(t, observe(n, done), "seeded task")
+	none(t, observe(n, nAgentMsg("a:1", protocol.StateComplete, "Hi")), "seeded message")
+}
+
+// A user message sent just before a restart still makes the next agent
+// message a reply.
+func TestNotifySeededUserSent(t *testing.T) {
+	snap := protocol.Snapshot{Messages: []protocol.Message{
+		nAgentMsg("a:1", protocol.StateComplete, "Hi"),
+		nUserMsg("u:1", protocol.StateComplete),
+	}}
+	n := testNotifier(t, snap, nil)
+	none(t, observe(n, nUserMsg("u:1", protocol.StateComplete)), "seeded user message")
+	if got := one(t, observe(n, nAgentMsg("a:2", protocol.StateComplete, "On it"))); got.audience != noneForeground {
+		t.Errorf("reply after restart: %+v", got)
+	}
+}
+
+func TestNotifyDedupe(t *testing.T) {
+	n := testNotifier(t, protocol.Snapshot{}, nil)
+	m := nAgentMsg("a:1", protocol.StateComplete, "Hello")
+	if got := observe(n, m, m); len(got) != 1 {
+		t.Errorf("twice in one batch: %d", len(got))
+	}
+	none(t, observe(n, m), "third time")
+}
+
+func TestPushQueueFullDoesNotBlock(t *testing.T) {
+	var log bytes.Buffer
+	n := testNotifier(t, protocol.Snapshot{}, &log)
+	n.jobs = make(chan job, 1)
+	done := make(chan []notification)
+	go func() {
+		done <- observe(n, nApproval("p:1", protocol.PromptOpen), nApproval("p:2", protocol.PromptOpen), nApproval("p:3", protocol.PromptOpen))
+	}()
+	select {
+	case got := <-done:
+		if len(got) != 3 {
+			t.Errorf("decided %d, want 3", len(got))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("observe blocked on a full queue")
+	}
+	if len(n.jobs) != 1 {
+		t.Errorf("queued %d, want 1", len(n.jobs))
+	}
+	if c := strings.Count(log.String(), "push queue full; dropped"); c != 2 {
+		t.Errorf("warned %d times, want 2:\n%s", c, log.String())
+	}
+	if !strings.Contains(log.String(), "tag=default/p:2") {
+		t.Errorf("warning lacks the tag:\n%s", log.String())
+	}
+}
