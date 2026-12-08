@@ -311,7 +311,9 @@ func (t *Translator) setStatus(events []protocol.Event, s string) []protocol.Eve
 // FromHistory converts transcript bubbles (oldest first) to complete
 // messages. Ids are "r:" + row id (see HistoryRowID); a user message keeps its
 // submission id as ClientID. An assistant row with nothing to say is silent,
-// and a silence marker closing one is dropped, as live (see finalText).
+// and a silence marker closing one is dropped, as live (see finalText). A
+// scheduled job's report is a KindReport user message (its body, titled with
+// the job name); a legacy wake-up row is the finished-work notice.
 func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
 	out := make([]protocol.Message, 0, len(msgs))
 	for _, m := range msgs {
@@ -329,8 +331,18 @@ func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
 			continue
 		}
 		text, state := m.Text, protocol.StateComplete
-		if role == protocol.RoleAgent {
-			text, state = finalText(text)
+		var kind protocol.MessageKind
+		switch m.Kind {
+		case hermes.RowChat:
+			if role == protocol.RoleAgent {
+				text, state = finalText(text)
+			}
+		case hermes.RowReport:
+			kind = protocol.KindReport
+		case hermes.RowWorkDone:
+			kind, text = protocol.KindNotice, noticeWorkDone
+		default:
+			continue
 		}
 		out = append(out, protocol.Message{
 			ID:        historyPrefix + m.ID,
@@ -340,6 +352,8 @@ func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
 			Text:      text,
 			State:     state,
 			CreatedAt: m.CreatedAt.UTC(),
+			Kind:      kind,
+			Title:     m.Title,
 		})
 	}
 	return out

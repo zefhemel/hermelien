@@ -142,12 +142,12 @@ func transcriptPage(ctx context.Context, s *Session, cursor string, limit int) (
 }
 
 // bubble converts a transcript row to a chat message; tool rows, compaction
-// markers, assistant rows without text (tool calls) and the user rows Hermes
-// writes for automation turns (wake-ups after background work, which live
-// show only their reply) are not bubbles.
+// markers, assistant rows without text (tool calls) and the machine user rows
+// Hermes writes for automation turns (typed wake-ups after background work,
+// which live show only their reply) are not bubbles. A scheduled job's
+// report and an untyped legacy wake-up are bubbles of their kind (userKind).
 func (r transcriptRow) bubble() (RawMessage, bool) {
-	if (r.Role != "user" && r.Role != "assistant") || (r.RowKind != "" && r.RowKind != "message") ||
-		(r.Role == "user" && r.DisplayKind != "") {
+	if (r.Role != "user" && r.Role != "assistant") || (r.RowKind != "" && r.RowKind != "message") {
 		return RawMessage{}, false
 	}
 	var text string
@@ -158,6 +158,12 @@ func (r transcriptRow) bubble() (RawMessage, bool) {
 		return RawMessage{}, false
 	}
 	m := RawMessage{ID: string(r.RowID), Role: r.Role, Text: text, CreatedAt: time.Time(r.Timestamp)}
+	if r.Role == "user" {
+		var ok bool
+		if m.Kind, m.Title, m.Text, ok = userKind(r.DisplayKind, text); !ok {
+			return RawMessage{}, false
+		}
+	}
 	if r.DisplayMetadata != nil {
 		m.SubmissionID = r.DisplayMetadata.SubmissionID
 	}

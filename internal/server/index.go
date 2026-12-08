@@ -34,6 +34,14 @@ const (
 	// a reconcile sees as turn bounds and replies: as many as a snapshot
 	// carries.
 	turnMemory = snapshotPerAgent
+	// machineMemory is how many distinct machine rows (kind, title and
+	// text) are remembered per agent, and machineCopies how many journaled
+	// copies of each (the newest journaled).
+	machineMemory = 2000
+	machineCopies = 8
+	// machineRowWindow is how far apart in time a live machine row and its
+	// transcript copy may be journaled (see machineRowAt).
+	machineRowWindow = 15 * time.Minute
 )
 
 // msgIndex is the read model of the journal: what the server looks up about
@@ -76,6 +84,16 @@ type msgIndex struct {
 	// CreatedAt) as turn marks, by id: the sent user messages that bound a
 	// turn and the finished replies that answer it (see journalView).
 	turnMarks map[string]map[string]turnMark
+	// machineRows holds each agent's journaled machine rows (messages with
+	// a Kind), by the hash of kind, title and text: a live copy and its
+	// transcript copy are the same row (see machineRowAt).
+	machineRows map[string]*bounded.FIFO[uint64, []machineRow]
+}
+
+// machineRow is one journaled copy of a machine row.
+type machineRow struct {
+	id        string
+	createdAt time.Time
 }
 
 // turnMark is a journaled message as a reconcile reads turns from it.
@@ -120,12 +138,21 @@ func newMsgIndex() *msgIndex {
 		statuses:   map[string]string{},
 		agentTexts: map[string]*bounded.FIFO[uint64, struct{}]{},
 		turnMarks:  map[string]map[string]turnMark{},
+
+		machineRows: map[string]*bounded.FIFO[uint64, []machineRow]{},
 	}
 }
 
 func textHash(s string) uint64 {
 	h := fnv.New64a()
 	h.Write([]byte(strings.TrimSpace(s)))
+	return h.Sum64()
+}
+
+// machineHash identifies a machine row by its kind, title and text.
+func machineHash(m protocol.Message) uint64 {
+	h := fnv.New64a()
+	h.Write([]byte(string(m.Kind) + "\x00" + m.Title + "\x00" + m.Text))
 	return h.Sum64()
 }
 
@@ -148,6 +175,9 @@ func (x *msgIndex) index(m protocol.Message) {
 	}
 	x.msgTimes[m.ID] = m.CreatedAt
 	x.markTurn(m)
+	if m.Kind != "" {
+		x.rememberMachineRow(m)
+	}
 	if m.Role == protocol.RoleAgent && isReply(m) && m.Text != "" {
 		texts := x.agentTexts[m.AgentID]
 		if texts == nil {
@@ -211,6 +241,55 @@ func (x *msgIndex) markTurn(m protocol.Message) {
 	delete(marks, oldest)
 }
 
+// rememberMachineRow records journaled machine row m among its agent's
+// (an upsert of a remembered id moves it). Callers hold mu.
+func (x *msgIndex) rememberMachineRow(m protocol.Message) {
+	rows := x.machineRows[m.AgentID]
+	if rows == nil {
+		rows = bounded.New[uint64, []machineRow](machineMemory)
+		x.machineRows[m.AgentID] = rows
+	}
+	key := machineHash(m)
+	prev, _ := rows.Get(key)
+	copies := make([]machineRow, 0, len(prev)+1)
+	for _, r := range prev {
+		if r.id != m.ID {
+			copies = append(copies, r)
+		}
+	}
+	copies = append(copies, machineRow{id: m.ID, createdAt: m.CreatedAt})
+	if len(copies) > machineCopies {
+		copies = copies[len(copies)-machineCopies:]
+	}
+	rows.Put(key, copies)
+}
+
+// machineRowAt is the CreatedAt of a journaled copy of machine row m: a
+// message of m's agent with m's (non-empty) Kind, Title and Text, another
+// ID, and a CreatedAt within machineRowWindow of m's; the nearest if
+// several. False for a chat message or without such a copy.
+func (x *msgIndex) machineRowAt(m protocol.Message) (time.Time, bool) {
+	if m.Kind == "" {
+		return time.Time{}, false
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	rows := x.machineRows[m.AgentID]
+	if rows == nil {
+		return time.Time{}, false
+	}
+	copies, _ := rows.Get(machineHash(m))
+	var at time.Time
+	best := time.Duration(-1)
+	for _, r := range copies {
+		d := r.createdAt.Sub(m.CreatedAt).Abs()
+		if r.id != m.ID && d <= machineRowWindow && (best < 0 || d < best) {
+			at, best = r.createdAt, d
+		}
+	}
+	return at, best >= 0
+}
+
 // view is agentID's journal as a reconcile reads it.
 func (x *msgIndex) view(agentID string) translate.JournalView {
 	return journalView{x: x, agentID: agentID}
@@ -234,6 +313,8 @@ func (v journalView) SentUserAt(msgID string) (time.Time, bool) {
 func (v journalView) ReplyKnown(text string) bool { return v.x.knownReply(v.agentID, text) }
 
 func (v journalView) HasMessage(id string) bool { return v.x.hasMessage(id) }
+
+func (v journalView) MachineRowAt(m protocol.Message) (time.Time, bool) { return v.x.machineRowAt(m) }
 
 func (v journalView) AnsweredBetween(from, to time.Time) bool {
 	v.x.mu.Lock()

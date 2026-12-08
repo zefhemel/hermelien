@@ -264,3 +264,31 @@ func TestSilentReplyIsNotAnAnswer(t *testing.T) {
 		t.Error("a notice's text is a known reply")
 	}
 }
+
+// A machine row's copy is one of the same agent, kind, title and text, with
+// another id, journaled within 15 minutes.
+func TestMachineRowAt(t *testing.T) {
+	idx := newMsgIndex()
+	t0 := time.Now().UTC()
+	rep := protocol.Message{ID: "rep:a1", AgentID: "default", Role: protocol.RoleUser, Kind: protocol.KindReport,
+		Title: "Plant watering", Text: "## Garden", State: protocol.StateComplete, CreatedAt: t0}
+	idx.index(rep)
+	cp := rep
+	cp.ID, cp.CreatedAt = "r:9", t0.Add(machineRowWindow)
+	if at, ok := idx.machineRowAt(cp); !ok || !at.Equal(t0) {
+		t.Errorf("copy 15 min later: %v %v", at, ok)
+	}
+	for name, m := range map[string]protocol.Message{
+		"same id":     rep,
+		"too late":    func() protocol.Message { m := cp; m.CreatedAt = t0.Add(machineRowWindow + time.Second); return m }(),
+		"other title": func() protocol.Message { m := cp; m.Title = "Bird feeding"; return m }(),
+		"other text":  func() protocol.Message { m := cp; m.Text = "## Yard"; return m }(),
+		"other kind":  func() protocol.Message { m := cp; m.Kind = protocol.KindNotice; return m }(),
+		"other agent": func() protocol.Message { m := cp; m.AgentID = "work"; return m }(),
+		"chat":        func() protocol.Message { m := cp; m.Kind = ""; return m }(),
+	} {
+		if at, ok := idx.machineRowAt(m); ok {
+			t.Errorf("%s: matched %v", name, at)
+		}
+	}
+}

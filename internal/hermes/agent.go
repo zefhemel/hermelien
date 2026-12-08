@@ -34,6 +34,10 @@ type RawMessage struct {
 	// SubmissionID is the idempotency key the message was submitted with
 	// (user messages only; Hermelien's clientId for its own sends).
 	SubmissionID string
+	// Kind is what the row is beyond chat (see RowKind); Title is a
+	// report's job name.
+	Kind  RowKind
+	Title string
 }
 
 // DialFunc attaches to the gateway (a fresh single-use ticket every time) and

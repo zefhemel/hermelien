@@ -13,10 +13,13 @@ import (
 
 // filterHistory drops transcript copies of user messages Hermelien journaled
 // under another id (its own sends, "u:"+clientId, matched by clientId =
-// submission_id).
+// submission_id), and of machine rows journaled live (see machineRowAt).
 func (s *Server) filterHistory(msgs []protocol.Message) []protocol.Message {
 	out := msgs[:0]
 	for _, m := range msgs {
+		if _, ok := s.idx.machineRowAt(m); ok {
+			continue
+		}
 		if m.Role == protocol.RoleUser && m.ClientID != "" {
 			if id := s.idx.journaledAs(m.ClientID); id != "" && id != m.ID {
 				continue

@@ -27,6 +27,10 @@ type JournalView interface {
 	NextSentUser(after time.Time) (time.Time, bool)
 	// HasMessage reports whether message id is journaled.
 	HasMessage(id string) bool
+	// MachineRowAt is the journaled CreatedAt of another copy of machine
+	// row m (a message with a Kind): one with the same kind, title and
+	// text, another id, journaled within 15 minutes of m. False if none.
+	MachineRowAt(m protocol.Message) (time.Time, bool)
 }
 
 // GapMark is what a translator knew at a gap: the replies streaming then.
@@ -204,12 +208,19 @@ func transcriptGaps(rows []protocol.Message, used []bool, view gapView) []protoc
 }
 
 // journaledUser is the journaled time of transcript user message m: under
-// the id Hermelien journals its clientId's messages with, else its own.
+// the id Hermelien journals its clientId's messages with, else its own, else
+// (a machine row, such as a report) its live copy's.
 func journaledUser(m protocol.Message, view JournalView) (time.Time, bool) {
 	if m.ClientID != "" {
 		if at, ok := view.SentUserAt(UserMessageID(m.ClientID)); ok {
 			return at, true
 		}
 	}
-	return view.SentUserAt(m.ID)
+	if at, ok := view.SentUserAt(m.ID); ok {
+		return at, true
+	}
+	if m.Kind != "" {
+		return view.MachineRowAt(m)
+	}
+	return time.Time{}, false
 }

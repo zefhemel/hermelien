@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"hermelien/internal/hermes"
 	"hermelien/internal/journal"
 	"hermelien/internal/protocol"
 )
@@ -105,5 +106,37 @@ func TestHistoryDropsOnlyCopiesOfLiveSends(t *testing.T) {
 	})
 	if got := ids(getHistory(t, e.hs.URL, "agentId=default&limit=10")); got != "r:100,r:101,r:103,r:104,r:105" {
 		t.Fatalf("history: %s", got)
+	}
+}
+
+// A scheduled job's report journaled live (rep:) and its transcript copy
+// (another id, same kind, title and text) are one row when they are within
+// 15 minutes of each other: history leaves the copy out.
+func TestHistoryDropsJournaledReportCopy(t *testing.T) {
+	t0 := time.Unix(1_800_000_000, 0)
+	for _, c := range []struct {
+		name string
+		at   time.Duration
+		want string
+	}{
+		{"copy", 40 * time.Second, "r:10"},
+		{"later run", 20 * time.Minute, "r:9,r:10"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			port := newStubPort(0, t0)
+			port.rows = []hermes.RawMessage{
+				{ID: "9", Role: "user", Kind: hermes.RowReport, Title: "Plant watering", Text: "## Garden\n- tomatoes: watered", CreatedAt: t0.Add(c.at)},
+				{ID: "10", Role: "assistant", Text: "The tomatoes are fine.", CreatedAt: t0.Add(c.at + time.Second)},
+			}
+			e := newStubEnv(t, port, func(j *journal.Journal) {
+				j.Append(protocol.MessageUpserted(protocol.Message{
+					ID: "rep:a1", AgentID: "default", Role: protocol.RoleUser, Kind: protocol.KindReport,
+					Title: "Plant watering", Text: "## Garden\n- tomatoes: watered", State: protocol.StateComplete, CreatedAt: t0,
+				}))
+			})
+			if got := ids(getHistory(t, e.hs.URL, "agentId=default&limit=10")); got != c.want {
+				t.Fatalf("history: %s, want %s", got, c.want)
+			}
+		})
 	}
 }

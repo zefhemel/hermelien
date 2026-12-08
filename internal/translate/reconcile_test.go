@@ -81,6 +81,19 @@ func (j *fakeJournal) NextSentUser(after time.Time) (time.Time, bool) {
 	return next, !next.IsZero()
 }
 
+// MachineRowAt is the server's rule: a journaled copy of machine row m (same
+// kind, title and text, another id) within 15 minutes of it.
+func (j *fakeJournal) MachineRowAt(m protocol.Message) (time.Time, bool) {
+	for _, o := range j.msgs {
+		d := o.CreatedAt.Sub(m.CreatedAt)
+		if m.Kind != "" && o.AgentID == m.AgentID && o.Kind == m.Kind && o.Title == m.Title && o.Text == m.Text &&
+			o.ID != m.ID && d <= 15*time.Minute && d >= -15*time.Minute {
+			return o.CreatedAt, true
+		}
+	}
+	return time.Time{}, false
+}
+
 func (j *fakeJournal) HasMessage(id string) bool {
 	_, ok := j.msgs[id]
 	return ok

@@ -204,3 +204,47 @@ func TestGapIgnoresUnsentMessagesInTurns(t *testing.T) {
 		}
 	}
 }
+
+// A report journaled live (rep:) starts a known turn: its transcript copy
+// (another id, 30 s later) and the reply the journal has are not journaled
+// again. A report the journal lacks is journaled with its reply, report
+// first.
+func TestReconcileJournaledReportIsATurnStart(t *testing.T) {
+	base := time.Now().Add(-time.Hour)
+	for _, c := range []struct {
+		name string
+		rows []hermes.RawMessage
+		want string
+	}{
+		{"known", []hermes.RawMessage{
+			{ID: "9", Role: "user", Kind: hermes.RowReport, Title: "Plant watering", Text: "## Garden", CreatedAt: base.Add(30 * time.Second)},
+			{ID: "10", Role: "assistant", Text: "Watered.", CreatedAt: base.Add(31 * time.Second)},
+		}, "rep:a1 a:a1"},
+		{"new", []hermes.RawMessage{
+			{ID: "11", Role: "user", Kind: hermes.RowReport, Title: "Plant watering", Text: "## Garden, again", CreatedAt: base.Add(30 * time.Minute)},
+			{ID: "12", Role: "assistant", Text: "Watered again.", CreatedAt: base.Add(30*time.Minute + time.Second)},
+		}, "rep:a1 a:a1 r:11 r:12"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			port := newStubPort(0, time.Now())
+			port.rows = c.rows
+			e := newStubEnv(t, port, func(j *journal.Journal) {
+				j.Append(
+					protocol.MessageUpserted(protocol.Message{ID: "rep:a1", AgentID: "default", Role: protocol.RoleUser, Kind: protocol.KindReport,
+						Title: "Plant watering", Text: "## Garden", State: protocol.StateComplete, CreatedAt: base}),
+					protocol.MessageUpserted(protocol.Message{ID: "a:a1", AgentID: "default", Role: protocol.RoleAgent,
+						Text: "Watered.", State: protocol.StateComplete, CreatedAt: base.Add(time.Second)}),
+				)
+			})
+			port.events <- hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Gap: true}}
+			time.Sleep(300 * time.Millisecond)
+			var got []string
+			for _, m := range journalMessages(t, e.j) {
+				got = append(got, m.ID)
+			}
+			if strings.Join(got, " ") != c.want {
+				t.Fatalf("journal %v, want %s", got, c.want)
+			}
+		})
+	}
+}
