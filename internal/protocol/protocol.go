@@ -54,6 +54,27 @@ type Message struct {
 	Text      string    `json:"text"`  // markdown
 	State     string    `json:"state"` // StateStreaming | StateComplete | StateFailed
 	CreatedAt time.Time `json:"createdAt"`
+	// Activity is what the agent did while working on this reply (tool
+	// calls), in order. Agent messages only; absent when it did nothing.
+	Activity []Step `json:"activity,omitempty"`
+}
+
+// Step states.
+const (
+	StepRunning = "running"
+	StepDone    = "done"
+	StepFailed  = "failed"
+)
+
+// Step is one thing an agent did while working on a reply: a tool call.
+type Step struct {
+	ID   string `json:"id"`
+	Tool string `json:"tool"` // the agent's tool name, e.g. "terminal"
+	// Detail is a short description of the call from the agent (e.g. the
+	// command run); may be empty.
+	Detail     string `json:"detail,omitempty"`
+	State      string `json:"state"` // StepRunning | StepDone | StepFailed
+	DurationMs int64  `json:"durationMs,omitempty"`
 }
 
 // Status is the Data of an agent.status event: the agent's one-line status

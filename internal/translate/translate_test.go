@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -392,7 +393,7 @@ func TestFromHistory(t *testing.T) {
 		t.Fatalf("got %d messages: %+v", len(got), got)
 	}
 	for i := range want {
-		if got[i] != want[i] {
+		if !reflect.DeepEqual(got[i], want[i]) {
 			t.Errorf("[%d] got %+v\nwant %+v", i, got[i], want[i])
 		}
 	}

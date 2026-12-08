@@ -35,7 +35,7 @@ const botChatTitle = "Bot Chat"
 
 func main() {
 	profile := flag.String("profile", "default", "Hermes profile to attach to")
-	script := flag.String("script", "describe", "script: describe|chat|markdown|long|history|replay|since|dupe")
+	script := flag.String("script", "describe", "script: describe|chat|markdown|long|tools|history|replay|since|dupe")
 	out := flag.String("out", "", "recording output file (jsonl); empty = stdout")
 	hermesBin := flag.String("hermes-bin", "hermes", "hermes CLI binary")
 	timeout := flag.Duration("timeout", 5*time.Minute, "overall timeout")
@@ -73,6 +73,10 @@ func main() {
 		err = p.prompt(ctx, "Reply with a markdown table of 3 fruits and a short python code block")
 	case "long":
 		err = p.prompt(ctx, "Write about 1500 words about otters with headings")
+	case "tools":
+		// A turn that uses tools; the long tail catches the post-turn review.summary.
+		p.tail = 90 * time.Second
+		err = p.prompt(ctx, "Run the shell command `date` and also search the web for one recent news item about sea otters. Then answer in two sentences.")
 	case "history":
 		err = p.history(ctx)
 	case "replay":
@@ -199,6 +203,7 @@ type probe struct {
 	hermesBin string
 	rec       *recorder
 	nconn     int
+	tail      time.Duration // how long to keep recording after the reply (0: 1.5s)
 }
 
 // session is the Bot Chat as seen on one connection. On the session-authority
@@ -383,7 +388,11 @@ func (p *probe) prompt(ctx context.Context, text string) error {
 	}
 	log.Printf("reply (%d chars): %.120q", len(reply), reply)
 	// Let trailing notifications (session.info, usage, title) land in the recording.
-	drain(ctx, c, 1500*time.Millisecond, nil)
+	tail := 1500 * time.Millisecond
+	if p.tail > 0 {
+		tail = p.tail
+	}
+	drain(ctx, c, tail, nil)
 	return nil
 }
 

@@ -26,6 +26,21 @@ export interface Message {
   state: MessageState;
   /** RFC 3339 timestamp. */
   createdAt: string;
+  /** What the agent did while working on this reply (tool calls), in order. */
+  activity?: Step[];
+}
+
+export type StepState = "running" | "done" | "failed";
+
+/** One thing an agent did while working on a reply: a tool call. */
+export interface Step {
+  id: string;
+  /** The agent's tool name, e.g. "terminal". */
+  tool: string;
+  /** A short description of the call (e.g. the command run). */
+  detail?: string;
+  state: StepState;
+  durationMs?: number;
 }
 
 export interface AgentStatus {
@@ -130,6 +145,19 @@ const optStr = (v: unknown) => v === undefined || v === null || isStr(v);
 
 const ROLES: readonly string[] = ["user", "agent"];
 const STATES: readonly string[] = ["sending", "streaming", "complete", "failed"];
+const STEP_STATES: readonly string[] = ["running", "done", "failed"];
+
+export function isStep(v: unknown): v is Step {
+  return (
+    isObj(v) &&
+    isStr(v.id) &&
+    isStr(v.tool) &&
+    optStr(v.detail) &&
+    isStr(v.state) &&
+    STEP_STATES.includes(v.state) &&
+    (v.durationMs === undefined || isNum(v.durationMs))
+  );
+}
 
 export function isAgent(v: unknown): v is Agent {
   return (
@@ -154,7 +182,8 @@ export function isMessage(v: unknown): v is Message {
     isStr(v.text) &&
     isStr(v.state) &&
     STATES.includes(v.state) &&
-    isStr(v.createdAt)
+    isStr(v.createdAt) &&
+    (v.activity === undefined || v.activity === null || (Array.isArray(v.activity) && v.activity.every(isStep)))
   );
 }
 

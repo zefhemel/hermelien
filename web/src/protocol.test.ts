@@ -13,6 +13,7 @@ import {
   type Message,
   type ServerFrame,
   type Snapshot,
+  type Step,
 } from "./protocol";
 
 const fixturesPath = fileURLToPath(
@@ -29,10 +30,15 @@ type Exact<T, K extends readonly PropertyKey[]> = [Exclude<keyof T, K[number]>] 
   : never;
 const keys = <T,>() => <const K extends readonly (keyof T)[]>(k: K & Exact<T, K>) => k;
 type Fields<T> = { [P in keyof T]: unknown };
-const OPTIONAL: Record<string, readonly string[]> = { message: ["clientId"], error: ["clientId"] };
+const OPTIONAL: Record<string, readonly string[]> = {
+  message: ["clientId", "activity"],
+  step: ["detail", "durationMs"],
+  error: ["clientId"],
+};
 const FIELDS: Record<string, readonly string[]> = {
   agent: keys<Agent>()(["id", "name", "title", "avatar", "status", "unread"]),
-  message: keys<Message>()(["id", "agentId", "clientId", "role", "text", "state", "createdAt"]),
+  message: keys<Message>()(["id", "agentId", "clientId", "role", "text", "state", "createdAt", "activity"]),
+  step: keys<Step>()(["id", "tool", "detail", "state", "durationMs"]),
   event: keys<Fields<Event>>()(["seq", "type", "agentId", "data"]),
   hello: keys<Extract<ClientFrame, { t: "hello" }>>()(["t", "cursor"]),
   send: keys<Extract<ClientFrame, { t: "send" }>>()(["t", "clientId", "agentId", "text"]),
@@ -69,7 +75,10 @@ function expectExactShape(raw: Record<string, unknown>) {
     else if (e.type === "agent.status") expect(Object.keys(data)).toEqual(["status"]);
   }
   for (const a of agents) expectFields("agent", a);
-  for (const m of msgs) expectFields("message", m);
+  for (const m of msgs) {
+    expectFields("message", m);
+    for (const st of (m.activity as Record<string, unknown>[] | undefined) ?? []) expectFields("step", st);
+  }
 }
 
 /** Collects every object carrying a string `t` from the fixture file, whatever its outer shape. */

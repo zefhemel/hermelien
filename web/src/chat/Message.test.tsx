@@ -135,3 +135,48 @@ describe("Message", () => {
     expect(host.querySelector("button.retry")).toBeNull();
   });
 });
+
+describe("Message activity", () => {
+  const steps: Msg["activity"] = [
+    { id: "t1", tool: "web_search", state: "done", durationMs: 2100 },
+    { id: "t2", tool: "terminal", detail: "date", state: "running" },
+  ];
+
+  it("shows what the agent is doing under a reply in progress", () => {
+    act(() => render(<Message msg={msg({ state: "streaming", activity: steps })} />, host));
+    expect(host.querySelector(".typing")).not.toBeNull();
+    const line = host.querySelector(".activity-line")!;
+    expect(line.textContent).toBe("Running a commanddate");
+    expect(line.classList.contains("is-running")).toBe(true);
+    expect(host.querySelector(".activity-chip")).toBeNull();
+  });
+
+  it("puts the summary above the reply as soon as its text starts", () => {
+    act(() => render(<Message msg={msg({ id: "a-live", state: "streaming", text: "Hi", activity: steps })} />, host));
+    flushAllFrames();
+    expect(host.querySelector(".activity-chip")).not.toBeNull();
+    // The running step still shows under the text.
+    expect(host.querySelector(".activity-line")?.textContent).toBe("Running a commanddate");
+  });
+
+  it("folds into a summary above the finished reply that opens on tap", () => {
+    const done = steps.map((s) => ({ ...s, state: "done" as const }));
+    act(() => render(<Message msg={msg({ id: "a-sum", text: "ok", activity: done })} />, host));
+    expect(host.querySelector(".activity-line")).toBeNull();
+    const chip = host.querySelector<HTMLButtonElement>(".activity-chip")!;
+    expect(chip.textContent).toBe("Used 2 tools2.1s");
+    expect(chip.getAttribute("aria-expanded")).toBe("false");
+    act(() => chip.click());
+    const items = [...host.querySelectorAll(".activity-list li")].map((li) => li.textContent);
+    expect(items).toEqual(["Searched the web2.1s", "Ran a commanddate"]);
+    // Stays open when the row remounts (scrolled away and back).
+    act(() => render(null, host));
+    act(() => render(<Message msg={msg({ id: "a-sum", text: "ok", activity: done })} />, host));
+    expect(host.querySelector(".activity-list")).not.toBeNull();
+  });
+
+  it("shows nothing extra for replies without activity", () => {
+    act(() => render(<Message msg={msg({ text: "plain" })} />, host));
+    expect(host.querySelector(".activity, .activity-line")).toBeNull();
+  });
+});
