@@ -112,4 +112,66 @@ describe("installViewport", () => {
     off();
     root.remove();
   });
+  describe("resume (S7: iOS 27 standalone keeps the keyboard-open viewport after the keyboard closed in the background)", () => {
+    function setVisibility(state: "hidden" | "visible") {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+
+    afterEach(() => {
+      delete (document as { visibilityState?: string }).visibilityState;
+    });
+
+    function setup() {
+      const vv = new FakeVV();
+      vi.stubGlobal("visualViewport", vv);
+      vi.stubGlobal("requestAnimationFrame", () => 1);
+      vi.stubGlobal("cancelAnimationFrame", () => {});
+      Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: 812 });
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const field = document.createElement("textarea");
+      root.appendChild(field);
+      const off = installViewport(root);
+      return { vv, root, field, off };
+    }
+
+    it("ignores a keyboard-sized viewport on resume while nothing editable is focused", () => {
+      const { vv, root, field, off } = setup();
+      field.focus();
+      vv.height = 416;
+      vv.dispatchEvent(new Event("resize"));
+      expect(root.dataset.kb).toBe("open");
+
+      setVisibility("hidden");
+      field.blur(); // the keyboard is closed while the app is in the background
+      setVisibility("visible");
+      vv.height = 392; // stale: no keyboard is drawn
+      vv.dispatchEvent(new Event("resize"));
+      expect(root.style.getPropertyValue("--vvh")).toBe("812px");
+      expect(root.dataset.kb).toBeUndefined();
+      expect(keyboardHeight()).toBe(0);
+
+      // Tapping the composer brings the real keyboard back.
+      field.focus();
+      vv.height = 416;
+      vv.dispatchEvent(new Event("resize"));
+      expect(root.style.getPropertyValue("--vvh")).toBe("416px");
+      expect(root.dataset.kb).toBe("open");
+      off();
+      root.remove();
+    });
+
+    it("still follows the keyboard on resume when the field kept focus (desktop, hardware keyboard)", () => {
+      const { vv, root, field, off } = setup();
+      field.focus();
+      setVisibility("hidden");
+      setVisibility("visible");
+      vv.height = 416;
+      vv.dispatchEvent(new Event("resize"));
+      expect(root.style.getPropertyValue("--vvh")).toBe("416px");
+      off();
+      root.remove();
+    });
+  });
 });

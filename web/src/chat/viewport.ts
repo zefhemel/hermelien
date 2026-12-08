@@ -42,6 +42,12 @@ export function computeViewportVars(
 
 const round2 = (x: number) => Math.round(x * 100) / 100;
 
+function editableFocused(): boolean {
+  const el = document.activeElement as HTMLElement | null;
+  if (!el) return false;
+  return el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.isContentEditable;
+}
+
 let kbHeight = 0;
 let vkHeight = 0;
 
@@ -83,11 +89,20 @@ export function installViewport(root: HTMLElement): () => void {
 
   const layoutHeight = () => document.documentElement.clientHeight || window.innerHeight;
 
+  // iOS 27 standalone: when the keyboard closes while the app is in the
+  // background (the composer blurs on hide), visualViewport keeps reporting
+  // the keyboard-open height after resume (392 of 812) with no keyboard drawn
+  // and never corrects itself, so the composer sat mid-screen (S7). An iOS
+  // software keyboard only shows for a focused editable element, so until
+  // something is focused again after a resume, a short viewport is stale.
+  let resumed = false;
+
   const apply = () => {
     if (!active) return;
-    const v = vv
+    const stale = resumed && vv && !editableFocused() && ((vv as { scale?: number }).scale ?? 1) === 1;
+    const v = vv && !stale
       ? computeViewportVars(vv, layoutHeight())
-      : { vvh: window.innerHeight, top: 0, keyboard: 0 };
+      : { vvh: vv ? layoutHeight() : window.innerHeight, top: 0, keyboard: 0 };
     kbHeight = v.keyboard;
     const s = root.style;
     const vvh = `${v.vvh}px`;
@@ -126,6 +141,18 @@ export function installViewport(root: HTMLElement): () => void {
     if (!raf) raf = requestAnimationFrame(tick);
   };
 
+  const onFocusIn = () => {
+    resumed = false;
+    watch();
+  };
+
+  const onVisibility = () => {
+    if (document.visibilityState !== "visible") return;
+    resumed = true;
+    apply();
+    watch();
+  };
+
   const onResize = () => {
     apply();
     watch();
@@ -154,8 +181,9 @@ export function installViewport(root: HTMLElement): () => void {
   if (vv) {
     vv.addEventListener("resize", onResize);
     vv.addEventListener("scroll", onScroll);
-    document.addEventListener("focusin", watch);
+    document.addEventListener("focusin", onFocusIn);
     document.addEventListener("focusout", watch);
+    document.addEventListener("visibilitychange", onVisibility);
   } else {
     window.addEventListener("resize", apply);
   }
@@ -166,8 +194,9 @@ export function installViewport(root: HTMLElement): () => void {
     active = false;
     if (raf) cancelAnimationFrame(raf);
     vv?.removeEventListener("resize", onResize);
-    document.removeEventListener("focusin", watch);
+    document.removeEventListener("focusin", onFocusIn);
     document.removeEventListener("focusout", watch);
+    document.removeEventListener("visibilitychange", onVisibility);
     vv?.removeEventListener("scroll", onScroll);
     if (!vv) window.removeEventListener("resize", apply);
     window.removeEventListener("scroll", onScroll);
