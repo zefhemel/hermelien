@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -62,37 +63,60 @@ func (s *Server) journalLocked(agentID string, events []protocol.Event) {
 	}
 }
 
+// answerClaim is an answer frame's clientId: its ack result once known, and
+// the sessions waiting for it while it is in flight.
+type answerClaim struct {
+	result  string     // "" while in flight
+	waiters []*session // sessions to tell the outcome
+}
+
 // claimAnswer decides what an answer frame with clientID does: handle it
-// (fresh), ack it again (a repeat of a finished answer, with its result), or
-// drop it (a repeat of one still in flight; that one acks).
-func (s *Server) claimAnswer(clientID string) (result string, fresh bool) {
+// (fresh), or not (a repeat). A repeat of a finished answer is acked again
+// with its result here; a repeat of one still in flight (say, resent on a new
+// connection after the old one dropped) is told the outcome when it lands.
+func (s *Server) claimAnswer(sess *session, clientID string) (fresh bool) {
 	s.answersMu.Lock()
 	defer s.answersMu.Unlock()
-	if r, seen := s.answers[clientID]; seen {
-		return r, false
+	if c, seen := s.answers[clientID]; seen {
+		if c.result != "" {
+			sess.enqueue(protocol.AckFrame{ClientID: clientID, Result: c.result})
+		} else if !slices.Contains(c.waiters, sess) {
+			c.waiters = append(c.waiters, sess)
+		}
+		return false
 	}
-	s.answers[clientID] = ""
+	s.answers[clientID] = &answerClaim{waiters: []*session{sess}}
 	s.answerIDs = append(s.answerIDs, clientID)
 	for len(s.answerIDs) > answerMemory {
 		delete(s.answers, s.answerIDs[0])
 		s.answerIDs = s.answerIDs[1:]
 	}
-	return "", true
+	return true
 }
 
-// finishAnswerClaim records an answer's ack result ("" forgets it, so a
-// retry is handled afresh).
-func (s *Server) finishAnswerClaim(clientID, result string) {
+// finishAnswerClaim records an answer's ack result and acks every waiting
+// session; result "" means it failed: the waiters get errMsg and the
+// clientId is forgotten, so a retry is handled afresh.
+func (s *Server) finishAnswerClaim(clientID, result, errMsg string) {
 	s.answersMu.Lock()
-	defer s.answersMu.Unlock()
-	if _, ok := s.answers[clientID]; !ok {
-		return
+	c := s.answers[clientID]
+	var waiters []*session
+	if c != nil {
+		waiters, c.waiters = c.waiters, nil
+		if result == "" {
+			delete(s.answers, clientID)
+		} else {
+			c.result = result
+		}
 	}
-	if result == "" {
-		delete(s.answers, clientID)
-		return
+	s.answersMu.Unlock()
+	for _, w := range waiters {
+		if result == "" {
+			w.enqueue(protocol.ErrorFrame{ClientID: clientID, Message: errMsg})
+		} else {
+			w.enqueue(protocol.AckFrame{ClientID: clientID, Result: result})
+		}
 	}
-	s.answers[clientID] = result
 }
 
 // handleAnswer answers a prompt. A prompt that is not open (or is being
@@ -110,26 +134,19 @@ func (s *Server) handleAnswer(sess *session, f protocol.AnswerFrame) {
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyNoAgent})
 		return
 	}
-	prev, fresh := s.claimAnswer(f.ClientID)
-	if !fresh {
-		if prev != "" {
-			sess.enqueue(protocol.AckFrame{ClientID: f.ClientID, Result: prev})
-		}
+	if !s.claimAnswer(sess, f.ClientID) {
 		return
 	}
 	ans, err := rt.tr.BeginAnswer(f.PromptID, f.Choice, f.Answers)
 	switch {
 	case errors.Is(err, translate.ErrPromptClosed):
-		s.finishAnswerClaim(f.ClientID, protocol.ResultAlreadyResolved)
-		sess.enqueue(protocol.AckFrame{ClientID: f.ClientID, Result: protocol.ResultAlreadyResolved})
+		s.finishAnswerClaim(f.ClientID, protocol.ResultAlreadyResolved, "")
 		return
 	case errors.Is(err, translate.ErrPromptUnavailable):
-		s.finishAnswerClaim(f.ClientID, "")
-		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyAnswer})
+		s.finishAnswerClaim(f.ClientID, "", errCopyAnswer)
 		return
 	case err != nil:
-		s.finishAnswerClaim(f.ClientID, "")
-		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyBadAnswer})
+		s.finishAnswerClaim(f.ClientID, "", errCopyBadAnswer)
 		return
 	}
 
@@ -146,16 +163,13 @@ func (s *Server) handleAnswer(sess *session, f protocol.AnswerFrame) {
 			if s.ctx.Err() == nil {
 				s.log.Warn("hermes answer failed", "agent", f.AgentID, "err", err)
 			}
-			s.finishAnswerClaim(f.ClientID, "")
-			sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyAnswer})
+			s.finishAnswerClaim(f.ClientID, "", errCopyAnswer)
 			return
 		}
 		events := rt.tr.FinishAnswer(f.PromptID, res)
 		s.journalLocked(f.AgentID, events)
 		rt.mu.Unlock()
-		result := ackResult(f.PromptID, events, res)
-		s.finishAnswerClaim(f.ClientID, result)
-		sess.enqueue(protocol.AckFrame{ClientID: f.ClientID, Result: result})
+		s.finishAnswerClaim(f.ClientID, ackResult(f.PromptID, events, res), "")
 	}()
 }
 
@@ -211,11 +225,11 @@ func (s *Server) handleTaskAction(sess *session, f protocol.TaskActionFrame) {
 		return
 	}
 	target, ok := rt.tr.TaskTarget(f.TaskID)
-	if !ok || target.HermesID == "" {
+	if !ok || target.HermesID == "" || !target.Running {
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyTaskGone})
 		return
 	}
-	if f.Action == protocol.TaskActionSteer && target.Kind != protocol.TaskSubagent {
+	if f.Action == protocol.TaskActionSteer && (target.Kind != protocol.TaskSubagent || !target.CanSteer) {
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyNoSteer})
 		return
 	}

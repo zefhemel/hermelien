@@ -721,3 +721,64 @@ func TestApprovalEndToEnd(t *testing.T) {
 		t.Fatalf("journaled %+v (%d upserts)", p, got.upserts[prompt.ID])
 	}
 }
+
+// A phone that loses its connection mid-answer resends the same answer on
+// its new connection while the first is still with Hermes: the new
+// connection gets the ack too (Hermes is still asked once).
+func TestAnswerRepeatOnNewConnectionIsAcked(t *testing.T) {
+	fa := newFakeAgent()
+	fa.gate = make(chan struct{})
+	e := newActionEnv(t, fa, Config{}, nil)
+	e.feed(fa, approvalEvent())
+	e.waitPrompt("p:ap1", protocol.PromptOpen)
+	c1, c2 := e.synced(), e.synced()
+	c1.send(answerOnce("x1"))
+	for len(fa.answerCalls()) == 0 {
+		if e.ctx.Err() != nil {
+			t.Fatal("hermes never got the answer")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	c2.send(answerOnce("x1"))
+	time.Sleep(50 * time.Millisecond) // let the repeat arrive while in flight
+	close(fa.gate)
+	if a := c2.ack("x1"); a.Result != protocol.ResultResolved {
+		t.Fatalf("repeat ack %+v", a)
+	}
+	if a := c1.ack("x1"); a.Result != protocol.ResultResolved {
+		t.Fatalf("first ack %+v", a)
+	}
+	if n := len(fa.answerCalls()); n != 1 {
+		t.Fatalf("hermes answered %d times", n)
+	}
+}
+
+// Ended tasks are not stopped or steered again, and a subagent that no
+// longer accepts steering is not steered.
+func TestTaskActionOnEndedOrUnsteerableTask(t *testing.T) {
+	fa := newFakeAgent()
+	e := newActionEnv(t, fa, Config{}, nil)
+	e.feed(fa, hev("subagent.start", "adm", 5, subagentStart))
+	e.waitTask("t:sa-1", protocol.TaskRunning)
+	// A refresh learns it stopped accepting steering.
+	e.rt().mu.Lock()
+	evs := e.rt().tr.ReconcileSubagents([]hermes.Subagent{{ID: "sa-1", Status: "running", AcceptingSteer: false}})
+	e.srv.journalLocked("default", evs)
+	e.rt().mu.Unlock()
+	c := e.synced()
+	c.send(protocol.TaskActionFrame{ClientID: "st1", TaskID: "t:sa-1", AgentID: "default", Action: protocol.TaskActionSteer, Text: "hurry"})
+	if x := c.errorFrame("st1"); x.Message != errCopyNoSteer {
+		t.Errorf("unsteerable: %+v", x)
+	}
+	e.feed(fa, hev("subagent.complete", "adm", 5, `{"subagent_id":"sa-1","status":"completed","summary":"done"}`))
+	e.waitTask("t:sa-1", protocol.TaskDone)
+	c.send(protocol.TaskActionFrame{ClientID: "st2", TaskID: "t:sa-1", AgentID: "default", Action: protocol.TaskActionStop})
+	if x := c.errorFrame("st2"); x.Message != errCopyTaskGone {
+		t.Errorf("ended stop: %+v", x)
+	}
+	if got := fa.actionCalls(); len(got) != 0 {
+		t.Fatalf("calls %q", got)
+	}
+}
+
+func (e *env) rt() *agentRT { return e.srv.rt["default"] }

@@ -116,8 +116,8 @@ type Server struct {
 	rt map[string]*agentRT
 
 	answersMu sync.Mutex
-	answers   map[string]string // answer frames by clientId: ack result, "" in flight
-	answerIDs []string          // clientIds of answers, oldest first (bounds the map)
+	answers   map[string]*answerClaim // answer frames by clientId
+	answerIDs []string                // clientIds of answers, oldest first (bounds the map)
 
 	etags sync.Map // static file name -> ETag (files without a mod time)
 
@@ -140,7 +140,7 @@ func New(cfg Config, agents map[string]AgentPort, j *journal.Journal) *Server {
 	if cfg.Static == nil && cfg.StaticDir != "" {
 		cfg.Static = os.DirFS(cfg.StaticDir)
 	}
-	s := &Server{cfg: cfg, agents: agents, j: j, log: log, hub: newHub(j, log), rt: map[string]*agentRT{}, answers: map[string]string{}}
+	s := &Server{cfg: cfg, agents: agents, j: j, log: log, hub: newHub(j, log), rt: map[string]*agentRT{}, answers: map[string]*answerClaim{}}
 	for id := range agents {
 		s.rt[id] = newAgentRT(id)
 	}

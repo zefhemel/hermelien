@@ -56,6 +56,8 @@ type TaskTarget struct {
 	Kind       string // protocol.TaskSubagent | TaskProcess | TaskTurn
 	HermesID   string // subagent id, process id, or admission id (turn)
 	Generation int64  // the turn's execution_generation (turn tasks; 0 if unknown)
+	Running    bool   // the task is still running (or waiting on the owner)
+	CanSteer   bool   // it takes new instructions now
 }
 
 type taskEntry struct {
@@ -79,7 +81,9 @@ func (t *Translator) TaskTarget(taskID string) (TaskTarget, bool) {
 	if te == nil {
 		return TaskTarget{}, false
 	}
-	return te.target, true
+	tg := te.target
+	tg.Running, tg.CanSteer = te.running(), te.t.CanSteer
+	return tg, true
 }
 
 type subagentPayload struct {
