@@ -353,6 +353,8 @@ export function startQA(opts: QAOptions): QAHandle {
 
   const motions: number[] = [];
   let lastWindow: number | null = null;
+  /** Windows since the finger lifted. The first may still be the drag being applied. */
+  let windows = 0;
   const checkJump = () => {
     const list = document.querySelector<HTMLElement>("main.list");
     if (!list) {
@@ -380,12 +382,18 @@ export function startQA(opts: QAOptions): QAHandle {
     // in and out of phase (single frames read 0, then double).
     if (anchor && anchor.el.isConnected && !touching && dragged && userActive() && !(wasAtBottom && atBottom)) {
       const motion = anchor.el.getBoundingClientRect().bottom - bottom - anchor.off;
-      record("mv", round(motion));
+      record("mv", round(motion), {
+        st: round(list.scrollTop),
+        tf: (list.querySelector<HTMLElement>(":scope > .list-content")?.style.transform || "").replace(/translate3d\(0(px)?, |, 0(px)?\)/g, ""),
+      });
       motions.push(motion);
       if (motions.length === MOMENTUM_WINDOW) {
         const w = motions.reduce((x, y) => x + y, 0);
         motions.length = 0;
-        if (lastWindow !== null && Math.abs(lastWindow) > 20) {
+        windows++;
+        // Compare from the second window on: the scroll can trail the touch
+        // events, so the first window after touchend may mix rest and drag.
+        if (lastWindow !== null && windows >= 3 && Math.abs(lastWindow) > 20) {
           const faster = Math.abs(w) > Math.abs(lastWindow) * 1.15 + 60;
           const reversed = w * lastWindow < 0 && Math.abs(w) > 40;
           const stopped = Math.abs(lastWindow) > 300 && Math.abs(w) < Math.abs(lastWindow) * 0.25;
@@ -398,6 +406,7 @@ export function startQA(opts: QAOptions): QAHandle {
     } else {
       motions.length = 0;
       lastWindow = null;
+      windows = 0;
     }
     // The new anchor: the row crossing the list's bottom edge (or the last
     // row above it).

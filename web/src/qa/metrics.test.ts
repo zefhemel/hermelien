@@ -205,6 +205,40 @@ describe("startQA", () => {
     expect(jumps.length).toBeGreaterThan(0);
   });
 
+  it("a drag still being applied after touchend is not a momentum skip (S18)", async () => {
+    // Simulator swipes deliver touchend before the scroll catches up: idle
+    // frames, then finger-speed frames, then momentum decaying.
+    const list = document.createElement("main");
+    list.className = "list";
+    const content = document.createElement("div");
+    content.className = "list-content";
+    const row = document.createElement("div");
+    row.dataset.id = "m1";
+    content.appendChild(row);
+    list.appendChild(content);
+    document.body.appendChild(list);
+    Object.defineProperty(list, "scrollHeight", { value: 50000 });
+    Object.defineProperty(list, "clientHeight", { value: 500 });
+    Object.defineProperty(list, "scrollTop", { value: 10000 });
+    list.getBoundingClientRect = () => ({ top: 0, bottom: 500 }) as DOMRect;
+    let rowBottom = 520;
+    row.getBoundingClientRect = () => ({ top: rowBottom - 30000, bottom: rowBottom }) as DOMRect;
+
+    qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S18" });
+    await vi.advanceTimersByTimeAsync(50);
+    window.dispatchEvent(new Event("touchstart"));
+    window.dispatchEvent(new Event("touchmove"));
+    window.dispatchEvent(new Event("touchend"));
+    for (const d of [0, 0, 0, 80, 80, 80, 80, 80, 78, 75, 73, 71, 68, 66, 64, 61, 60, 58, 56, 54]) {
+      rowBottom += d;
+      document.dispatchEvent(new Event("scroll"));
+      await vi.advanceTimersByTimeAsync(17);
+    }
+    await vi.advanceTimersByTimeAsync(600);
+    const jumps = posted().flatMap((p) => p.body.samples.filter((x) => x.k === "jump"));
+    expect(jumps).toEqual([]);
+  });
+
   it("labels samples with the scenario current when recorded", async () => {
     qa = startQA({ endpoint: "/debug/metrics", scenario: () => "default" });
     qa.record("gap", 1);
