@@ -60,7 +60,7 @@ test.describe("perf", () => {
     expect(height).toBeGreaterThan(SEED * 40);
     const box = (await page.locator("main.list").boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    const firstBefore = await page.locator("main.list > [data-id]").first().getAttribute("data-id");
+    const firstBefore = await page.locator("main.list .list-content > [data-id]").first().getAttribute("data-id");
     const s = await runScenario(page, server, "perf-scroll-10k", async () => {
       for (let i = 0; i < 20; i++) {
         await page.mouse.wheel(0, -4000);
@@ -69,7 +69,7 @@ test.describe("perf", () => {
       await page.waitForTimeout(500);
     });
     // It really scrolled through the list.
-    const firstAfter = await page.locator("main.list > [data-id]").first().getAttribute("data-id");
+    const firstAfter = await page.locator("main.list .list-content > [data-id]").first().getAttribute("data-id");
     expect(firstAfter).not.toBe(firstBefore);
     expect(s.longTasks).toBe(0);
   });
