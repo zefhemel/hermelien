@@ -13,6 +13,7 @@ import { cardModule, loadCards } from "./lazyCards";
 import { applyTint, lookOf, readLook, saveLook } from "./look";
 import { MessageList, type FetchHistory } from "./MessageList";
 import { UpdateNotice, useServerUpdate, type UpdateApi } from "./UpdateNotice";
+import { UpNextTray } from "./UpNextTray";
 
 /** A downward drag longer than this on the list dismisses the keyboard. */
 export const DISMISS_DRAG_PX = 32;
@@ -144,6 +145,8 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
         onOpenTask={(t) => openTaskSheet(t.id)}
         jumpTo={jump}
       />
+      {/* In the composer's flow: the list gives it room, as when the composer grows. */}
+      <UpNextTray agentId={agentId} online={connection.value === "online"} />
       <Composer onSend={onSend} initialText={initialDraft} onDraft={onDraft} />
       {editing && cards && (
         <cards.BotSheet

@@ -1,0 +1,141 @@
+// @vitest-environment happy-dom
+import { render } from "preact";
+import { act } from "preact/test-utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Message, MessageState, QueueAction } from "../protocol";
+import { resetChat, upsert } from "../store/chat";
+import { UpNextTray } from "./UpNextTray";
+
+let host: HTMLElement;
+beforeEach(() => {
+  resetChat();
+  host = document.createElement("div");
+  document.body.appendChild(host);
+});
+afterEach(() => {
+  act(() => render(null, host));
+  host.remove();
+  resetChat();
+});
+
+let n = 0;
+function waiting(text: string, o: Partial<Message> = {}): Message {
+  n++;
+  const m: Message = {
+    id: `m${n}`,
+    clientId: `c${n}`,
+    agentId: "default",
+    role: "user",
+    text,
+    state: "queued" as MessageState,
+    createdAt: new Date(Date.UTC(2026, 11, 8, 10, 0, n)).toISOString(),
+    canSteer: true,
+    ...o,
+  };
+  act(() => upsert(m));
+  return m;
+}
+
+type OnAction = (m: Message, a: QueueAction) => Promise<void>;
+function show(online = true, onAction: OnAction = () => Promise.resolve()) {
+  const spy = vi.fn<OnAction>(onAction);
+  act(() => render(<UpNextTray agentId="default" online={online} onAction={spy} />, host));
+  return spy;
+}
+
+const tray = () => host.querySelector<HTMLElement>(".upnext");
+const rows = () => [...host.querySelectorAll<HTMLElement>(".upnext-row")];
+const steerIn = (row: Element) =>
+  [...row.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Steer");
+const trashIn = (row: Element) => row.querySelector<HTMLButtonElement>("button[aria-label='Delete']");
+const click = async (el: Element | null | undefined) => {
+  if (!el) throw new Error("no such element");
+  await act(async () => (el as HTMLElement).click());
+};
+
+describe("UpNextTray", () => {
+  it("renders nothing with no waiting messages", () => {
+    waiting("done already", { state: "complete" });
+    show();
+    expect(host.innerHTML).toBe("");
+  });
+
+  it("shows one waiting message with its pill and trash", async () => {
+    const m = waiting("Actually, April");
+    const onAction = show();
+    expect(rows()).toHaveLength(1);
+    const row = rows()[0];
+    expect(row.querySelector(".upnext-text")?.textContent).toBe("Actually, April");
+    expect(tray()?.textContent).toContain("Up next, after this reply");
+    expect(tray()?.textContent).not.toContain("more");
+    expect(steerIn(row)).toBeDefined();
+    expect(trashIn(row)).not.toBeNull();
+    expect(trashIn(row)!.querySelector("svg")).not.toBeNull();
+
+    await click(steerIn(row));
+    expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ id: m.id }), "steer");
+    await click(trashIn(rows()[0]));
+    expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ id: m.id }), "cancel");
+  });
+
+  it("hides Steer when Hermes doesn't offer it, but keeps trash", () => {
+    waiting("a photo", { canSteer: false });
+    show();
+    expect(steerIn(rows()[0])).toBeUndefined();
+    expect(trashIn(rows()[0])).not.toBeNull();
+  });
+
+  it("shows the oldest plus a count, and expands to every row when tapped", async () => {
+    waiting("first");
+    waiting("second");
+    waiting("third");
+    show();
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].querySelector(".upnext-text")?.textContent).toBe("first");
+    expect(tray()?.textContent).toContain("+2 more");
+
+    await click(host.querySelector(".upnext-toggle"));
+    expect(rows().map((r) => r.querySelector(".upnext-text")?.textContent)).toEqual(["first", "second", "third"]);
+    for (const r of rows()) {
+      expect(steerIn(r)).toBeDefined();
+      expect(trashIn(r)).not.toBeNull();
+    }
+    expect(tray()?.textContent).not.toContain("+2 more");
+  });
+
+  it("a row being steered shows Steering… instead of the pill", () => {
+    waiting("go left", { state: "steering" });
+    show();
+    const row = rows()[0];
+    expect(row.textContent).toContain("Steering…");
+    expect(steerIn(row)).toBeUndefined();
+  });
+
+  it("offline disables Steer and trash", () => {
+    waiting("later");
+    show(false);
+    const row = rows()[0];
+    expect(steerIn(row)!.disabled).toBe(true);
+    expect(trashIn(row)!.disabled).toBe(true);
+  });
+
+  it("a send the server hasn't listed yet can't be steered or deleted", () => {
+    // The optimistic copy: its id is still its clientId.
+    waiting("just sent", { id: "c-opt", clientId: "c-opt", canSteer: undefined });
+    show();
+    const row = rows()[0];
+    expect(row.querySelector(".upnext-text")?.textContent).toBe("just sent");
+    expect(steerIn(row)).toBeUndefined();
+    expect(trashIn(row)!.disabled).toBe(true);
+  });
+
+  it("shows a refusal under the tray", async () => {
+    waiting("too late");
+    show(true, () => Promise.reject(new Error("It already started.")));
+    await click(trashIn(rows()[0]));
+    const alert = host.querySelector("[role=alert]");
+    expect(alert?.textContent).toBe("It already started.");
+    // The row comes back: the refusal left it queued.
+    expect(rows()).toHaveLength(1);
+  });
+});
