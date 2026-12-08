@@ -196,6 +196,22 @@ export class Virtualizer {
     this.settle();
   }
 
+  /**
+   * After a resize re-wrapped the rows (a rotation): if the anchor no longer
+   * crosses the viewport bottom (it shrank and now sits wholly below it, or
+   * grew past it), anchor on the item that does, at the current position. The
+   * row the user now sees at the bottom is the one later resizes keep in
+   * place; otherwise rotating back restores a row they could not see, and
+   * what they did see moves.
+   */
+  keepAnchorInView(): void {
+    if (this.batchDepth > 0 || this.stickToBottom || this.anchorIndex < 0) return;
+    const off = this.anchorOffset;
+    if (off >= 0 && off < this.heightOf(this.anchorIndex)) return;
+    this.scrollTop = this.scrollTopToRestore();
+    this.captureAnchor();
+  }
+
   /** Whether item i has a real measurement. */
   isMeasured(i: number): boolean {
     return i >= 0 && i < this.measured.length && !Number.isNaN(this.measured[i]);

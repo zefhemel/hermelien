@@ -602,6 +602,9 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
       // keyboard opening, a resize re-wrapping rows, or rows above changing
       // snap: easing those reads as the content bobbing.
       const rewrapping = now() - st.widthChangedAt < 400;
+      // Re-wrapped rows can leave the anchor out of view (a rotation): anchor
+      // on the row now at the bottom, which stays where it is.
+      if (viewportChanged || rewrapping) st.v.keepAnchorInView();
       restore(viewportChanged || rewrapping ? "snap" : lastGrew ? "smooth" : "auto");
       persist();
     });

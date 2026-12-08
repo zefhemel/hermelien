@@ -172,4 +172,58 @@ test.describe("rotation", () => {
     const s = await server.summary("rotate");
     expect(s?.unexpectedJumps).toBe(0);
   });
+
+  // S21 on iPhone: the row at the bottom shows only its top few lines, and
+  // re-wrapped to the landscape width it is short enough to fall below the
+  // list. The row the user then sees at the bottom must stay put when they
+  // rotate back, not the one that was there before the first rotation.
+  test("rotating back keeps the bottom row the user saw in landscape", async ({ page, server }) => {
+    await page.goto("/?qa=1");
+    await waitOnline(page);
+    await expect(page.locator('[data-id="seed:199"]')).toBeVisible({ timeout: 30_000 });
+    await page.waitForFunction(() => !!window.__qa);
+    await page.waitForTimeout(500);
+    // A tall reply mid-chat, scrolled so only its top 20 px show.
+    await page.evaluate(() => {
+      const list = document.querySelector<HTMLElement>("main.list")!;
+      list.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+      list.scrollTop = list.scrollHeight / 2;
+    });
+    await page.waitForTimeout(500);
+    await page.evaluate(() => {
+      const list = document.querySelector<HTMLElement>("main.list")!;
+      const rows = [...list.querySelectorAll<HTMLElement>(":scope > .list-content > [data-id]")];
+      const lb = list.getBoundingClientRect().bottom;
+      const tall = rows
+        // Prose re-wraps (code blocks don't): a long reply shrinks the most.
+        .filter((r) => Math.abs(r.getBoundingClientRect().top - lb) < list.clientHeight && /^\s*Reply/.test(r.textContent ?? ""))
+        .sort((a, b) => b.getBoundingClientRect().height - a.getBoundingClientRect().height)[0];
+      list.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+      list.scrollTop += tall.getBoundingClientRect().top + 20 - lb;
+    });
+    await page.waitForTimeout(1500);
+    const bottomRow = () =>
+      page.evaluate(() => {
+        const list = document.querySelector<HTMLElement>("main.list")!;
+        const bottom = list.getBoundingClientRect().bottom;
+        const rows = [...list.querySelectorAll<HTMLElement>(":scope > .list-content > [data-id]")];
+        const row = rows.reverse().find((r) => r.getBoundingClientRect().top < bottom)!;
+        return { id: row.dataset.id!, off: Math.round(row.getBoundingClientRect().bottom - bottom) };
+      });
+    await page.evaluate(() => window.__qa!.setScenario("rotate-short"));
+
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: size.height, height: size.width });
+    await page.waitForTimeout(800);
+    const landscape = await bottomRow();
+    await page.setViewportSize(size);
+    await page.waitForTimeout(800);
+    const after = await bottomRow();
+    expect(after.id).toBe(landscape.id);
+    expect(Math.abs(after.off - landscape.off)).toBeLessThanOrEqual(1);
+
+    await page.evaluate(() => window.__qa!.flush());
+    const s = await server.summary("rotate-short");
+    expect(s?.unexpectedJumps).toBe(0);
+  });
 });

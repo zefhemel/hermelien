@@ -121,6 +121,33 @@ describe("Virtualizer", () => {
     expect(v.offsetOf(a.index) + 100 - bottom).toBe(a.offsetFromViewportBottom);
   });
 
+  it("re-anchors on the row crossing the bottom once the anchor shrank out of view (S21)", () => {
+    const v = make(100, 400);
+    // Item 50 spans 20000..20400; only its top 20 px show.
+    v.onScroll(20_020 - VH);
+    expect(v.anchor()).toEqual({ index: 50, offsetFromViewportBottom: 380 });
+    // A rotation re-wraps it to 100 px: kept 380 px below the bottom, it is
+    // out of view, and the row the user sees there is item 49.
+    v.setMeasured(50, 100);
+    const st = v.scrollTopToRestore();
+    v.keepAnchorInView();
+    expect(v.scrollTopToRestore()).toBe(st);
+    const a = v.anchor();
+    expect(a.index).toBe(49);
+    expect(v.offsetOf(49) + v.heightOf(49) - (st + VH)).toBe(a.offsetFromViewportBottom);
+    // Rotating back (item 50 is tall again) keeps item 49 where it was.
+    v.setMeasured(50, 400);
+    expect(v.offsetOf(49) + v.heightOf(49) - (v.scrollTopToRestore() + VH)).toBe(a.offsetFromViewportBottom);
+  });
+
+  it("keeps an anchor that still crosses the bottom", () => {
+    const v = make();
+    v.onScroll(5000);
+    const a = v.anchor();
+    v.keepAnchorInView();
+    expect(v.anchor()).toEqual(a);
+  });
+
   it("handles content shorter than the viewport and empty lists", () => {
     const v = make(3, 100);
     expect(v.scrollTopToRestore()).toBe(0);
