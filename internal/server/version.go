@@ -53,6 +53,16 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 	return false
 }
 
+// needsSession reports whether path is behind the login (when it is on):
+// everything but the PWA's static files and the login endpoints.
+func needsSession(p string) bool {
+	switch p {
+	case "/api/login", "/api/logout", "/api/session":
+		return false
+	}
+	return p == "/ws" || strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/debug/")
+}
+
 func unsafeMethod(m string) bool {
 	return m != http.MethodGet && m != http.MethodHead && m != http.MethodOptions
 }

@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"hermelien/internal/auth"
 	"hermelien/internal/hermes"
 	"hermelien/internal/journal"
 	"hermelien/internal/protocol"
@@ -65,7 +66,11 @@ type Config struct {
 	// Updates serves /api/version and /api/upgrade; nil reports a dev build
 	// and turns upgrades off.
 	Updates *update.Checker
-	Logger  *slog.Logger
+	// Auth, when set, requires a login session for /ws, /api/* (except
+	// login, logout and session) and /debug/*. The PWA's static files stay
+	// public: the app shell shows the login form.
+	Auth   *auth.Auth
+	Logger *slog.Logger
 }
 
 const (
@@ -131,6 +136,11 @@ func New(cfg Config, agents map[string]AgentPort, j *journal.Journal) *Server {
 	s.mux.HandleFunc("PATCH /api/agents/{id}/settings", s.patchBotSettings)
 	s.mux.HandleFunc("PUT /api/agents/{id}/picture", s.putBotPicture)
 	s.mux.HandleFunc("DELETE /api/agents/{id}/picture", s.putBotPicture)
+	s.mux.HandleFunc("GET /api/session", cfg.Auth.ServeSession)
+	if cfg.Auth != nil {
+		s.mux.HandleFunc("POST /api/login", cfg.Auth.ServeLogin)
+		s.mux.HandleFunc("POST /api/logout", cfg.Auth.ServeLogout)
+	}
 	s.mux.HandleFunc("GET /api/version", s.serveVersion)
 	s.mux.HandleFunc("POST /api/upgrade", s.serveUpgrade)
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
@@ -153,6 +163,11 @@ func New(cfg Config, agents map[string]AgentPort, j *journal.Journal) *Server {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if unsafeMethod(r.Method) && !s.sameOrigin(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Cross-origin request refused."})
+		return
+	}
+	if s.cfg.Auth != nil && needsSession(r.URL.Path) && !s.cfg.Auth.Valid(w, r) {
+		// /ws too: refused before the WebSocket upgrade.
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Log in to Hermelien first."})
 		return
 	}
 	s.mux.ServeHTTP(w, r)

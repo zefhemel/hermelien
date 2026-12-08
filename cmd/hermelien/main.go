@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"hermelien/internal/auth"
 	"hermelien/internal/buildinfo"
 	"hermelien/internal/hermes"
 	"hermelien/internal/hermes/fakegw"
@@ -116,6 +117,11 @@ func run() error {
 	}
 	defer j.Close()
 
+	login, err := setupAuth(j, log)
+	if err != nil {
+		return err
+	}
+
 	info := protocol.Agent{ID: agentID, Name: agentID}
 	var dial hermes.DialFunc
 	var avatar server.Avatar
@@ -177,6 +183,7 @@ func run() error {
 		Bots:           bots,
 		OriginPatterns: extra,
 		Updates:        updates,
+		Auth:           login,
 		Logger:         log,
 	}, map[string]server.AgentPort{agentID: agent}, j)
 	if *seed > 0 {
@@ -224,6 +231,25 @@ func run() error {
 	<-agentDone
 	<-controlDone
 	return result // the deferred closes (journal, fake gateway) run before main execs
+}
+
+// setupAuth turns the login on when HERMELIEN_USERNAME and
+// HERMELIEN_PASSWORD are both set (nil, nil when neither is).
+func setupAuth(j *journal.Journal, log *slog.Logger) (*auth.Auth, error) {
+	user, pass := os.Getenv("HERMELIEN_USERNAME"), os.Getenv("HERMELIEN_PASSWORD")
+	switch {
+	case user == "" && pass == "":
+		log.Info("login is off (set HERMELIEN_USERNAME and HERMELIEN_PASSWORD to require one)")
+		return nil, nil
+	case user == "" || pass == "":
+		return nil, errors.New("set both HERMELIEN_USERNAME and HERMELIEN_PASSWORD to require a login, or neither")
+	}
+	a, err := auth.New(user, pass, j, log)
+	if err != nil {
+		return nil, err
+	}
+	log.Info("login is on", "username", user)
+	return a, nil
 }
 
 // pickStatic chooses where the PWA is served from: --static if given (read
