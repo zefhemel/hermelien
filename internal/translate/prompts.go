@@ -131,14 +131,14 @@ func (t *Translator) resumePrompts(open []hermes.OpenPrompt) []protocol.Event {
 }
 
 // cancelState maps the reason a prompt closed (hermes.PromptClosed).
-func cancelState(reason string) string {
+func cancelState(reason hermes.CloseReason) string {
 	switch reason {
 	case hermes.CloseResolved:
 		return protocol.PromptAnsweredElsewhere
 	case hermes.CloseTimeout:
 		return protocol.PromptExpired
 	}
-	return protocol.PromptCancelled // interrupted, shutdown, session_closed, anything new
+	return protocol.PromptCancelled // interrupted, shutdown, session_closed, anything new (CloseCancelled)
 }
 
 // activeMessage is the message of the turn in progress ("" if none): server

@@ -793,7 +793,7 @@ func TestTaskActionOnEndedOrUnsteerableTask(t *testing.T) {
 	e.waitTask("t:sa-1", protocol.TaskRunning)
 	// A refresh learns it stopped accepting steering.
 	e.srv.agents["default"].commit(e.srv, func(tr *translate.Translator) []protocol.Event {
-		return tr.ReconcileSubagents([]hermes.Subagent{{ID: "sa-1", Status: "running", AcceptingSteer: false}})
+		return tr.ReconcileSubagents([]hermes.Subagent{{ID: "sa-1", Status: hermes.SubagentStatusRunning, AcceptingSteer: false}})
 	})
 	c := e.synced()
 	c.send(protocol.TaskActionFrame{ClientID: "st1", TaskID: "t:sa-1", AgentID: "default", Action: protocol.TaskActionSteer, Text: "hurry"})

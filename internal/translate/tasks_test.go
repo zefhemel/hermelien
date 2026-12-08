@@ -253,16 +253,16 @@ func TestReconcileTasks(t *testing.T) {
 	}
 
 	// Listed and unchanged: nothing. sa-2 stops accepting steering.
-	evs := tr.ReconcileSubagents([]hermes.Subagent{{ID: "sa-1", Status: "running", AcceptingSteer: true}, {ID: "sa-2", Status: "running"}})
+	evs := tr.ReconcileSubagents([]hermes.Subagent{{ID: "sa-1", Status: hermes.SubagentStatusRunning, AcceptingSteer: true}, {ID: "sa-2", Status: hermes.SubagentStatusRunning}})
 	ts := tasks(t, evs)
 	if len(ts) != 1 || ts[0].ID != "t:sa-2" || ts[0].CanSteer || ts[0].State != protocol.TaskRunning {
 		t.Fatalf("steer change: %+v", ts)
 	}
 	// sa-1 missing once: not yet ended; twice: finished.
-	if evs := tr.ReconcileSubagents([]hermes.Subagent{{ID: "sa-2", Status: "running"}}); len(evs) != 0 {
+	if evs := tr.ReconcileSubagents([]hermes.Subagent{{ID: "sa-2", Status: hermes.SubagentStatusRunning}}); len(evs) != 0 {
 		t.Fatalf("ended after one miss: %+v", evs)
 	}
-	ts = tasks(t, tr.ReconcileSubagents([]hermes.Subagent{{ID: "sa-2", Status: "running"}}))
+	ts = tasks(t, tr.ReconcileSubagents([]hermes.Subagent{{ID: "sa-2", Status: hermes.SubagentStatusRunning}}))
 	if len(ts) != 1 || ts[0].ID != "t:sa-1" || ts[0].State != protocol.TaskDone || ts[0].EndedAt == nil || ts[0].Summary != "Finished" {
 		t.Fatalf("missed twice: %+v", ts)
 	}

@@ -353,7 +353,7 @@ func TestTranslateUnknownEventIgnored(t *testing.T) {
 		ev("sessions.changed", "", 0, `{}`),
 		ev("thinking.delta", "", 0, `{"text":"(¬_¬) reasoning..."}`),
 		{AgentID: "default", Body: hermes.Resync{}},
-		ev("message.delta", "", 0, `not json`),
+		{AgentID: "default", Body: hermes.Unknown{Kind: "message.delta"}},
 		ev("message.complete", "", 0, `null`),
 		ev("session.info", "", 0, `[]`),
 	} {

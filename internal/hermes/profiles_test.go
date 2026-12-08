@@ -317,3 +317,21 @@ func TestProfilesUpdateMergesTheLook(t *testing.T) {
 		t.Errorf("configure params = %v\nwant %v", got[0], want)
 	}
 }
+
+func TestProfilesUpdateSendsEmptyDescriptionAndSoul(t *testing.T) {
+	gw := profilesGateway(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	empty := ""
+	if err := fakeProfiles(gw).Update(ctx, "bob", hermes.BotUpdate{Description: &empty, Soul: &empty}); err != nil {
+		t.Fatal(err)
+	}
+	got := requested(gw, "profiles.configure")
+	if len(got) != 1 {
+		t.Fatalf("configure requests = %v", got)
+	}
+	want := map[string]any{"name": "bob", "description": "", "soul": ""}
+	if !reflect.DeepEqual(got[0], want) {
+		t.Errorf("configure params = %v\nwant %v (cleared, not left out)", got[0], want)
+	}
+}

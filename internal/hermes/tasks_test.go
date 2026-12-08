@@ -30,7 +30,7 @@ func TestSubagentsFromRecording(t *testing.T) {
 		t.Fatalf("Subagents = %+v, want one running", subs)
 	}
 	got := subs[0]
-	if got.ID != "sa-0-ec6812c2" || got.Goal != "List three prime numbers and report them." || got.Status != "running" ||
+	if got.ID != "sa-0-ec6812c2" || got.Goal != "List three prime numbers and report them." || got.Status != hermes.SubagentStatusRunning ||
 		!got.AcceptingSteer || got.ParentID != "" || got.Depth != 0 || got.LastTool != "" || got.ToolCount != 0 {
 		t.Errorf("Subagent = %+v", got)
 	}

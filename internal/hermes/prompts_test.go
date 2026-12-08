@@ -528,7 +528,7 @@ func isServerRequest(e hermes.Event) bool {
 }
 
 // closedBefore reports whether es close the prompt id for reason.
-func closedBefore(es []hermes.Event, id, reason string) bool {
+func closedBefore(es []hermes.Event, id string, reason hermes.CloseReason) bool {
 	for _, e := range es {
 		if c, ok := e.Body.(hermes.PromptClosed); ok && c.ID == id && c.Reason == reason {
 			return true

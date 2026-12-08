@@ -37,9 +37,11 @@ type ProcEnd struct {
 
 // DelegEnd is a background delegation that finished.
 type DelegEnd struct {
-	ID     string // "deleg_…"; "" when the wake-up text does not name it
-	Status string // Hermes's word: "Completed", "Interrupted", …; "" if not given
-	Text   string // the delegation's goal
+	ID string // "deleg_…"; "" when the wake-up text does not name it
+	// Interrupted: it was stopped before it finished (Hermes's
+	// "Subagent Task Interrupted"); otherwise it completed.
+	Interrupted bool
+	Text        string // the delegation's goal
 }
 
 // MessageDelta is a chunk of a turn's reply text (message.delta).
@@ -75,9 +77,9 @@ type MessageComplete struct {
 	// Text is the reply's final text ("" keeps what streamed). For a turn
 	// that did not complete it is the partial text Hermes kept, if any.
 	Text string
-	// Partial: the turn did not complete (it failed, or was cancelled or
-	// steered); Text is what it wrote before it ended.
-	Partial bool
+	// Failed: the admission did not complete (it failed, or was cancelled
+	// or steered); Text is what it wrote before it ended.
+	Failed bool
 }
 
 // ThinkingDelta is a chunk of the model's thinking line (thinking.delta).
@@ -127,8 +129,35 @@ type SubagentEvent struct {
 	ToolName     string
 	ToolPreview  string
 	Text         string
-	Status       string // SubagentComplete: completed, interrupted, failed, …
+	Status       SubagentStatus // SubagentComplete: how it ended
 	Summary      string
+}
+
+// SubagentStatus is a subagent's status, normalised from Hermes's word
+// (subagent.complete's status, subagent.list's status).
+type SubagentStatus int
+
+const (
+	// SubagentStatusOther: not given, or a word Hermelien does not know.
+	SubagentStatusOther       SubagentStatus = iota
+	SubagentStatusRunning                    // "running"
+	SubagentStatusCompleted                  // "completed"
+	SubagentStatusInterrupted                // "interrupted"
+	SubagentStatusFailed                     // "failed", "error", "timeout"
+)
+
+func subagentStatus(word string) SubagentStatus {
+	switch word {
+	case "running":
+		return SubagentStatusRunning
+	case "completed":
+		return SubagentStatusCompleted
+	case "interrupted":
+		return SubagentStatusInterrupted
+	case "failed", "error", "timeout":
+		return SubagentStatusFailed
+	}
+	return SubagentStatusOther
 }
 
 // TodoList is a turn's checklist (todo.updated).
@@ -137,7 +166,29 @@ type TodoList struct{ Todos []Todo }
 // Todo is one checklist item.
 type Todo struct {
 	ID, Content string
-	Status      string // pending, in_progress, completed, cancelled
+	Status      TodoStatus
+}
+
+// TodoStatus is a checklist item's status, normalised from Hermes's word.
+type TodoStatus int
+
+const (
+	TodoOther      TodoStatus = iota // "cancelled", or a word Hermelien does not know
+	TodoPending                      // "pending"
+	TodoInProgress                   // "in_progress"
+	TodoCompleted                    // "completed"
+)
+
+func todoStatus(word string) TodoStatus {
+	switch word {
+	case "pending":
+		return TodoPending
+	case "in_progress":
+		return TodoInProgress
+	case "completed":
+		return TodoCompleted
+	}
+	return TodoOther
 }
 
 // PromptOpened: a prompt is open (approval.request, clarify.request,
@@ -146,22 +197,39 @@ type Todo struct {
 // also appear in a later ResumeSnapshot with the same ID).
 type PromptOpened struct{ Prompt OpenPrompt }
 
-// Reasons a prompt closed (PromptClosed.Reason). Other request.cancel
-// reasons (shutdown, session_closed, …) pass through as Hermes sent them.
+// CloseReason is why a prompt closed (PromptClosed.Reason).
+type CloseReason int
+
 const (
+	// CloseCancelled: withdrawn for another reason (a request.cancel for
+	// shutdown, session_closed, or a reason Hermelien does not know).
+	CloseCancelled CloseReason = iota
 	// CloseSettled: approval.settled / clarify.settled; answered by some
 	// client, or its wait ran out.
-	CloseSettled     = "settled"
-	CloseResolved    = "resolved"    // answered
-	CloseTimeout     = "timeout"     // its wait ran out
-	CloseInterrupted = "interrupted" // its turn was stopped
+	CloseSettled
+	CloseResolved    // answered
+	CloseTimeout     // its wait ran out
+	CloseInterrupted // its turn was stopped
 )
+
+// cancelReason normalises a request.cancel reason.
+func cancelReason(word string) CloseReason {
+	switch word {
+	case "resolved":
+		return CloseResolved
+	case "timeout":
+		return CloseTimeout
+	case "interrupted":
+		return CloseInterrupted
+	}
+	return CloseCancelled
+}
 
 // PromptClosed: a prompt is no longer open (approval.settled,
 // clarify.settled, request.cancel, a settled connection.update).
 type PromptClosed struct {
 	ID     string // the prompt's OpenPrompt.ID
-	Reason string // see CloseSettled etc.
+	Reason CloseReason
 }
 
 // ResumeSnapshot is a synthetic event emitted after every (re)resume of the
@@ -285,7 +353,7 @@ func decodeBody(kind string, raw json.RawMessage, gen int64) EventBody {
 		}
 		l := TodoList{}
 		for _, t := range p.Todos {
-			l.Todos = append(l.Todos, Todo{ID: t.ID, Content: t.Content, Status: t.Status})
+			l.Todos = append(l.Todos, Todo{ID: t.ID, Content: t.Content, Status: todoStatus(t.Status)})
 		}
 		return l
 	case "approval.request", "clarify.request":
@@ -322,7 +390,7 @@ func decodeBody(kind string, raw json.RawMessage, gen int64) EventBody {
 		if json.Unmarshal(raw, &pl) != nil || pl.ID == "" {
 			return nil
 		}
-		return PromptClosed{ID: pl.ID, Reason: pl.Reason}
+		return PromptClosed{ID: pl.ID, Reason: cancelReason(pl.Reason)}
 	case "connection.update":
 		var pl struct {
 			OpID      string `json:"op_id"`
@@ -382,7 +450,7 @@ func decodeStart(raw json.RawMessage) EventBody {
 	case "async_delegation_complete":
 		end := &DelegEnd{ID: delegationPattern.FindString(p.Text), Text: p.DisplayText}
 		if m := delegationTextPattern.FindStringSubmatch(p.DisplayText); m != nil {
-			end.Status, end.Text = m[1], m[2]
+			end.Interrupted, end.Text = m[1] == "Interrupted", m[2]
 		}
 		return WakeUp{Delegation: end}
 	}
@@ -429,7 +497,7 @@ func decodeComplete(raw json.RawMessage) EventBody {
 	switch {
 	case failed:
 		// Raw errors are never shown: only what the turn wrote.
-		c.Text, c.Partial = str(p.Partial), true
+		c.Text, c.Failed = str(p.Partial), true
 	case p.Text != nil && *p.Text != "":
 		c.Text = *p.Text
 	default:
@@ -508,6 +576,6 @@ func decodeSubagent(kind string, raw json.RawMessage) EventBody {
 	}
 	return SubagentEvent{
 		Phase: phase, ID: p.SubagentID, Goal: p.Goal, DelegationID: p.DelegationID,
-		ToolName: p.ToolName, ToolPreview: p.ToolPreview, Text: p.Text, Status: p.Status, Summary: p.Summary,
+		ToolName: p.ToolName, ToolPreview: p.ToolPreview, Text: p.Text, Status: subagentStatus(p.Status), Summary: p.Summary,
 	}
 }

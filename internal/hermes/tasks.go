@@ -15,10 +15,11 @@ import (
 // Subagent is one live delegated child of the Bot Chat. Finished subagents
 // leave subagent.list.
 type Subagent struct {
-	ID, ParentID, Goal, Status, LastTool string
-	Depth, ToolCount                     int
-	StartedAt                            time.Time
-	AcceptingSteer                       bool
+	ID, ParentID, Goal, LastTool string
+	Status                       SubagentStatus
+	Depth, ToolCount             int
+	StartedAt                    time.Time
+	AcceptingSteer               bool
 }
 
 // Process is one background process started by the Bot Chat.
@@ -106,7 +107,7 @@ func (a *Agent) Subagents(ctx context.Context) ([]Subagent, error) {
 	out := make([]Subagent, 0, len(res.Subagents))
 	for _, r := range res.Subagents {
 		out = append(out, Subagent{
-			ID: r.SubagentID, ParentID: r.ParentID, Goal: r.Goal, Status: r.Status, LastTool: r.LastTool,
+			ID: r.SubagentID, ParentID: r.ParentID, Goal: r.Goal, Status: subagentStatus(r.Status), LastTool: r.LastTool,
 			Depth: r.Depth, ToolCount: r.ToolCount, StartedAt: epochTime(r.StartedAt), AcceptingSteer: r.AcceptingSteer,
 		})
 	}

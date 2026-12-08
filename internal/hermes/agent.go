@@ -159,7 +159,7 @@ func (a *Agent) setup(ctx context.Context, c *Conn) error {
 
 	// Replay before resuming: the authority treats events.since followed by
 	// resume as a reconnect.
-	if a.pos.epoch != "" {
+	if epoch, _ := a.pos.since(); epoch != "" {
 		if err := a.replay(ctx, c, false); err != nil {
 			if asRPCError(err) == nil {
 				return err
@@ -246,8 +246,9 @@ func ensureBotChat(ctx context.Context, c *Conn) (string, error) {
 func (a *Agent) replay(ctx context.Context, c *Conn, gapFill bool) error {
 	for i := 0; i < 1000; i++ {
 		var res eventsSinceResult
+		epoch, seq := a.pos.since()
 		if err := c.Call(ctx, "session.events.since", eventsSinceParams{
-			SessionID: a.BotChatID(), LastSeen: a.pos.lastSeq, ReplayEpoch: a.pos.epoch,
+			SessionID: a.BotChatID(), LastSeen: seq, ReplayEpoch: epoch,
 		}, &res); err != nil {
 			return fmt.Errorf("session.events.since: %w", err)
 		}

@@ -135,9 +135,9 @@ func (t *Translator) applySubagent(admissionID string, p hermes.SubagentEvent) [
 		}
 		state := protocol.TaskFailed
 		switch p.Status {
-		case "completed":
+		case hermes.SubagentStatusCompleted:
 			state = protocol.TaskDone
-		case "interrupted":
+		case hermes.SubagentStatusInterrupted:
 			state = protocol.TaskCancelled
 		}
 		summary := p.Summary
@@ -158,11 +158,11 @@ func (t *Translator) applyTodos(e hermes.Event, p hermes.TodoList) []protocol.Ev
 	for _, td := range p.Todos {
 		var state string
 		switch td.Status {
-		case "completed":
+		case hermes.TodoCompleted:
 			state = protocol.StepDone
-		case "in_progress":
+		case hermes.TodoInProgress:
 			state = protocol.StepRunning
-		case "pending":
+		case hermes.TodoPending:
 			state = protocol.StepPending
 		default:
 			continue // cancelled: not going to happen
@@ -262,7 +262,7 @@ func (t *Translator) wakeUp(admissionID string, w hermes.WakeUp) []protocol.Even
 	case w.Delegation != nil:
 		goal := w.Delegation.Text
 		end := func(te *taskEntry) []protocol.Event {
-			if w.Delegation.Status == "Interrupted" {
+			if w.Delegation.Interrupted {
 				return t.endTask(te, protocol.TaskCancelled, "")
 			}
 			return t.endTask(te, protocol.TaskDone, finishedSummary(te))
@@ -518,13 +518,13 @@ func (t *Translator) ReconcileSubagents(list []hermes.Subagent) []protocol.Event
 		}
 		te.missed = 0
 		switch s.Status {
-		case "completed":
+		case hermes.SubagentStatusCompleted:
 			events = append(events, t.endTask(te, protocol.TaskDone, finishedSummary(te))...)
 			continue
-		case "interrupted":
+		case hermes.SubagentStatusInterrupted:
 			events = append(events, t.endTask(te, protocol.TaskCancelled, "")...)
 			continue
-		case "failed", "error", "timeout":
+		case hermes.SubagentStatusFailed:
 			events = append(events, t.endTask(te, protocol.TaskFailed, "")...)
 			continue
 		}

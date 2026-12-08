@@ -200,4 +200,10 @@ func TestRPCErrorLegacyCode(t *testing.T) {
 			t.Errorf("%+v.legacyCode(4001) = %v, want %v", tc.e, got, tc.want)
 		}
 	}
+	if !(&RPCError{Code: 4044}).legacyCode(4044) {
+		t.Error("RPCError{Code: 4044}.legacyCode(4044) = false, want true")
+	}
+	if (&RPCError{Code: 4044, Reason: "process_not_found"}).legacyCode(4044) {
+		t.Error("a refusal with a reason is not a legacy code")
+	}
 }

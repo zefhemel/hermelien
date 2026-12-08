@@ -168,7 +168,7 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 			t.open(e.AdmissionID)
 			tr = t.turns[e.AdmissionID]
 		}
-		failed := b.Partial
+		failed := b.Failed
 		if b.Text != "" {
 			tr.msg.Text = b.Text
 		}

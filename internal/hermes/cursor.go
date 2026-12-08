@@ -43,6 +43,10 @@ func (c *cursor) observe(ev sessionEvent) (deliver, resync bool) {
 	return true, resync
 }
 
+// since is the position to replay after: the epoch ("" before the first
+// resume) and the last delivered sequence number.
+func (c *cursor) since() (epoch string, seq int64) { return c.epoch, c.lastSeq }
+
 // position is a delivered ev's replay position "<epoch>:<seq>" ("" for an
 // unsequenced event).
 func (c *cursor) position(ev sessionEvent) string {

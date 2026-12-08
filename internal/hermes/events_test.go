@@ -36,7 +36,12 @@ func TestDecodeEvent(t *testing.T) {
 		{
 			name: "wake-up delegation", kind: "message.start",
 			payload: `{"display_kind":"async_delegation_complete","display_text":"Subagent Task Completed: List three prime numbers and report them.","text":"[ASYNC DELEGATION BATCH COMPLETE — deleg_64824acc]\nA background fan-out unit…"}`,
-			want:    WakeUp{Delegation: &DelegEnd{ID: "deleg_64824acc", Status: "Completed", Text: "List three prime numbers and report them."}},
+			want:    WakeUp{Delegation: &DelegEnd{ID: "deleg_64824acc", Text: "List three prime numbers and report them."}},
+		},
+		{
+			name: "wake-up delegation interrupted", kind: "message.start",
+			payload: `{"display_kind":"async_delegation_complete","display_text":"Subagent Task Interrupted: Count sheep","text":"[ASYNC DELEGATION BATCH COMPLETE — deleg_1]"}`,
+			want:    WakeUp{Delegation: &DelegEnd{ID: "deleg_1", Interrupted: true, Text: "Count sheep"}},
 		},
 		{
 			name: "wake-up delegation, other text", kind: "message.start",
@@ -58,14 +63,14 @@ func TestDecodeEvent(t *testing.T) {
 		{name: "complete error empty", kind: "message.complete", payload: `{"text":"ok","error":""}`, want: MessageComplete{Text: "ok"}},
 		{
 			name: "complete error", kind: "message.complete", payload: `{"text":"raw error text","partial":"Half a","status":"complete","error":"boom"}`,
-			want: MessageComplete{Outcome: OutcomeFailed, Text: "Half a", Partial: true},
+			want: MessageComplete{Outcome: OutcomeFailed, Text: "Half a", Failed: true},
 		},
-		{name: "complete failed status", kind: "message.complete", payload: `{"text":"x","status":"error"}`, want: MessageComplete{Outcome: OutcomeFailed, Partial: true}},
+		{name: "complete failed status", kind: "message.complete", payload: `{"text":"x","status":"error"}`, want: MessageComplete{Outcome: OutcomeFailed, Failed: true}},
 		{
 			name: "complete cancelled", kind: "message.complete", payload: `{"admission_id":"Y1","text":"","content":"","outcome":"cancelled"}`,
-			want: MessageComplete{Outcome: OutcomeCancelled, Partial: true},
+			want: MessageComplete{Outcome: OutcomeCancelled, Failed: true},
 		},
-		{name: "complete steered", kind: "message.complete", payload: `{"text":"","content":"","outcome":"steered"}`, want: MessageComplete{Outcome: OutcomeSteered, Partial: true}},
+		{name: "complete steered", kind: "message.complete", payload: `{"text":"","content":"","outcome":"steered"}`, want: MessageComplete{Outcome: OutcomeSteered, Failed: true}},
 		{name: "complete no payload", kind: "message.complete", payload: `null`, want: MessageComplete{}},
 		{name: "complete malformed", kind: "message.complete", payload: `"x"`, want: Unknown{Kind: "message.complete"}},
 		{name: "thinking", kind: "thinking.delta", payload: `{"text":"(¬_¬) reasoning..."}`, want: ThinkingDelta{Text: "(¬_¬) reasoning..."}},
@@ -117,13 +122,13 @@ func TestDecodeEvent(t *testing.T) {
 		},
 		{
 			name: "subagent complete", kind: "subagent.complete", payload: `{"delegation_id":"deleg_1","status":"completed","subagent_id":"sa-0","summary":"[2,3,5]","text":"[2,3,5]"}`,
-			want: SubagentEvent{Phase: SubagentComplete, ID: "sa-0", DelegationID: "deleg_1", Status: "completed", Summary: "[2,3,5]", Text: "[2,3,5]"},
+			want: SubagentEvent{Phase: SubagentComplete, ID: "sa-0", DelegationID: "deleg_1", Status: SubagentStatusCompleted, Summary: "[2,3,5]", Text: "[2,3,5]"},
 		},
 		{name: "subagent without id", kind: "subagent.start", payload: `{"goal":"x"}`, want: Unknown{Kind: "subagent.start"}},
 		{name: "subagent thinking", kind: "subagent.thinking", payload: `{"subagent_id":"sa-0"}`, want: Unknown{Kind: "subagent.thinking"}},
 		{
 			name: "todos", kind: "todo.updated", payload: `{"revision":2,"todos":[{"id":"1","content":"Read","status":"completed"},{"id":"2","content":"Fix","status":"in_progress"}]}`,
-			want: TodoList{Todos: []Todo{{ID: "1", Content: "Read", Status: "completed"}, {ID: "2", Content: "Fix", Status: "in_progress"}}},
+			want: TodoList{Todos: []Todo{{ID: "1", Content: "Read", Status: TodoCompleted}, {ID: "2", Content: "Fix", Status: TodoInProgress}}},
 		},
 		{
 			name: "approval", kind: "approval.request", gen: json.RawMessage(`89`),
@@ -145,7 +150,9 @@ func TestDecodeEvent(t *testing.T) {
 		{name: "approval settled", kind: "approval.settled", payload: `{"execution_generation":89,"prompt_id":"ap1"}`, want: PromptClosed{ID: "ap1", Reason: CloseSettled}, wantGen: 89},
 		{name: "clarify settled", kind: "clarify.settled", payload: `{"prompt_id":"cl1"}`, want: PromptClosed{ID: "cl1", Reason: CloseSettled}},
 		{name: "request cancel", kind: "request.cancel", payload: `{"id":"srq-3bdb3447ebd4","method":"clarify","reason":"resolved"}`, want: PromptClosed{ID: "srq-3bdb3447ebd4", Reason: CloseResolved}},
-		{name: "request cancel shutdown", kind: "request.cancel", payload: `{"id":"srq-1","reason":"shutdown"}`, want: PromptClosed{ID: "srq-1", Reason: "shutdown"}},
+		{name: "request cancel timeout", kind: "request.cancel", payload: `{"id":"srq-1","reason":"timeout"}`, want: PromptClosed{ID: "srq-1", Reason: CloseTimeout}},
+		{name: "request cancel interrupted", kind: "request.cancel", payload: `{"id":"srq-1","reason":"interrupted"}`, want: PromptClosed{ID: "srq-1", Reason: CloseInterrupted}},
+		{name: "request cancel shutdown", kind: "request.cancel", payload: `{"id":"srq-1","reason":"shutdown"}`, want: PromptClosed{ID: "srq-1", Reason: CloseCancelled}},
 		{name: "connection settled", kind: "connection.update", payload: `{"op_id":"op1","settled":true,"settled_by":"client"}`, want: PromptClosed{ID: "op1", Reason: CloseResolved}},
 		{name: "connection deadline", kind: "connection.update", payload: `{"op_id":"op1","settled":true,"settled_by":"deadline"}`, want: PromptClosed{ID: "op1", Reason: CloseTimeout}},
 		{name: "connection interrupt", kind: "connection.update", payload: `{"op_id":"op1","settled":true,"settled_by":"interrupt"}`, want: PromptClosed{ID: "op1", Reason: CloseInterrupted}},
@@ -177,5 +184,23 @@ func TestDecodeEventParams(t *testing.T) {
 	}
 	if e := DecodeEvent(json.RawMessage(`not json`)); !reflect.DeepEqual(e.Body, Unknown{}) {
 		t.Errorf("malformed params: %#v", e)
+	}
+}
+
+func TestStatusWords(t *testing.T) {
+	for word, want := range map[string]SubagentStatus{
+		"running": SubagentStatusRunning, "completed": SubagentStatusCompleted, "interrupted": SubagentStatusInterrupted,
+		"failed": SubagentStatusFailed, "error": SubagentStatusFailed, "timeout": SubagentStatusFailed, "": SubagentStatusOther, "new": SubagentStatusOther,
+	} {
+		if got := subagentStatus(word); got != want {
+			t.Errorf("subagentStatus(%q) = %v, want %v", word, got, want)
+		}
+	}
+	for word, want := range map[string]TodoStatus{
+		"pending": TodoPending, "in_progress": TodoInProgress, "completed": TodoCompleted, "cancelled": TodoOther, "": TodoOther,
+	} {
+		if got := todoStatus(word); got != want {
+			t.Errorf("todoStatus(%q) = %v, want %v", word, got, want)
+		}
 	}
 }
