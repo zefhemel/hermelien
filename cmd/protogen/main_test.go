@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -37,5 +39,31 @@ func TestEnumConst(t *testing.T) {
 		if got := enumConst(in); got != want {
 			t.Errorf("enumConst(%s) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+// An Event field without a json tag is an error, not a panic.
+func TestUntaggedEventFieldIsAnError(t *testing.T) {
+	src := "../../internal/protocol"
+	dir := t.TempDir()
+	files, err := filepath.Glob(filepath.Join(src, "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b = bytes.Replace(b, []byte("type Event struct {\n"), []byte("type Event struct {\n\tUntagged string\n"), 1)
+		if err := os.WriteFile(filepath.Join(dir, filepath.Base(f)), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := generate(dir); err == nil || !strings.Contains(err.Error(), "Untagged") {
+		t.Fatalf("generate = %v, want an error naming the untagged field", err)
 	}
 }

@@ -22,6 +22,16 @@ type ClientFrame interface {
 	Validate() error
 }
 
+// Every client frame DecodeClientFrame returns is a ClientFrame.
+var (
+	_ ClientFrame = HelloFrame{}
+	_ ClientFrame = SendFrame{}
+	_ ClientFrame = AnswerFrame{}
+	_ ClientFrame = TaskActionFrame{}
+	_ ClientFrame = QueueActionFrame{}
+	_ ClientFrame = PingFrame{}
+)
+
 // InvalidFrameError is the error of a client frame that decoded but broke
 // its rules. Frame is the decoded frame, so its sender can be answered.
 type InvalidFrameError struct {

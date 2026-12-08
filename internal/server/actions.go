@@ -30,6 +30,7 @@ const (
 	errCopyTaskAction = "Couldn't reach Hermes. Try again."
 	errCopyStarted    = "It already started."
 	errCopyQueueBusy  = "It can't take that right now."
+	errCopyBadFrame   = "That couldn't be sent." // any other malformed frame
 )
 
 const (

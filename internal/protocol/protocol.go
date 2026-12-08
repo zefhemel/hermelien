@@ -379,7 +379,8 @@ type Snapshot struct {
 // ---- Frames ----------------------------------------------------------------
 //
 // Every frame is a JSON object tagged by "t". The Go structs carry no tag
-// field: MarshalJSON writes it, DecodeClientFrame reads it (both through frameTable).
+// field: MarshalJSON writes it, DecodeClientFrame reads it (both through
+// frameTable).
 
 // Client → server frames.
 type (
@@ -644,7 +645,10 @@ func DecodeClientFrame(b []byte) (ClientFrame, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := v.(ClientFrame)
+	f, ok := v.(ClientFrame)
+	if !ok {
+		return nil, fmt.Errorf("protocol: %T is not a client frame", v)
+	}
 	if err := f.Validate(); err != nil {
 		return nil, &InvalidFrameError{Frame: f, Err: err}
 	}

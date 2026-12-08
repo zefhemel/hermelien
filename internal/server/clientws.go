@@ -110,7 +110,7 @@ func refusal(f protocol.ClientFrame) protocol.ErrorFrame {
 	case protocol.QueueActionFrame:
 		return protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyBadTask}
 	}
-	return protocol.ErrorFrame{Message: errCopyBadTask}
+	return protocol.ErrorFrame{Message: errCopyBadFrame}
 }
 
 // enqueue queues a frame for the client. It never blocks.

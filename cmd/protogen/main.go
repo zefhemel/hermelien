@@ -458,7 +458,13 @@ func (p *pkg) writeEvents(b *bytes.Buffer) error {
 		if err != nil {
 			return fmt.Errorf("Event.%s: %w", f.Names[0].Name, err)
 		}
-		s, _ := strconv.Unquote(f.Tag.Value)
+		if f.Tag == nil {
+			return fmt.Errorf("Event.%s has no json tag", f.Names[0].Name)
+		}
+		s, err := strconv.Unquote(f.Tag.Value)
+		if err != nil {
+			return fmt.Errorf("Event.%s: %w", f.Names[0].Name, err)
+		}
 		name, _, _ := strings.Cut(reflect.StructTag(s).Get("json"), ",")
 		fmt.Fprintf(b, "  %s: %s;\n", name, tsType)
 	}
