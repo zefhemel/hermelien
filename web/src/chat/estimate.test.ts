@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { Message, Prompt } from "../protocol";
-import { Calibration, estimateHeight, estimateItem, estimatePromptHeight, estimateTaskHeight } from "./estimate";
+import {
+  Calibration,
+  NOTICE_HEIGHT,
+  estimateHeight,
+  estimateItem,
+  estimatePromptHeight,
+  estimateReportHeight,
+  estimateTaskHeight,
+  openReports,
+} from "./estimate";
 import { task } from "./testTask";
 
 const m = (role: "user" | "agent", text: string): Message => ({
@@ -129,5 +138,34 @@ describe("estimateItem", () => {
   it("estimates the typing row as an empty streaming agent bubble", () => {
     const empty: Message = { ...m("agent", ""), state: "streaming" };
     expect(estimateItem({ kind: "typing", agentId: "default" }, 375)).toBe(estimateHeight(empty, 375));
+  });
+});
+
+describe("estimateReportHeight", () => {
+  const report = (lines: number): Message => ({
+    ...m("user", ["## Garden", ...Array.from({ length: lines }, (_, i) => `- bed ${i}: watered`)].join("\n")),
+    id: `rep:${lines}`,
+    kind: "scheduled_report",
+    title: "Plant watering",
+  });
+  const notice: Message = { ...m("user", "Background task finished"), kind: "notice" };
+
+  it("is taller than a notice, clamped while collapsed, and taller open", () => {
+    const short = estimateReportHeight(report(9), 375, false);
+    expect(short).toBeGreaterThan(NOTICE_HEIGHT);
+    expect(estimateReportHeight(report(90), 375, false)).toBe(short);
+    expect(estimateReportHeight(report(90), 375, true)).toBeGreaterThan(short);
+  });
+
+  it("is how estimateItem sizes kinded messages, open or not", () => {
+    const r = report(90);
+    expect(estimateItem({ kind: "message", msg: r }, 375)).toBe(estimateReportHeight(r, 375, false));
+    openReports.add(r.id);
+    try {
+      expect(estimateItem({ kind: "message", msg: r }, 375)).toBe(estimateReportHeight(r, 375, true));
+    } finally {
+      openReports.delete(r.id);
+    }
+    expect(estimateItem({ kind: "message", msg: notice }, 375)).toBe(NOTICE_HEIGHT);
   });
 });

@@ -1,0 +1,53 @@
+import path from "node:path";
+import { expect, test, waitOnline } from "./fixtures";
+import { RICH_HISTORY, RICH_LIVE } from "./global-setup";
+import { FIXTURES } from "./server";
+
+const FOOTER = /Scheduled job report · \d\d:\d\d/;
+
+test.describe("scheduled report, live and silent", () => {
+  test.use({ serverOptions: { recordings: [path.join(FIXTURES, RICH_LIVE)] } });
+
+  test("shows one report card, no reply bubble, and opens it", async ({ page }) => {
+    await page.goto("/");
+    await waitOnline(page);
+    const card = page.locator("main.list .report-card");
+    await expect(card).toHaveCount(1);
+    await expect(card).toContainText("Plant watering");
+    await expect(card.locator(".report-foot")).toHaveText(FOOTER);
+    await expect(page.locator("main.list .bubble", { hasText: /NO_REPLY|SILENT/ })).toHaveCount(0);
+    await expect(page.locator("main.list .bubble-agent")).toHaveCount(0);
+
+    const before = (await card.boundingBox())!.height;
+    await card.getByRole("button", { name: "Show all" }).click();
+    await expect(card.getByRole("button", { name: "Show less" })).toBeVisible();
+    await expect.poll(async () => (await card.boundingBox())!.height).toBeGreaterThan(before + 100);
+
+    await page.reload();
+    await waitOnline(page);
+    await expect(page.locator("main.list .report-card")).toHaveCount(1);
+    await expect(page.locator("main.list .report-card")).toContainText("Plant watering");
+  });
+});
+
+test.describe("scheduled report from history", () => {
+  test.use({ serverOptions: { recordings: [path.join(FIXTURES, RICH_HISTORY)] } });
+
+  test("shows the report card, then the reply", async ({ page }) => {
+    await page.goto("/");
+    await waitOnline(page);
+    const card = page.locator("main.list .report-card");
+    await expect(card).toHaveCount(1);
+    await expect(card).toContainText("Plant watering");
+    await expect(card.locator(".report-foot")).toHaveText(FOOTER);
+    const reply = page.locator("main.list .bubble-agent", { hasText: "Watered everything." });
+    await expect(reply).toHaveCount(1);
+    // The card comes first.
+    const rows = page.locator("main.list .row");
+    const order = await rows.evaluateAll((els) =>
+      els.map((e) => (e.querySelector(".report-card") ? "report" : e.textContent?.includes("Watered everything.") ? "reply" : "")),
+    );
+    expect(order.filter(Boolean)).toEqual(["report", "reply"]);
+    await expect(page.locator("body")).not.toContainText("[Cronjob");
+  });
+});

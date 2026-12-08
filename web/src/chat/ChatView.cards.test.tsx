@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "../protocol";
 import { connection, resetChat, setStatus, upsert } from "../store/chat";
 import { ChatView } from "./ChatView";
+import { ListRow } from "./list/ListRow";
+import { cardModule } from "./lazyCards";
 
 // The cards chunk can't be fetched (offline, not cached yet).
 const { loadCards } = vi.hoisted(() => ({ loadCards: vi.fn(() => Promise.reject(new Error("offline"))) }));
@@ -32,6 +34,7 @@ afterEach(() => {
   host.remove();
   resetChat();
   vi.unstubAllGlobals();
+  cardModule.value = null;
 });
 
 const queued: Message = {
@@ -64,5 +67,54 @@ describe("ChatView loading the cards chunk", () => {
     });
     await act(async () => {});
     expect(loadCards).toHaveBeenCalledTimes(2);
+  });
+});
+
+const report: Message = {
+  id: "rep:adm-1",
+  agentId: "default",
+  role: "user",
+  kind: "scheduled_report",
+  title: "Plant watering",
+  text: "## Garden\n- tomatoes: watered",
+  state: "complete",
+  createdAt: "2026-12-08T10:00:00.000Z",
+};
+const notice: Message = {
+  id: "n:adm-2",
+  agentId: "default",
+  role: "user",
+  kind: "notice",
+  text: "Background task finished",
+  state: "complete",
+  createdAt: "2026-12-08T10:01:00.000Z",
+};
+
+describe("ListRow for kinded messages", () => {
+  const row = (msg: Message) => act(() => render(<ListRow m={{ kind: "message", msg }} />, host));
+
+  it("shows a report's title until the cards chunk is in, then the card", async () => {
+    row(report);
+    expect(host.querySelector(".report-card")?.textContent).toBe("Plant watering");
+    expect(host.querySelector(".report-body")).toBeNull();
+    const cards = await import("./cards");
+    act(() => {
+      cardModule.value = cards;
+    });
+    expect(host.querySelectorAll(".report-card")).toHaveLength(1);
+    expect(host.querySelector(".report-body h2")?.textContent).toBe("Garden");
+    expect(host.querySelector(".bubble")).toBeNull();
+  });
+
+  it("shows a notice as a quiet line, never a bubble", async () => {
+    row(notice);
+    expect(host.querySelector(".notice-row")?.textContent).toBe("Background task finished");
+    expect(host.querySelector(".bubble")).toBeNull();
+    const cards = await import("./cards");
+    act(() => {
+      cardModule.value = cards;
+    });
+    expect(host.querySelector(".notice-row")?.textContent).toBe("Background task finished");
+    expect(host.querySelector(".bubble")).toBeNull();
   });
 });

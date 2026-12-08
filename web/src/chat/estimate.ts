@@ -45,7 +45,11 @@ export function estimateHeight(msg: Message, listWidth: number): number {
     return chrome + lines * LINE + (msg.state === "failed" ? 28 : 0);
   }
 
-  // Agent markdown: a rough block walk.
+  return chrome + markdownHeight(text, textW);
+}
+
+/** Height (px) of markdown `text` in a box `textW` wide: a rough block walk. */
+function markdownHeight(text: string, textW: number): number {
   let h = 0;
   let blocks = 0;
   let inCode = false;
@@ -100,7 +104,7 @@ export function estimateHeight(msg: Message, listWidth: number): number {
   }
   if (inCode) h += codeLines * CODE_LINE + PRE_PAD, blocks++;
   endBlock();
-  return chrome + h + Math.max(0, blocks - 1) * BLOCK_GAP;
+  return h + Math.max(0, blocks - 1) * BLOCK_GAP;
 }
 
 // Prompt cards (PromptCard.tsx, .prompt-* in src/shell/content.css): 12px/14px padding,
@@ -140,14 +144,39 @@ export function estimateTaskHeight(_t: Task): number {
   return ROW_PAD + TASK_CARD;
 }
 
+// Scheduled job report cards (ReportCard.tsx, .report-* in cards.css): a
+// 21px title, the markdown body clamped to 8 lines, a "Show all" button when
+// it overflows, and a 16px footer, in a card like a prompt card.
+const REPORT_CLAMP = 8 * LINE;
+const REPORT_CHROME = ROW_PAD + CARD_PAD_Y + BORDER + 21 + 6 + 6 + 16;
+const REPORT_TOGGLE = 32;
+
+/** Reports whose body is open; kept here so it survives rows unmounting, and the estimate knows. */
+export const openReports = new Set<string>();
+
+/** Estimated row height (px) of a report card in a list `listWidth` wide. */
+export function estimateReportHeight(msg: Message, listWidth: number, open: boolean): number {
+  const textW = Math.max(80, Math.min(listWidth * 0.92, 640) - CARD_PAD_X - BORDER);
+  const body = markdownHeight(msg.text, textW);
+  if (body <= REPORT_CLAMP) return REPORT_CHROME + body;
+  return REPORT_CHROME + (open ? body : REPORT_CLAMP) + REPORT_TOGGLE;
+}
+
+/** A notice row (NoticeRow.tsx): one 18px line with 4px above and below. */
+export const NOTICE_HEIGHT = ROW_PAD + 26;
+
 // The typing placeholder: an empty agent bubble (as estimateHeight has it).
 const TYPING = ROW_PAD + BUBBLE_PAD_Y + BORDER + LINE;
 
 /** Estimated row height (px) of a timeline row in a list `listWidth` wide. */
 export function estimateItem(i: Item, listWidth: number): number {
   switch (i.kind) {
-    case "message":
-      return estimateHeight(i.msg, listWidth);
+    case "message": {
+      const msg = i.msg;
+      if (msg.kind === "notice") return NOTICE_HEIGHT;
+      if (msg.kind) return estimateReportHeight(msg, listWidth, openReports.has(msg.id));
+      return estimateHeight(msg, listWidth);
+    }
     case "typing":
       return TYPING;
     case "prompt":

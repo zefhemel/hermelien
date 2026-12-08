@@ -126,6 +126,12 @@ describe("calibrationKey", () => {
     expect(rows.map(calibrationKey)).toEqual(["card", "agent", "task", "user"]);
   });
 
+  it("calibrates reports and notices on their own", () => {
+    const row = (kind: "scheduled_report" | "notice"): Item => ({ kind: "message", msg: { ...msg("r", 1, "user"), kind } });
+    expect(calibrationKey(row("scheduled_report"))).toBe("report");
+    expect(calibrationKey(row("notice"))).toBe("notice");
+  });
+
   it("calibrates the typing row with agent bubbles", () => {
     expect(calibrationKey({ kind: "typing", agentId: "default" })).toBe("agent");
   });

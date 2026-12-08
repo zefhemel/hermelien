@@ -1,10 +1,16 @@
 // @vitest-environment happy-dom
 import { render } from "preact";
 import { act } from "preact/test-utils";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VersionInfo } from "../server";
 import type { ConnectionState } from "../store/chat";
+import { cardModule } from "./lazyCards";
 import { UPDATE_TIMEOUT_MS, UpdateNotice, useServerUpdate, type UpdateApi } from "./UpdateNotice";
+
+// The confirmation and what follows it (UpdatePop) come with the cards chunk.
+beforeAll(async () => {
+  cardModule.value = await import("./cards");
+});
 
 let host: HTMLElement;
 beforeEach(() => {
@@ -81,6 +87,22 @@ describe("UpdateNotice", () => {
     act(() => render(<Harness connection="online" api={api} />, host));
     await flush();
     expect(host.textContent).toBe("");
+  });
+
+  it("loads the confirmation with the cards chunk when the pill is tapped", async () => {
+    const loaded = cardModule.value;
+    cardModule.value = null;
+    try {
+      const { api } = fakeApi(available);
+      act(() => render(<Harness connection="online" api={api} />, host));
+      await flush();
+      click(host.querySelector(".update-pill"));
+      await vi.waitFor(() => expect(cardModule.value).not.toBeNull());
+      await flush();
+      expect(host.querySelector("[role=dialog]")?.textContent).toContain("Update Hermelien to bbbbbbb?");
+    } finally {
+      cardModule.value = loaded;
+    }
   });
 
   it("says so when the update fails", async () => {

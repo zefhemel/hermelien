@@ -1,6 +1,7 @@
 // One row of the message list: a message, the typing placeholder, or a prompt
-// or task card. Cards load as their own chunk (lazyCards.ts); until it is in,
-// a card shows its title only.
+// or task card. Cards (and report cards and notice rows, messages with a
+// kind) load as their own chunk (lazyCards.ts); until it is in, a card shows
+// its title only and a notice its words.
 
 import type { ComponentChildren } from "preact";
 import { useContext, useEffect } from "preact/hooks";
@@ -79,11 +80,23 @@ export function ListRow({ m, onRetry, onOpenTask }: ListRowProps) {
           <Typing agentId={m.agentId} />
         </div>
       );
-    case "message":
+    case "message": {
+      const msg = m.msg;
+      if (msg.kind) {
+        const notice = msg.kind === "notice";
+        return (
+          <LazyCard
+            id={msg.id}
+            card={(mod) => (notice ? <mod.NoticeRow msg={msg} /> : <mod.ReportCard msg={msg} />)}
+            fallback={<div class={notice ? "notice-row" : "prompt-card prompt-title report-card"}>{msg.title || msg.text}</div>}
+          />
+        );
+      }
       return (
-        <div class={`row row-${m.msg.role}`} data-id={m.msg.id}>
-          <MessageView msg={m.msg} onRetry={onRetry} />
+        <div class={`row row-${msg.role}`} data-id={msg.id}>
+          <MessageView msg={msg} onRetry={onRetry} />
         </div>
       );
+    }
   }
 }

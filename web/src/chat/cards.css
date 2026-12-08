@@ -275,3 +275,78 @@
     transition: none;
   }
 }
+/* Scheduled job reports (src/chat/ReportCard.tsx). The title-only fallback
+   borrows .prompt-card and .prompt-title from src/shell/content.css. */
+.report-card {
+  box-sizing: border-box;
+  width: min(92%, 40rem);
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.report-title {
+  margin: 0;
+  font-size: 15px;
+  line-height: 21px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.report-body {
+  --lh: 1.4em;
+  margin-top: 6px;
+  max-height: calc(8 * var(--lh));
+  overflow: hidden;
+}
+.report-card.is-open .report-body {
+  max-height: none;
+}
+.report-card.is-clamped .report-body {
+  -webkit-mask-image: linear-gradient(#000 70%, transparent);
+  mask-image: linear-gradient(#000 70%, transparent);
+}
+.report-toggle {
+  display: block;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.report-foot {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+/* One-line machine notices (src/chat/NoticeRow.tsx): centred between hairlines. */
+.notice-row {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 4px 8px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--muted);
+}
+.notice-row::before,
+.notice-row::after {
+  content: "";
+  flex: 1;
+  min-width: 16px;
+  border-top: 1px solid var(--line);
+}
+.notice-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

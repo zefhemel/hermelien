@@ -10,6 +10,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ConnectionState } from "../store/chat";
 import { fetchVersion, startUpgrade, type VersionInfo } from "../server";
+import { cardModule, loadCards } from "./lazyCards";
 
 export type UpdatePhase = "idle" | "confirm" | "updating" | "failed";
 
@@ -114,46 +115,21 @@ export interface UpdateNoticeProps {
   connection: ConnectionState;
 }
 
-/** The pill and its confirmation; renders nothing when there's no update. */
+/**
+ * The pill. Once tapped, the confirmation, "Updating…" and any failure are
+ * UpdatePop's, in the cards chunk (loaded when needed; nothing shows until it
+ * is in). Renders nothing when there's no update.
+ */
 export function UpdateNotice({ update, connection }: UpdateNoticeProps) {
-  const { info, phase, error } = update;
-  if (phase === "updating") {
-    return (
-      <div class="update-pill is-updating" role="status">
-        Updating…
-      </div>
-    );
-  }
-  if (phase === "failed") {
-    return (
-      <div class="update-pop" role="alert">
-        <p>{error}</p>
-        <div class="update-actions">
-          <button type="button" class="sheet-btn" onClick={update.cancel}>
-            OK
-          </button>
-        </div>
-      </div>
-    );
-  }
-  if (!info?.updateAvailable || !info.latest || connection !== "online") return null;
-  if (phase === "confirm") {
-    return (
-      <div class="update-pop" role="dialog" aria-label="Update Hermelien">
-        <p>
-          Update Hermelien to <code>{info.latest.version}</code>? It restarts, which takes a few seconds.
-        </p>
-        <div class="update-actions">
-          <button type="button" class="sheet-btn" onClick={update.cancel}>
-            Not now
-          </button>
-          <button type="button" class="sheet-btn is-primary" onClick={update.confirm}>
-            Update
-          </button>
-        </div>
-      </div>
-    );
-  }
+  const { info, phase } = update;
+  const offer = !!info?.updateAvailable && !!info.latest && connection === "online";
+  const pop = phase !== "idle" && (phase !== "confirm" || offer);
+  const mod = cardModule.value;
+  useEffect(() => {
+    if (pop && !mod) void loadCards().catch(() => {});
+  }, [pop, mod]);
+  if (pop) return mod && <mod.UpdatePop update={update} />;
+  if (!offer) return null;
   return (
     <button type="button" class="update-pill" onClick={update.ask}>
       Update available

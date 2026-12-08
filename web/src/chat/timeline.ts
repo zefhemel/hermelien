@@ -85,14 +85,15 @@ export function settled(i: Item): boolean {
 
 /**
  * Which height calibration a row shares (estimate.ts Calibration): messages
- * by role (the typing placeholder is an agent bubble), prompt cards together,
+ * by role (the typing placeholder is an agent bubble), reports and notices
+ * each on their own, prompt cards together,
  * and task cards on their own, since their estimate is exact and must not be
  * skewed by (or skew) the prompts'.
  */
 export function calibrationKey(i: Item): string {
   switch (i.kind) {
     case "message":
-      return i.msg.role;
+      return i.msg.kind === "notice" ? "notice" : i.msg.kind ? "report" : i.msg.role;
     case "typing":
       return "agent";
     case "prompt":

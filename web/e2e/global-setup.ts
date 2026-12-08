@@ -2,7 +2,8 @@
 // - builds the Go server binary (e2e/.bin/hermelien), which every test starts
 //   with its own fake gateway and journal (server.ts);
 // - writes e2e/.fixtures/long20k.jsonl, the recorded long reply stretched to
-//   over 20k characters for the streaming perf test;
+//   over 20k characters for the streaming perf test, and the synthetic
+//   scheduled job report scripts for rich.spec.ts (synthetic.ts);
 // - builds the PWA as a QA build (VITE_QA=1, so `?qa=1` runs src/qa/metrics.ts):
 //   e2e/.builds/qa, which tests serve by default, and three times more
 //   (e2e/.builds/a, b, c; VITE_BUILD_ID=a/b/c) for update.spec.ts.
@@ -13,9 +14,15 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { BIN, BUILDS, FIXTURES, QA_BUILD, RECORDINGS, WEB } from "./server";
+import { cronText, syntheticScript } from "./synthetic";
 
 export const UPDATE_BUILDS = ["a", "b", "c"] as const;
 export const STREAM_CHARS = 20_000;
+/** rich.spec.ts's scripts, in e2e/.fixtures. */
+export const RICH_LIVE = "rich-live.jsonl";
+export const RICH_HISTORY = "rich-history.jsonl";
+/** The live report's body: a heading and 30 list lines, far taller than the card's clamp. */
+export const REPORT_BODY = ["## Garden", ...Array.from({ length: 30 }, (_, i) => `- bed ${i + 1}: watered`)].join("\n");
 
 function buildServer(): void {
   mkdirSync(path.dirname(BIN), { recursive: true });
@@ -78,6 +85,22 @@ function writeLongFixture(): void {
   writeFileSync(path.join(FIXTURES, "long20k.jsonl"), out.map((l) => JSON.stringify(l)).join("\n") + "\n");
 }
 
+/** The scheduled job report scripts (rich.spec.ts). */
+function writeRichFixtures(): void {
+  mkdirSync(FIXTURES, { recursive: true });
+  writeFileSync(path.join(FIXTURES, RICH_LIVE), syntheticScript({ pendingReport: { title: "Plant watering", body: REPORT_BODY } }));
+  const at = Math.floor(Date.now() / 1000) - 120;
+  writeFileSync(
+    path.join(FIXTURES, RICH_HISTORY),
+    syntheticScript({
+      transcript: [
+        { role: "user", text: cronText("Plant watering", "## Garden\n- tomatoes: dry"), timestamp: at, row_id: 41, display_kind: null },
+        { role: "assistant", text: "Watered everything.", timestamp: at + 5, row_id: 42 },
+      ],
+    }),
+  );
+}
+
 /** A QA build (VITE_QA=1) into e2e/.builds/<dir>. */
 function buildQA(dir: string, env: Record<string, string> = {}): void {
   const vite = path.join(WEB, "node_modules", ".bin", "vite");
@@ -99,6 +122,7 @@ export default function globalSetup(): void {
   }
   buildServer();
   writeLongFixture();
+  writeRichFixtures();
   buildQA(QA_BUILD);
   for (const id of UPDATE_BUILDS) buildQA(id, { VITE_BUILD_ID: id });
 }
