@@ -18,7 +18,7 @@ func TestAgentRecoverAtMostThreePerMinute(t *testing.T) {
 		mu.Unlock()
 		return nil, errors.New("gateway down")
 	})
-	a.minBackoff, a.maxBackoff = time.Millisecond, 2*time.Millisecond
+	a.link.minBackoff, a.link.maxBackoff = time.Millisecond, 2*time.Millisecond
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	_ = a.Run(ctx)
@@ -41,14 +41,14 @@ func TestAgentRecoverAtMostThreePerMinute(t *testing.T) {
 
 func TestAgentBackoffDoublesToCap(t *testing.T) {
 	a := NewAgent("x", nil)
-	if a.minBackoff != 250*time.Millisecond || a.maxBackoff != 30*time.Second {
-		t.Fatalf("defaults = %v..%v, want 250ms..30s", a.minBackoff, a.maxBackoff)
+	if a.link.minBackoff != 250*time.Millisecond || a.link.maxBackoff != 30*time.Second {
+		t.Fatalf("defaults = %v..%v, want 250ms..30s", a.link.minBackoff, a.link.maxBackoff)
 	}
 	var got []time.Duration
-	b := a.minBackoff
+	b := a.link.minBackoff
 	for i := 0; i < 10; i++ {
 		got = append(got, b)
-		b = a.nextBackoff(b)
+		b = a.link.nextBackoff(b)
 	}
 	if got[1] != 500*time.Millisecond || got[2] != time.Second || got[9] != 30*time.Second {
 		t.Errorf("backoff sequence = %v", got)

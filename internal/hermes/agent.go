@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync"
 	"time"
 )
 
@@ -59,56 +58,33 @@ func AttachDialer(hermesBin, profile string, opts ...DialOption) DialFunc {
 
 // Agent is the connection to one Hermes agent (profile) and its Bot Chat.
 // Call Run once; the other methods are safe for concurrent use.
+//
+// It is a facade: link supervises the connection, pos tracks the stream
+// position, asked remembers Hermes's questions and pager pages the
+// transcript.
 type Agent struct {
-	id   string
-	dial DialFunc
-	log  *slog.Logger
+	id     string
+	log    *slog.Logger
+	events chan Event
 
-	minBackoff, maxBackoff time.Duration
-	recoverPerMinute       int
-	pingEvery, pingTimeout time.Duration
-	setupTimeout           time.Duration
-
-	events    chan Event
-	ready     chan struct{}
-	readyOnce sync.Once
-
-	mu         sync.Mutex
-	botChat    string
-	cur        *Conn         // ready connection, nil while (re)connecting
-	curChanged chan struct{} // closed and replaced whenever cur changes
-	recovers   []time.Time
-
-	pages *boundedMap[string, string] // sid\x00message id → transcript cursor
-
-	// What Hermes asked, for answering (prompts.go).
-	multi     *boundedMap[string, bool]     // question → multi-select
-	cancelled *boundedMap[string, struct{}] // settled server request ids
-
-	// Stream position; only touched by the Run goroutine.
-	pos cursor
+	link  *link
+	pos   cursor // only touched by the Run goroutine
+	asked promptMemory
+	pager transcriptPager
 }
 
 // NewAgent returns an agent for profile id. dial is called for every
 // (re)connection.
 func NewAgent(id string, dial func(ctx context.Context, mode AttachMode) (*Conn, error)) *Agent {
+	log := slog.Default().With("agent", id)
 	return &Agent{
-		id:               id,
-		dial:             dial,
-		log:              slog.Default().With("agent", id),
-		minBackoff:       250 * time.Millisecond,
-		maxBackoff:       30 * time.Second,
-		recoverPerMinute: 3,
-		pingEvery:        15 * time.Second,
-		pingTimeout:      45 * time.Second,
-		setupTimeout:     30 * time.Second,
-		events:           make(chan Event, 256),
-		ready:            make(chan struct{}),
-		curChanged:       make(chan struct{}),
-		pages:            newBoundedMap[string, string](historyCacheMax),
-		multi:            newBoundedMap[string, bool](maxRememberedQuestions),
-		cancelled:        newBoundedMap[string, struct{}](maxRememberedCancels),
-		pos:              newCursor(),
+		id:     id,
+		log:    log,
+		events: make(chan Event, 256),
+		link:   newLink(dial, log),
+		pos:    newCursor(),
+		asked:  newPromptMemory(),
+		pager:  newTranscriptPager(),
 	}
 }
 
@@ -120,14 +96,10 @@ func (a *Agent) Events() <-chan Event { return a.events }
 
 // Ready is closed once the Bot Chat has been found (or created) and opened
 // for the first time.
-func (a *Agent) Ready() <-chan struct{} { return a.ready }
+func (a *Agent) Ready() <-chan struct{} { return a.link.ready }
 
 // BotChatID is the Bot Chat's session id ("" until ready).
-func (a *Agent) BotChatID() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.botChat
-}
+func (a *Agent) BotChatID() string { return a.link.botChatID() }
 
 // Run connects, ensures the Bot Chat, streams its events and reconnects with
 // backoff (250 ms doubling to 30 s) until ctx ends. After a reconnect it
@@ -135,82 +107,11 @@ func (a *Agent) BotChatID() string {
 // most 3 times per minute and plain discovery otherwise.
 func (a *Agent) Run(ctx context.Context) error {
 	defer close(a.events)
-	backoff := a.minBackoff
-	for {
-		c, err := a.dial(ctx, a.attachMode(time.Now()))
-		if err == nil {
-			if a.serve(ctx, c) {
-				backoff = a.minBackoff
-			}
-		} else if ctx.Err() == nil {
-			a.log.Warn("hermes attach failed", "err", err)
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		t := time.NewTimer(backoff)
-		select {
-		case <-t.C:
-		case <-ctx.Done():
-			t.Stop()
-			return ctx.Err()
-		}
-		backoff = a.nextBackoff(backoff)
-	}
+	return a.link.run(ctx, a.setup, a.stream)
 }
 
-func (a *Agent) nextBackoff(b time.Duration) time.Duration {
-	b *= 2
-	if b > a.maxBackoff {
-		b = a.maxBackoff
-	}
-	return b
-}
-
-// attachMode picks AttachRecover while the per-minute budget allows (it may
-// start or replace the gateway), and AttachDiscover otherwise.
-func (a *Agent) attachMode(now time.Time) AttachMode {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	kept := a.recovers[:0]
-	for _, t := range a.recovers {
-		if now.Sub(t) < time.Minute {
-			kept = append(kept, t)
-		}
-	}
-	a.recovers = kept
-	if len(a.recovers) < a.recoverPerMinute {
-		a.recovers = append(a.recovers, now)
-		return AttachRecover
-	}
-	return AttachDiscover
-}
-
-// serve runs one connection until it ends. It reports whether the
-// connection got as far as an open Bot Chat.
-func (a *Agent) serve(ctx context.Context, c *Conn) bool {
-	connCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	closeConn := sync.OnceFunc(func() { c.Close() })
-	defer closeConn()
-	stop := context.AfterFunc(connCtx, closeConn)
-	defer stop()
-
-	setupCtx, cancelSetup := context.WithTimeout(connCtx, a.setupTimeout)
-	err := a.setup(setupCtx, c)
-	cancelSetup()
-	if err != nil {
-		if ctx.Err() == nil {
-			a.log.Warn("hermes bot chat setup failed", "err", err)
-		}
-		return false
-	}
-	a.setCur(c)
-	defer a.clearCur(c)
-	a.readyOnce.Do(func() { close(a.ready) })
-
-	go a.heartbeat(connCtx, c, closeConn)
-
+// stream reads c until it ends, delivering the Bot Chat's events.
+func (a *Agent) stream(ctx context.Context, c *Conn) {
 	// Server requests are drained alongside notifications: they are never
 	// answered here, only reported (prompts.go).
 	notifs, sreqs := c.Notifications(), c.ServerRequests()
@@ -227,7 +128,7 @@ func (a *Agent) serve(ctx context.Context, c *Conn) bool {
 			if !ok {
 				sreqs = nil
 			} else {
-				a.serverRequest(connCtx, f)
+				a.serverRequest(ctx, f)
 			}
 			continue
 		}
@@ -240,37 +141,11 @@ func (a *Agent) serve(ctx context.Context, c *Conn) bool {
 		}
 		if a.pos.fillDue(ev, time.Now()) {
 			// A hole in the live stream: fill it from the replay ring first.
-			if err := a.replay(connCtx, c, true); err != nil && connCtx.Err() == nil {
+			if err := a.replay(ctx, c, true); err != nil && ctx.Err() == nil {
 				a.log.Warn("hermes replay to fill a gap failed", "err", err)
 			}
 		}
-		a.deliver(connCtx, ev)
-	}
-	if err := c.Err(); err != nil && ctx.Err() == nil {
-		a.log.Info("hermes connection ended", "err", err)
-	}
-	return true
-}
-
-func (a *Agent) heartbeat(ctx context.Context, c *Conn, closeConn func()) {
-	t := time.NewTicker(a.pingEvery)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-c.Done():
-			return
-		case <-t.C:
-		}
-		pctx, cancel := context.WithTimeout(ctx, a.pingTimeout)
-		err := c.Call(pctx, "gateway.ping", nil, nil)
-		cancel()
-		if err != nil && ctx.Err() == nil && asRPCError(err) == nil {
-			a.log.Warn("hermes heartbeat failed; reconnecting", "err", err)
-			closeConn()
-			return
-		}
+		a.deliver(ctx, ev)
 	}
 }
 
@@ -291,11 +166,7 @@ func (a *Agent) setup(ctx context.Context, c *Conn) error {
 	if err != nil {
 		return err
 	}
-	a.mu.Lock()
-	prev := a.botChat
-	a.botChat = id
-	a.mu.Unlock()
-	if prev != "" && prev != id {
+	if prev := a.link.setBotChat(id); prev != "" && prev != id {
 		// A different session: its sequence numbers are unrelated to ours.
 		a.resync(ctx, "", 0)
 	}
@@ -332,7 +203,7 @@ func (a *Agent) setup(ctx context.Context, c *Conn) error {
 	// authoritative.
 	open := res.openPrompts(id)
 	for _, p := range open {
-		a.rememberQuestions(p)
+		a.asked.remember(p)
 	}
 	var pending []PendingAdmission
 	for _, p := range res.Pending {
@@ -406,11 +277,11 @@ func (a *Agent) replay(ctx context.Context, c *Conn, gapFill bool) error {
 		}
 		if gapFill {
 			for _, or := range res.OpenRequests {
-				if sid := sessionIDOf(or.Params); (sid != "" && sid != a.BotChatID()) || a.wasCancelled(or.ID) {
+				if sid := sessionIDOf(or.Params); (sid != "" && sid != a.BotChatID()) || a.asked.wasCancelled(or.ID) {
 					continue
 				}
 				if p, ok := promptFromRequest(or.ID, or.Method, or.Params); ok {
-					a.rememberQuestions(p)
+					a.asked.remember(p)
 					a.emit(ctx, Event{AgentID: a.id, Body: PromptOpened{Prompt: p}})
 				}
 			}
@@ -437,7 +308,7 @@ func (a *Agent) deliver(ctx context.Context, ev sessionEvent) bool {
 		return false
 	}
 	e := decodeEvent(ev)
-	a.noteControl(ev.Type, e)
+	a.asked.note(ev.Type, e)
 	deliver, resync := a.pos.observe(ev)
 	if resync {
 		a.emit(ctx, Event{AgentID: a.id, Body: Resync{}})
@@ -457,38 +328,6 @@ func (a *Agent) emit(ctx context.Context, e Event) {
 	}
 }
 
-func (a *Agent) setCur(c *Conn) {
-	a.mu.Lock()
-	a.cur = c
-	close(a.curChanged)
-	a.curChanged = make(chan struct{})
-	a.mu.Unlock()
-}
-
-func (a *Agent) clearCur(c *Conn) {
-	a.mu.Lock()
-	if a.cur == c {
-		a.cur = nil
-		close(a.curChanged)
-		a.curChanged = make(chan struct{})
-	}
-	a.mu.Unlock()
-}
-
-// callPolicy is how a session call gets its connection.
-type callPolicy int
-
-const (
-	// noWait uses the ready connection, or fails with ErrNotConnected.
-	noWait callPolicy = iota
-	// waitConn waits for a ready connection (bounded by ctx).
-	waitConn
-	// retryNewConn waits like waitConn, and sends the call again on the next
-	// connection when the current one drops under it. Only for calls Hermes
-	// treats as idempotent.
-	retryNewConn
-)
-
 // noResult discards a call's result, whatever its shape.
 type noResult struct{}
 
@@ -501,7 +340,7 @@ func sessionCall[R, P any](ctx context.Context, a *Agent, pol callPolicy, method
 	var prev *Conn
 	for {
 		var res R
-		c, sid, err := a.conn(ctx, pol, prev)
+		c, sid, err := a.link.conn(ctx, pol, prev)
 		if err != nil {
 			return res, fmt.Errorf("%s: %w", method, err)
 		}
@@ -514,28 +353,6 @@ func sessionCall[R, P any](ctx context.Context, a *Agent, pol callPolicy, method
 			return res, fmt.Errorf("%s: %w", method, err)
 		}
 		return res, nil
-	}
-}
-
-// conn is a ready connection other than not, and the Bot Chat's id. With
-// noWait it fails with ErrNotConnected while there is none; otherwise it
-// waits for one.
-func (a *Agent) conn(ctx context.Context, pol callPolicy, not *Conn) (*Conn, string, error) {
-	for {
-		a.mu.Lock()
-		c, id, ch := a.cur, a.botChat, a.curChanged
-		a.mu.Unlock()
-		if c != nil && c != not {
-			return c, id, nil
-		}
-		if pol == noWait {
-			return nil, "", ErrNotConnected
-		}
-		select {
-		case <-ch:
-		case <-ctx.Done():
-			return nil, "", ctx.Err()
-		}
 	}
 }
 
@@ -566,15 +383,6 @@ func (a *Agent) Submit(ctx context.Context, text string, idempotencyKey string) 
 	return SubmitResult{AdmissionID: res.AdmissionID, Queued: res.Status == "queued"}, nil
 }
 
-const (
-	transcriptMaxLimit = 500 // session.transcript's largest page
-	historyMaxPages    = 20
-	historySeekPages   = 50
-	historyCacheMax    = 1000
-)
-
-var errCursorReset = errors.New("hermes transcript cursor was reset")
-
 // History returns up to limit Bot Chat messages, oldest first. With before ==
 // "" it returns the latest messages; otherwise the messages older than the
 // message with ID before (an ID from an earlier History result).
@@ -583,144 +391,9 @@ func (a *Agent) History(ctx context.Context, before string, limit int) ([]RawMes
 	if limit <= 0 {
 		limit = 50
 	}
-	c, sid, err := a.conn(ctx, waitConn, nil)
+	c, sid, err := a.link.conn(ctx, waitConn, nil)
 	if err != nil {
 		return nil, fmt.Errorf("hermes history: %w", err)
 	}
-	msgs, err := a.history(ctx, c, sid, before, limit, true)
-	if errors.Is(err, errCursorReset) {
-		msgs, err = a.history(ctx, c, sid, before, limit, false)
-	}
-	return msgs, err
-}
-
-func (a *Agent) history(ctx context.Context, c *Conn, sid, before string, limit int, useCache bool) ([]RawMessage, error) {
-	var out []RawMessage // oldest first
-	cursor := ""
-	if before != "" {
-		key := sid + "\x00" + before
-		cached, ok := a.pages.Get(key)
-		if !useCache {
-			a.pages.Delete(key)
-			ok = false
-		}
-		if ok {
-			cursor = cached
-		} else {
-			// Unknown position (e.g. after a restart): walk back from the
-			// latest page to the message.
-			found := false
-			for i := 0; i < historySeekPages && !found; i++ {
-				msgs, next, err := a.transcriptPage(ctx, c, sid, cursor, transcriptMaxLimit)
-				if err != nil {
-					return nil, err
-				}
-				for j, m := range msgs {
-					if m.ID == before {
-						out, found = msgs[:j], true
-						break
-					}
-				}
-				cursor = next
-				if cursor == "" {
-					break
-				}
-			}
-			if !found {
-				return nil, nil
-			}
-			if len(out) >= limit {
-				// Trimmed: no cursor lines up with the oldest returned
-				// message, so the next page will seek again.
-				return out[len(out)-limit:], nil
-			}
-			if cursor == "" {
-				return out, nil
-			}
-		}
-	}
-	for i := 0; len(out) < limit && i < historyMaxPages; i++ {
-		want := min(limit-len(out), transcriptMaxLimit)
-		msgs, next, err := a.transcriptPage(ctx, c, sid, cursor, want)
-		if err != nil {
-			return nil, err
-		}
-		out = append(msgs, out...)
-		cursor = next
-		if cursor == "" {
-			break
-		}
-	}
-	if len(out) > 0 && cursor != "" {
-		a.pages.Put(sid+"\x00"+out[0].ID, cursor)
-	}
-	return out, nil
-}
-
-// transcriptPage fetches one session.transcript page (order "latest", so the
-// cursor walks back in time) and returns its chat bubbles oldest first and
-// the cursor of the next older page ("" at the start of the transcript).
-func (a *Agent) transcriptPage(ctx context.Context, c *Conn, sid, cursor string, limit int) ([]RawMessage, string, error) {
-	var res transcriptResult
-	var raw struct {
-		Reset bool `json:"reset"`
-	}
-	var body json.RawMessage
-	if err := c.Call(ctx, "session.transcript", transcriptParams{
-		SessionID: sid, Order: "latest", Limit: limit, Cursor: cursor,
-	}, &body); err != nil {
-		return nil, "", fmt.Errorf("session.transcript: %w", err)
-	}
-	if err := json.Unmarshal(body, &res); err != nil {
-		return nil, "", fmt.Errorf("decode session.transcript: %w", err)
-	}
-	_ = json.Unmarshal(body, &raw)
-	if cursor != "" && raw.Reset {
-		return nil, "", errCursorReset
-	}
-	var msgs []RawMessage
-	for _, r := range res.Rows {
-		if m, ok := r.bubble(); ok {
-			msgs = append(msgs, m)
-		}
-	}
-	next := res.NextCursor
-	if len(res.Rows) == 0 {
-		next = ""
-	}
-	return msgs, next, nil
-}
-
-// bubble converts a transcript row to a chat message; tool rows, compaction
-// markers, assistant rows without text (tool calls) and the user rows Hermes
-// writes for automation turns (wake-ups after background work, which live
-// show only their reply) are not bubbles.
-func (r transcriptRow) bubble() (RawMessage, bool) {
-	if (r.Role != "user" && r.Role != "assistant") || (r.RowKind != "" && r.RowKind != "message") ||
-		(r.Role == "user" && r.DisplayKind != "") {
-		return RawMessage{}, false
-	}
-	var text string
-	if json.Unmarshal(r.Text, &text) != nil || text == "" {
-		return RawMessage{}, false
-	}
-	var id json.Number
-	if json.Unmarshal(r.RowID, &id) != nil || id == "" {
-		var s string
-		if json.Unmarshal(r.RowID, &s) != nil || s == "" {
-			return RawMessage{}, false
-		}
-		id = json.Number(s)
-	}
-	sec := int64(r.Timestamp)
-	m := RawMessage{
-		ID:        id.String(),
-		Role:      r.Role,
-		Text:      text,
-		CreatedAt: time.Unix(sec, int64((r.Timestamp-float64(sec))*1e9)).UTC(),
-	}
-	if r.DisplayMetadata != nil {
-		m.SubmissionID = r.DisplayMetadata.SubmissionID
-	}
-	return m, true
+	return a.pager.history(ctx, c, sid, before, limit)
 }

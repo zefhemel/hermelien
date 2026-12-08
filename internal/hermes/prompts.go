@@ -180,14 +180,14 @@ func (a *Agent) Answer(ctx context.Context, ans Answer) (AnswerResult, error) {
 		res, err := sessionCall[promptResponseResult](ctx, a, noWait, "clarify.respond", func(sid string) clarifyRespondParams {
 			return clarifyRespondParams{
 				SessionID: sid, ExecutionGeneration: ans.Generation, PromptID: ans.PromptID,
-				Answer: EncodeClarifyAnswer(qa, a.isMulti(ans.PromptID, qa)),
+				Answer: EncodeClarifyAnswer(qa, a.asked.isMulti(ans.PromptID, qa)),
 			}
 		})
 		return controlResult("clarify.respond", res, err)
 	default: // PromptClarifyBatch
 		// Every question is locked on the same connection; clarify.lock
 		// names the request, not the session.
-		c, _, err := a.conn(ctx, noWait, nil)
+		c, _, err := a.link.conn(ctx, noWait, nil)
 		if err != nil {
 			return "", fmt.Errorf("clarify.lock: %w", err)
 		}
@@ -195,7 +195,7 @@ func (a *Agent) Answer(ctx context.Context, ans Answer) (AnswerResult, error) {
 			var res clarifyLockResult
 			if err := c.Call(ctx, "clarify.lock", clarifyLockParams{
 				RequestID: ans.PromptID, QuestionID: qa.QID,
-				Answer: EncodeClarifyAnswer(qa, a.isMulti(batchKey(ans.PromptID, qa.QID), qa)),
+				Answer: EncodeClarifyAnswer(qa, a.asked.isMulti(batchKey(ans.PromptID, qa.QID), qa)),
 			}, &res); err != nil {
 				return "", fmt.Errorf("clarify.lock: %w", err)
 			}
@@ -227,64 +227,6 @@ func controlResult(method string, res promptResponseResult, err error) (AnswerRe
 		return AnswerAlreadyResolved, nil
 	}
 	return "", fmt.Errorf("%s: unexpected status %q", method, res.Status)
-}
-
-// --- remembering what Hermes asked -----------------------------------------
-
-const (
-	maxRememberedQuestions = 512
-	maxRememberedCancels   = 256
-)
-
-func batchKey(requestID, qid string) string { return requestID + "\x00" + qid }
-
-// isMulti reports whether the question (a prompt id, or a batchKey) is
-// multi-select, as last seen from Hermes. An unknown question with several
-// picks is taken to be multi-select.
-func (a *Agent) isMulti(key string, qa ClarifyAnswer) bool {
-	if multi, ok := a.multi.Get(key); ok {
-		return multi
-	}
-	return len(qa.Choices) > 1 || (len(qa.Choices) == 1 && qa.Other != "")
-}
-
-func (a *Agent) rememberQuestions(p OpenPrompt) {
-	switch p.Kind {
-	case PromptClarify:
-		a.multi.Put(p.ID, p.MultiSelect)
-	case PromptClarifyBatch:
-		for _, q := range p.Questions {
-			a.multi.Put(batchKey(p.ID, q.QID), q.MultiSelect)
-		}
-	}
-}
-
-// rememberCancel records a settled server request, so the request itself is
-// dropped if it is drained after its request.cancel event (separate queues).
-func (a *Agent) rememberCancel(id string) {
-	if id != "" {
-		a.cancelled.Put(id, struct{}{})
-	}
-}
-
-func (a *Agent) wasCancelled(id string) bool {
-	_, ok := a.cancelled.Get(id)
-	return ok
-}
-
-// noteControl updates what the agent remembers from a session event of kind
-// (its Hermes type).
-func (a *Agent) noteControl(kind string, e Event) {
-	switch b := e.Body.(type) {
-	case PromptOpened:
-		if kind == "clarify.request" {
-			a.rememberQuestions(b.Prompt)
-		}
-	case PromptClosed:
-		if kind == "request.cancel" {
-			a.rememberCancel(b.ID)
-		}
-	}
 }
 
 // --- decoding --------------------------------------------------------------
@@ -416,14 +358,14 @@ func (a *Agent) serverRequest(ctx context.Context, f Frame) {
 		return
 	}
 	var id string
-	if json.Unmarshal(f.ID, &id) != nil || a.wasCancelled(id) {
+	if json.Unmarshal(f.ID, &id) != nil || a.asked.wasCancelled(id) {
 		return
 	}
 	p, ok := promptFromRequest(id, f.Method, f.Params)
 	if !ok {
 		return
 	}
-	a.rememberQuestions(p)
+	a.asked.remember(p)
 	a.emit(ctx, Event{AgentID: a.id, Body: PromptOpened{Prompt: p}})
 }
 
