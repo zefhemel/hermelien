@@ -174,5 +174,5 @@ describe("db", () => {
     expect(ids.has(`m${total - 1}`)).toBe(true);
     expect(keys.some((k) => k[0] === "small")).toBe(true);
     expect(await purge(db)).toBe(0);
-  });
+  }, 30_000); // writes 2100 messages to fake IndexedDB; slow under machine load
 });
