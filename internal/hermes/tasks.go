@@ -192,6 +192,9 @@ func (a *Agent) StopProcess(ctx context.Context, id string) error {
 		Error  string `json:"error"`
 	}
 	if err := c.Call(ctx, "process.kill", processKillParams{SessionID: sid, ProcessID: id}, &res); err != nil {
+		if processGone(err) {
+			return nil
+		}
 		return fmt.Errorf("process.kill: %w", err)
 	}
 	switch res.Status {
@@ -232,6 +235,18 @@ func noLiveTurn(err error) bool {
 		return rpcErr.Code == 4001
 	}
 	return false
+}
+
+// processGone reports whether a process.kill error says the session no
+// longer owns the process: the authority path refuses with reason
+// process_not_found (never a not_found status), the legacy path answers
+// code 4044.
+func processGone(err error) bool {
+	var rpcErr *RPCError
+	if !errors.As(err, &rpcErr) {
+		return false
+	}
+	return rpcReason(err) == "process_not_found" || (rpcReason(err) == "" && rpcErr.Code == 4044)
 }
 
 // epochTime converts Unix seconds (with fraction) to UTC; 0 is the zero time.

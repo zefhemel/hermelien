@@ -209,3 +209,28 @@ func TestTaskControlParams(t *testing.T) {
 		t.Errorf("session.interrupt params = %v", p)
 	}
 }
+
+// On the authority path a process the session no longer owns (reaped
+// after exiting, or never ours) is a refusal with reason
+// process_not_found, never a not_found status: still not a failure to stop.
+func TestStopProcessGone(t *testing.T) {
+	s := fakegw.New(sessionRecording(t, plainResume,
+		"out", call(4, "process.kill"),
+		"in", replyErr(4, 4001, "process_not_found"),
+		"out", call(5, "process.kill"),
+		"in", `{"jsonrpc":"2.0","id":5,"error":{"code":4044,"message":"no such process: proc_1"}}`,
+		"out", call(6, "process.kill"),
+		"in", replyErr(6, 4001, "permission_denied"),
+	))
+	defer s.Close()
+	a, ctx := startAgent(t, s)
+	if err := a.StopProcess(ctx, "proc_1"); err != nil {
+		t.Errorf("StopProcess of a process that is gone: %v", err)
+	}
+	if err := a.StopProcess(ctx, "proc_1"); err != nil {
+		t.Errorf("StopProcess of an unknown process (legacy path): %v", err)
+	}
+	if err := a.StopProcess(ctx, "proc_1"); err == nil {
+		t.Error("StopProcess swallowed permission_denied")
+	}
+}
