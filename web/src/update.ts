@@ -26,6 +26,9 @@ const IDLE_MS = 2_000;
 const VISIBLE_CHECK_THROTTLE_MS = 5_000;
 const PERIODIC_CHECK_MS = 30 * 60_000;
 const SAFE_POLL_MS = 500;
+/** After a failed install, check again this soon, at most this many times in a row. */
+const INSTALL_RETRY_MS = 1_500;
+const MAX_INSTALL_RETRIES = 3;
 const DRAFT_SAVE_TIMEOUT_MS = 1_000;
 
 export type CheckReason = "launch" | "visible" | "reconnect" | "interval";
@@ -192,6 +195,8 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
   let told: WorkerLike | null = null;
   let reloaded = false;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
+  /** Installs in a row that failed (see watchInstalling). */
+  let failedInstalls = 0;
   /** The check started at launch or resume (or the install it started) is still running, since this time. */
   let freshCheckSince = -Infinity;
   let freshCheck = false;
@@ -278,8 +283,22 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
   const watchInstalling = () => {
     const w = reg?.installing;
     if (!w) return;
+    let installed = false;
     const onState = () => {
-      if (w.state === "installed") noteWaiting();
+      if (w.state === "installed") {
+        installed = true;
+        failedInstalls = 0;
+        noteWaiting();
+      }
+      if (w.state === "redundant" && !installed && failedInstalls < MAX_INSTALL_RETRIES) {
+        // The install failed, e.g. a newer deploy replaced the files it was
+        // precaching (rapid deploys, U9); a check started meanwhile was
+        // folded into this install. Look again soon rather than at the
+        // next periodic check.
+        failedInstalls++;
+        const t = setTimeout(() => check("interval"), INSTALL_RETRY_MS);
+        cleanups.push(() => clearTimeout(t));
+      }
       if (w.state === "installed" || w.state === "redundant") freshCheck = false;
     };
     listen(w, "statechange", onState);
