@@ -315,7 +315,12 @@ type Status struct {
 	Latest          *Latest    `json:"latest,omitempty"`
 	UpdateAvailable bool       `json:"updateAvailable"`
 	CheckedAt       *time.Time `json:"checkedAt,omitempty"`
+	// StartedAt is when this process started: it changes when the server
+	// restarts after an upgrade (even to the same version, with force).
+	StartedAt time.Time `json:"startedAt"`
 }
+
+var started = time.Now()
 
 // Latest is the release in a Status.
 type Latest struct {
@@ -377,7 +382,7 @@ func (c *Checker) Run(ctx context.Context, every time.Duration) {
 
 // Status is the running build and what the last check found.
 func (c *Checker) Status() Status {
-	st := Status{Version: c.Build.Version, Commit: c.Build.Commit}
+	st := Status{Version: c.Build.Version, Commit: c.Build.Commit, StartedAt: started}
 	if st.Version == "" {
 		st.Version = "dev"
 	}

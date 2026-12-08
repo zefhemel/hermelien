@@ -205,7 +205,7 @@ func upgradeServer(ctx context.Context, cl *http.Client, running update.Status, 
 	for time.Now().Before(deadline) {
 		time.Sleep(300 * time.Millisecond)
 		st, err := controlStatus(ctx, cl)
-		if err == nil && st.Version == out.Version {
+		if err == nil && st.Version == out.Version && !st.StartedAt.Equal(running.StartedAt) {
 			fmt.Printf("Hermelien %s is running.\n", st.Version)
 			return nil
 		}
