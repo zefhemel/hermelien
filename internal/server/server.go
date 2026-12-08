@@ -112,7 +112,8 @@ type Server struct {
 	cfg    Config
 	agents map[string]*agent // by agent id
 	j      *journal.Journal
-	hub    *hub
+	hub    *hub      // journal writes and fan-out
+	idx    *msgIndex // what is journaled (read model)
 	log    *slog.Logger
 	mux    *http.ServeMux
 
@@ -144,7 +145,8 @@ func New(cfg Config, ports map[string]AgentPort, j *journal.Journal) *Server {
 	if cfg.Static == nil && cfg.StaticDir != "" {
 		cfg.Static = os.DirFS(cfg.StaticDir)
 	}
-	s := &Server{cfg: cfg, agents: map[string]*agent{}, j: j, log: log, hub: newHub(j, log), answers: map[string]*answerClaim{}}
+	idx := newMsgIndex()
+	s := &Server{cfg: cfg, agents: map[string]*agent{}, j: j, log: log, hub: newHub(j, log, idx), idx: idx, answers: map[string]*answerClaim{}}
 	for id, port := range ports {
 		if port != nil {
 			s.agents[id] = newAgent(id, port)
@@ -288,9 +290,7 @@ func (s *Server) startup() error {
 }
 
 func (s *Server) hasMessagesFor(agentID string) bool {
-	s.hub.mu.Lock()
-	defer s.hub.mu.Unlock()
-	return s.hub.agentMsgs[agentID] > 0
+	return s.idx.hasMessagesFor(agentID)
 }
 
 // pump translates one agent's Hermes events into journaled events and live
@@ -485,11 +485,11 @@ func (s *Server) transcriptGaps(agentID string, rows []protocol.Message, used []
 			inTurn = true
 			id := m.ID
 			if m.ClientID != "" {
-				if as := s.hub.journaledAs(m.ClientID); as != "" {
+				if as := s.idx.journaledAs(m.ClientID); as != "" {
 					id = as
 				}
 			}
-			at, ok := s.hub.messageTime(id)
+			at, ok := s.idx.messageTime(id)
 			if !ok {
 				events = append(events, protocol.MessageUpserted(m))
 				known = false
@@ -500,7 +500,7 @@ func (s *Server) transcriptGaps(agentID string, rows []protocol.Message, used []
 		}
 		// An assistant message older than the window's first prompt
 		// belongs to a turn the journal had long before the gap.
-		if used[i] || !inTurn || known || s.hub.hasMessage(m.ID) || s.hub.knownReply(agentID, m.Text) {
+		if used[i] || !inTurn || known || s.idx.hasMessage(m.ID) || s.idx.knownReply(agentID, m.Text) {
 			continue
 		}
 		events = append(events, protocol.MessageUpserted(m))
@@ -522,7 +522,7 @@ func (s *Server) settleStaleWaiting(agentID string, pending []hermes.PendingAdmi
 		}
 	}
 	var events []protocol.Event
-	for _, m := range s.hub.staleWaiting(agentID, listed) {
+	for _, m := range s.idx.staleWaiting(agentID, listed) {
 		m.State, m.CanSteer = protocol.StateComplete, false
 		events = append(events, protocol.MessageUpserted(m))
 	}
@@ -542,7 +542,7 @@ func (s *Server) backfill(ctx context.Context, a *agent) {
 			added := a.commit(s, func(*translate.Translator) []protocol.Event {
 				var events []protocol.Event
 				for _, m := range s.filterHistory(translate.FromHistory(agentID, raw)) {
-					if !s.hub.hasMessage(m.ID) {
+					if !s.idx.hasMessage(m.ID) {
 						events = append(events, protocol.MessageUpserted(m))
 					}
 				}
@@ -578,7 +578,7 @@ func (s *Server) filterHistory(msgs []protocol.Message) []protocol.Message {
 	out := msgs[:0]
 	for _, m := range msgs {
 		if m.Role == protocol.RoleUser && m.ClientID != "" {
-			if id := s.hub.journaledAs(m.ClientID); id != "" && id != m.ID {
+			if id := s.idx.journaledAs(m.ClientID); id != "" && id != m.ID {
 				continue
 			}
 		}
@@ -624,7 +624,7 @@ func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request) {
 	default:
 		// A live message (sent or streamed through Hermelien): page back
 		// from its time.
-		t, ok := s.hub.messageTime(before)
+		t, ok := s.idx.messageTime(before)
 		if ok {
 			msgs, err = s.historyBefore(ctx, agentID, port, t, limit)
 		}
@@ -948,7 +948,7 @@ func (s *Server) etag(name string, content io.ReadSeeker) (string, error) {
 // Seed journals n synthetic messages for agentID (perf tests with a fake
 // gateway). It does nothing if the journal already holds them.
 func (s *Server) Seed(agentID string, n int) error {
-	if n <= 0 || s.hub.hasMessage("seed:0") {
+	if n <= 0 || s.idx.hasMessage("seed:0") {
 		return nil
 	}
 	start := time.Now().Add(-time.Duration(n) * time.Minute).UTC()

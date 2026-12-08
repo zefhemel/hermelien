@@ -850,7 +850,7 @@ func TestQueueActionCancel(t *testing.T) {
 	e.feed(fa, hev("message.complete", "A1", 0, `{"outcome":"cancelled"}`))
 	e.feed(fa, sessionInfo(true, `{"admission_id":"T1","input_id":"x","status":"started","automation":true,"text":"t"}`))
 	e.feed(fa, hev("message.complete", "T1", 1, `{"text":"done","status":"complete"}`))
-	e.waitJournal("idle", func(journaled) bool { return e.srv.hub.status("default") == "" })
+	e.waitJournal("idle", func(journaled) bool { return e.srv.idx.status("default") == "" })
 	if n := len(upsertsOf(t, e.j, "u:q1")); n != 3 {
 		t.Errorf("%d upserts after Hermes's news", n)
 	}
@@ -1044,7 +1044,7 @@ func sentNow(string) (time.Time, bool) { return time.Now().UTC(), true }
 // a gap left unseen, keep the journaled time.
 func TestMergeUserRestampsSentWaiting(t *testing.T) {
 	e, _, _ := queuedEnv(t)
-	j, ok := e.srv.hub.userMessage("u:q1")
+	j, ok := e.srv.idx.userMessage("u:q1")
 	if !ok || j.State != protocol.StateQueued {
 		t.Fatalf("journaled %+v", j)
 	}
@@ -1078,7 +1078,7 @@ func TestMergeUserRestampsSentWaiting(t *testing.T) {
 
 func TestMergeUserTakesSendTime(t *testing.T) {
 	e, _, _ := queuedEnv(t)
-	j, _ := e.srv.hub.userMessage("u:q1")
+	j, _ := e.srv.idx.userMessage("u:q1")
 	later := j.CreatedAt.Add(time.Hour)
 	up := j
 	up.State, up.CanSteer = protocol.StateComplete, false

@@ -1104,7 +1104,7 @@ func TestGapSettlesRepliesStillStreaming(t *testing.T) {
 	if _, dup := g["r:3"]; dup {
 		t.Errorf("the settled reply was journaled twice: %+v", ms)
 	}
-	if st := e.srv.hub.status("default"); st != "" {
+	if st := e.srv.idx.status("default"); st != "" {
 		t.Errorf("status %q after every reply ended, want idle", st)
 	}
 }
@@ -1211,7 +1211,7 @@ func (e *env) waitSubmits(fa *fakeAgent, n int32) {
 func (e *env) busy(fa *fakeAgent) {
 	e.t.Helper()
 	e.feed(fa, hev("message.start", "T1", 1, `{}`))
-	for e.srv.hub.status("default") == "" {
+	for e.srv.idx.status("default") == "" {
 		if e.ctx.Err() != nil {
 			e.t.Fatal("the agent never became busy")
 		}
@@ -1318,7 +1318,7 @@ func TestOwnQueuedStateChangesReachClients(t *testing.T) {
 	// Seen again as started: nothing new.
 	e.feed(fa, sessionInfo(true, pendingRow("A2", "desk-1", "started", "from desktop")))
 	e.feed(fa, hev("message.complete", "A2", 3, `{"text":"ok","status":"complete"}`))
-	e.waitJournal("idle", func(journaled) bool { return e.srv.hub.status("default") == "" })
+	e.waitJournal("idle", func(journaled) bool { return e.srv.idx.status("default") == "" })
 	if n := len(upsertsOf(t, e.j, "u:q1")); n != 3 {
 		t.Errorf("own send: %d upserts", n)
 	}

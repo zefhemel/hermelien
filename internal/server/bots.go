@@ -148,7 +148,7 @@ func (s *Server) refreshLook(ctx context.Context, id string) {
 	if !changed {
 		return
 	}
-	a.Status = s.hub.status(id)
+	a.Status = s.idx.status(id)
 	if _, err := s.hub.append(protocol.AgentUpserted(a)); err != nil {
 		s.log.Warn("journaling the bot's look failed", "err", err)
 	}

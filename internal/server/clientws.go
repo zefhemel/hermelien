@@ -40,10 +40,6 @@ type session struct {
 	srv *Server
 	ws  *websocket.Conn
 
-	// Guarded by hub.mu.
-	subscribed bool
-	cursor     int64
-
 	mu     sync.Mutex
 	queue  [][]byte
 	wake   chan struct{}
@@ -58,8 +54,7 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 	ws.SetReadLimit(maxClientFrame)
 	sess := &session{srv: s, ws: ws, wake: make(chan struct{}, 1), done: make(chan struct{})}
-	s.hub.add(sess)
-	defer s.hub.remove(sess)
+	defer s.hub.remove(sess) // added on hello
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -204,7 +199,7 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 		return
 	}
 	msgID := translate.UserMessageID(f.ClientID)
-	st, fresh := s.hub.claimSend(f.ClientID, msgID, time.Now().UTC())
+	st, fresh := s.idx.claimSend(f.ClientID, msgID, time.Now().UTC())
 	if !fresh {
 		sess.enqueue(protocol.AckFrame{ClientID: f.ClientID, MessageID: st.messageID})
 		return
@@ -224,19 +219,18 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 		msg.State = protocol.StateFailed
 		if _, err := s.hub.append(protocol.MessageUpserted(msg)); err != nil {
 			s.log.Error("journal user message", "err", err)
-			s.hub.releaseSend(f.ClientID)
-			sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyServer})
+			s.sendNotJournaled(sess, f.ClientID)
 			return
 		}
 		sess.enqueue(protocol.AckFrame{ClientID: f.ClientID, MessageID: msgID})
-		s.hub.finishSend(f.ClientID, sendFailed)
+		s.idx.finishSend(f.ClientID, sendFailed)
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyNoAgent})
 		return
 	}
 	// Journaled under the agent's lock, as the translator's updates are: the
 	// busy check and the append see the same state.
 	journaled := a.commit(s, func(*translate.Translator) []protocol.Event {
-		if s.hub.status(f.AgentID) != translate.StatusIdle {
+		if s.idx.status(f.AgentID) != translate.StatusIdle {
 			// The bot is busy: the message waits in Hermes's queue.
 			// (Hermes's receipt can't tell: it says "queued" for an idle
 			// send too.) The translator follows it from Hermes's pending
@@ -246,8 +240,7 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 		return []protocol.Event{protocol.MessageUpserted(msg)}
 	})
 	if journaled == nil {
-		s.hub.releaseSend(f.ClientID)
-		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyServer})
+		s.sendNotJournaled(sess, f.ClientID)
 		return
 	}
 	sess.enqueue(protocol.AckFrame{ClientID: f.ClientID, MessageID: msgID})
@@ -263,7 +256,7 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 			if queued && !res.Queued {
 				s.leaveQueue(a, msgID, protocol.StateComplete)
 			}
-			s.hub.finishSend(f.ClientID, sendDone)
+			s.idx.finishSend(f.ClientID, sendDone)
 			return
 		}
 		// Failed, or the server is shutting down before Hermes took it: it
@@ -276,14 +269,21 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 			s.log.Warn("hermes submit failed", "agent", f.AgentID, "err", err)
 		}
 		a.commit(s, func(*translate.Translator) []protocol.Event {
-			m, ok := s.hub.userMessage(msgID)
+			m, ok := s.idx.userMessage(msgID)
 			if !ok {
 				m = msg
 			}
 			m.State, m.CanSteer = protocol.StateFailed, false
 			return []protocol.Event{protocol.MessageUpserted(m)}
 		})
-		s.hub.finishSend(f.ClientID, sendFailed)
+		s.idx.finishSend(f.ClientID, sendFailed)
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyUnreachable})
 	}()
+}
+
+// sendNotJournaled forgets the claim of a send the journal did not take and
+// tells its client.
+func (s *Server) sendNotJournaled(sess *session, clientID string) {
+	s.idx.releaseSend(clientID)
+	sess.enqueue(protocol.ErrorFrame{ClientID: clientID, Message: errCopyServer})
 }

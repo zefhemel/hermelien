@@ -1,10 +1,7 @@
 package server
 
 import (
-	"hash/fnv"
 	"log/slog"
-	"sort"
-	"strings"
 	"sync"
 	"time"
 	"unicode/utf16"
@@ -21,42 +18,24 @@ const sinceBatch = 1000
 const snapshotPerAgent = 200
 
 // hub owns the journal's write side and fans journaled events and live
-// deltas out to subscribed client sessions.
+// deltas out to the client sessions that said hello. Every journaled event
+// is indexed in idx (the read model) before it is broadcast.
 //
 // Ordering: appends, broadcasts and subscriptions all happen under mu, so a
 // client that subscribes at cursor c receives every event after c exactly
 // once (from Since, then from broadcasts), and broadcasts go out in seq
-// order across agents.
+// order across agents. Lock order: agent.mu → hub.mu → translator.mu, with
+// msgIndex.mu a leaf (see msgIndex).
 type hub struct {
 	j   *journal.Journal
 	log *slog.Logger
+	idx *msgIndex
 
 	mu       sync.Mutex
 	sessions map[*session]struct{}
 	// streaming is the text streamed so far of every message still in
 	// flight, so a client that joins mid-stream can catch up.
 	streaming map[string]*streamState
-	// msgTimes is the CreatedAt of every journaled message (history paging
-	// before a live message id).
-	msgTimes map[string]time.Time
-	// agentMsgs counts journaled messages per agent.
-	agentMsgs map[string]int
-	// sends tracks user sends by clientId (idempotency).
-	sends map[string]*sendState
-	// users is every journaled user message as last journaled, by id: a
-	// translator upsert of one is journaled only if it changes its state.
-	users map[string]protocol.Message
-	// cancels are the user messages Hermelien itself cancelled in Hermes's
-	// queue (final: Hermes's later news of them changes nothing).
-	cancels map[string]bool
-	// statuses is each agent's latest journaled status line.
-	statuses map[string]string
-	// agentTexts holds a hash of every finished agent reply's text, per
-	// agent, and lastDone when the newest one was journaled (or, from the
-	// journal at load, created): a reconcile with the transcript after a
-	// gap recognizes replies it already has (see Server.reconcile).
-	agentTexts map[string]map[uint64]bool
-	lastDone   map[string]time.Time
 }
 
 type streamState struct {
@@ -65,65 +44,14 @@ type streamState struct {
 	units   int // UTF-16 length of text
 }
 
-type sendStatus int
-
-const (
-	sendSubmitting sendStatus = iota
-	sendDone
-	sendFailed
-)
-
-type sendState struct {
-	status    sendStatus
-	messageID string
-	createdAt time.Time
-}
-
-func newHub(j *journal.Journal, log *slog.Logger) *hub {
+func newHub(j *journal.Journal, log *slog.Logger, idx *msgIndex) *hub {
 	return &hub{
 		j:         j,
 		log:       log,
+		idx:       idx,
 		sessions:  map[*session]struct{}{},
 		streaming: map[string]*streamState{},
-		msgTimes:  map[string]time.Time{},
-		agentMsgs: map[string]int{},
-		sends:     map[string]*sendState{},
-		users:     map[string]protocol.Message{},
-		cancels:   map[string]bool{},
-		statuses:  map[string]string{},
-
-		agentTexts: map[string]map[uint64]bool{},
-		lastDone:   map[string]time.Time{},
 	}
-}
-
-func textHash(s string) uint64 {
-	h := fnv.New64a()
-	h.Write([]byte(strings.TrimSpace(s)))
-	return h.Sum64()
-}
-
-// knownReply reports whether a finished agent reply with this text is
-// journaled for agentID.
-func (h *hub) knownReply(agentID, text string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.agentTexts[agentID][textHash(text)]
-}
-
-// lastReplyAt is when agentID's newest finished reply was journaled (zero if
-// none).
-func (h *hub) lastReplyAt(agentID string) time.Time {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.lastDone[agentID]
-}
-
-// status is an agent's latest status line.
-func (h *hub) status(agentID string) string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.statuses[agentID]
 }
 
 // load indexes the journal's messages (send idempotency, history paging).
@@ -135,45 +63,18 @@ func (h *hub) load() (protocol.Snapshot, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, m := range snap.Messages {
-		h.indexMessage(m, m.CreatedAt)
+		h.indexMessage(m)
 	}
 	return snap, nil
 }
 
-// indexMessage records a journaled message, journaled at at. Callers hold mu.
-func (h *hub) indexMessage(m protocol.Message, at time.Time) {
-	if _, seen := h.msgTimes[m.ID]; !seen {
-		h.agentMsgs[m.AgentID]++
-	}
-	h.msgTimes[m.ID] = m.CreatedAt
+// indexMessage records a journaled message. Callers hold mu.
+func (h *hub) indexMessage(m protocol.Message) {
+	h.idx.index(m)
 	if m.State != protocol.StateStreaming {
 		delete(h.streaming, m.ID)
 	} else if h.streaming[m.ID] == nil {
 		h.streaming[m.ID] = &streamState{agentID: m.AgentID}
-	}
-	if m.Role == protocol.RoleAgent && m.State != protocol.StateStreaming {
-		if h.agentTexts[m.AgentID] == nil {
-			h.agentTexts[m.AgentID] = map[uint64]bool{}
-		}
-		if m.Text != "" {
-			h.agentTexts[m.AgentID][textHash(m.Text)] = true
-		}
-		if at.After(h.lastDone[m.AgentID]) {
-			h.lastDone[m.AgentID] = at
-		}
-	}
-	if m.Role == protocol.RoleUser {
-		h.users[m.ID] = m
-	}
-	if m.Role == protocol.RoleUser && m.ClientID != "" {
-		st := h.sends[m.ClientID]
-		if st == nil {
-			st = &sendState{status: sendDone, messageID: m.ID, createdAt: m.CreatedAt}
-			h.sends[m.ClientID] = st
-		}
-		if m.State == protocol.StateFailed && st.status != sendSubmitting {
-			st.status = sendFailed
-		}
 	}
 }
 
@@ -199,34 +100,17 @@ func (h *hub) appendLocked(events ...protocol.Event) ([]protocol.Event, error) {
 		}
 		switch d := v.(type) {
 		case protocol.Message:
-			h.indexMessage(d, time.Now())
+			h.indexMessage(d)
 		case protocol.Status:
-			h.statuses[e.AgentID] = d.Status
+			h.idx.setStatus(e.AgentID, d.Status)
 		case protocol.Agent:
-			h.statuses[e.AgentID] = d.Status
+			h.idx.setStatus(e.AgentID, d.Status)
 		}
 	}
+	// Every session subscribed under mu, so it has seen all before out.
 	frame := protocol.EventsFrame{Events: out, Cursor: out[len(out)-1].Seq}
 	for s := range h.sessions {
-		if !s.subscribed {
-			continue
-		}
-		// Only what the session has not seen (it may have subscribed at a
-		// cursor ahead of part of this batch; it cannot, under mu, but
-		// stay safe).
-		if s.cursor >= frame.Cursor {
-			continue
-		}
-		f := frame
-		if s.cursor >= out[0].Seq {
-			i := 0
-			for i < len(out) && out[i].Seq <= s.cursor {
-				i++
-			}
-			f = protocol.EventsFrame{Events: out[i:], Cursor: frame.Cursor}
-		}
-		s.cursor = f.Cursor
-		s.enqueue(f)
+		s.enqueue(frame)
 	}
 	return out, nil
 }
@@ -250,9 +134,7 @@ func (h *hub) live(l protocol.Live) {
 		}
 	}
 	for s := range h.sessions {
-		if s.subscribed {
-			s.enqueue(protocol.LiveFrame{Live: l})
-		}
+		s.enqueue(protocol.LiveFrame{Live: l})
 	}
 }
 
@@ -291,8 +173,6 @@ func (h *hub) subscribe(s *session, cursor int64) error {
 			}
 		}
 	}
-	s.cursor = cursor
-	s.subscribed = true
 	h.sessions[s] = struct{}{}
 	// Text streamed so far of in-flight messages (offset 0: the client
 	// keeps what it already has and appends only the rest).
@@ -304,75 +184,23 @@ func (h *hub) subscribe(s *session, cursor int64) error {
 	return nil
 }
 
-func (h *hub) add(s *session) {
-	h.mu.Lock()
-	h.sessions[s] = struct{}{}
-	h.mu.Unlock()
-}
-
 func (h *hub) remove(s *session) {
 	h.mu.Lock()
 	delete(h.sessions, s)
 	h.mu.Unlock()
 }
 
-func (h *hub) messageTime(id string) (time.Time, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	t, ok := h.msgTimes[id]
-	return t, ok
-}
-
-func (h *hub) hasMessage(id string) bool {
-	_, ok := h.messageTime(id)
-	return ok
-}
-
-// userMessage is the user message id as last journaled.
-func (h *hub) userMessage(id string) (protocol.Message, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	m, ok := h.users[id]
-	return m, ok
-}
-
-// cancelledHere records that Hermelien cancelled user message id in Hermes's
-// queue.
-func (h *hub) cancelledHere(id string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.cancels[id] = true
-}
-
-// staleWaiting lists agentID's user messages journaled queued or steering
-// whose input id (clientId) is not in listed, leaving out sends still being
-// submitted (Hermes may not list them yet).
-func (h *hub) staleWaiting(agentID string, listed map[string]bool) []protocol.Message {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	var out []protocol.Message
-	for _, m := range h.users {
-		if m.AgentID != agentID || (m.State != protocol.StateQueued && m.State != protocol.StateSteering) || listed[m.ClientID] {
-			continue
-		}
-		if st := h.sends[m.ClientID]; st != nil && st.status == sendSubmitting {
-			continue
-		}
-		out = append(out, m)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
-	return out
-}
-
 // upsertUser journals a translator's events, its user message upserts
 // merged with what is journaled, deciding and appending under one hold of mu
-// (so nothing is journaled between the decision and the append). The
+// (so nothing is journaled between the decision and the append: the index
+// the decision reads changes only by appends). The
 // translator reports every prompt Hermes lists as pending, Hermelien's own
 // sends too, which were journaled (under the same id) before they were
 // submitted: their state changes (queued, steering, started, cancelled) are
 // journaled, repeats are not.
 //
-// A user message the journal lacks is journaled as is. One journaled under
+// A user message the journal lacks is journaled as is. One journaled but no
+// longer indexed (past msgIndex's recent window), one journaled under
 // another id (a transcript copy), one Hermelien cancelled (final, whatever
 // Hermes reports after), or one whose state and steerability are unchanged
 // is dropped. Otherwise the journaled message takes the new state and
@@ -394,7 +222,7 @@ func (h *hub) upsertUser(evs []protocol.Event, sentAt func(id string) (time.Time
 			if v, err := e.Decode(); err == nil {
 				if m, ok := v.(protocol.Message); ok && m.Role == protocol.RoleUser {
 					at, sent := sentAt(m.ID)
-					merged, keep := h.mergeUserLocked(m, at, sent)
+					merged, keep := h.idx.upsertUser(m, at, sent)
 					if !keep {
 						continue
 					}
@@ -408,80 +236,4 @@ func (h *hub) upsertUser(evs []protocol.Event, sentAt func(id string) (time.Time
 		return nil, nil
 	}
 	return h.appendLocked(out...)
-}
-
-// mergeUserLocked decides what of a translator upsert of user message m is
-// journaled (see upsertUser). Callers hold mu.
-func (h *hub) mergeUserLocked(m protocol.Message, sentAt time.Time, sent bool) (protocol.Message, bool) {
-	if m.ClientID != "" {
-		if st := h.sends[m.ClientID]; st != nil && st.messageID != m.ID {
-			return m, false
-		}
-	}
-	j, ok := h.users[m.ID]
-	if !ok {
-		_, known := h.msgTimes[m.ID]
-		return m, !known
-	}
-	if h.cancels[m.ID] || (j.State == m.State && j.CanSteer == m.CanSteer) {
-		return m, false
-	}
-	if sent && m.State == protocol.StateComplete && (j.State == protocol.StateQueued || j.State == protocol.StateSteering) {
-		j.CreatedAt = sentAt
-	}
-	j.State, j.CanSteer = m.State, m.CanSteer
-	return j, true
-}
-
-// journaledAs returns the id of the user message journaled for clientID
-// ("" if none).
-func (h *hub) journaledAs(clientID string) string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if st := h.sends[clientID]; st != nil {
-		return st.messageID
-	}
-	return ""
-}
-
-// claimSend decides what a send frame with clientID does. It returns
-// (state, true) when the caller must journal and submit the message (a new
-// send, or a retry of a failed one), and (state, false) when it is a
-// duplicate that only gets its ack again.
-func (h *hub) claimSend(clientID, messageID string, now time.Time) (sendState, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	st := h.sends[clientID]
-	switch {
-	case st == nil:
-		st = &sendState{status: sendSubmitting, messageID: messageID, createdAt: now}
-		h.sends[clientID] = st
-		return *st, true
-	case st.status == sendFailed:
-		st.status = sendSubmitting
-		return *st, true
-	}
-	return *st, false
-}
-
-// finishSend records the outcome of a submission.
-func (h *hub) finishSend(clientID string, status sendStatus) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if st := h.sends[clientID]; st != nil {
-		st.status = status
-	}
-}
-
-// releaseSend forgets a claim whose message never made it into the journal.
-func (h *hub) releaseSend(clientID string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if st := h.sends[clientID]; st != nil && st.status == sendSubmitting {
-		if _, journaled := h.msgTimes[st.messageID]; journaled {
-			st.status = sendFailed
-		} else {
-			delete(h.sends, clientID)
-		}
-	}
 }

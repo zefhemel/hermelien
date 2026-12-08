@@ -1,0 +1,155 @@
+package server
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"hermelien/internal/protocol"
+	"hermelien/internal/translate"
+)
+
+func userMsg(clientID, state string, at time.Time) protocol.Message {
+	return protocol.Message{
+		ID: translate.UserMessageID(clientID), AgentID: "default", ClientID: clientID,
+		Role: protocol.RoleUser, Text: "text of " + clientID, State: state, CreatedAt: at,
+	}
+}
+
+// Completed sends leave the waiting set, and the send and cancel memories
+// stay bounded.
+func TestIndexForgetsCompletedSends(t *testing.T) {
+	idx := newMsgIndex()
+	base := time.Now().UTC()
+	for i := range 10000 {
+		cid := fmt.Sprintf("c%d", i)
+		at := base.Add(time.Duration(i) * time.Millisecond)
+		st, fresh := idx.claimSend(cid, translate.UserMessageID(cid), at)
+		if !fresh {
+			t.Fatalf("%s: claimed twice", cid)
+		}
+		idx.index(userMsg(cid, protocol.StateQueued, st.createdAt))
+		idx.finishSend(cid, sendDone)
+		idx.index(userMsg(cid, protocol.StateComplete, st.createdAt))
+	}
+	if n := len(idx.users); n != 0 {
+		t.Errorf("%d users still indexed", n)
+	}
+	if n := idx.sends.len(); n != sendMemory {
+		t.Errorf("%d sends remembered, want %d", n, sendMemory)
+	}
+	if n := idx.recent.len(); n != userWindow {
+		t.Errorf("%d recent users, want %d", n, userWindow)
+	}
+	if !idx.hasMessagesFor("default") || idx.hasMessagesFor("other") {
+		t.Error("hasMessagesFor")
+	}
+
+	// A cancel Hermelien made leaves cancels once journaled, and stays final.
+	cid := "cx"
+	idx.index(userMsg(cid, protocol.StateQueued, base))
+	idx.cancelledHere(translate.UserMessageID(cid))
+	idx.index(userMsg(cid, protocol.StateCancelled, base))
+	if n := len(idx.cancels); n != 0 {
+		t.Errorf("%d cancels kept", n)
+	}
+	if _, keep := idx.upsertUser(userMsg(cid, protocol.StateComplete, base), base, true); keep {
+		t.Error("own cancel overridden")
+	}
+}
+
+// The recent window of user messages past waiting keeps the newest
+// userWindow, oldest out first, so SentUserAt answers for recent sends only.
+func TestRecentUserWindowIsCapped(t *testing.T) {
+	idx := newMsgIndex()
+	base := time.Now().UTC()
+	for i := range userWindow + 10 {
+		idx.index(userMsg(fmt.Sprintf("c%d", i), protocol.StateComplete, base.Add(time.Duration(i)*time.Second)))
+	}
+	if n := idx.recent.len(); n != userWindow {
+		t.Fatalf("%d recent users, want %d", n, userWindow)
+	}
+	for i := range 10 {
+		if _, ok := idx.SentUserAt(translate.UserMessageID(fmt.Sprintf("c%d", i))); ok {
+			t.Errorf("c%d still remembered", i)
+		}
+	}
+	last := userWindow + 9
+	if at, ok := idx.SentUserAt(translate.UserMessageID(fmt.Sprintf("c%d", last))); !ok || !at.Equal(base.Add(time.Duration(last)*time.Second)) {
+		t.Errorf("newest: %v %v", at, ok)
+	}
+	// Waiting and cancelled messages were not sent.
+	idx.index(userMsg("w", protocol.StateQueued, base))
+	idx.index(userMsg("x", protocol.StateCancelled, base))
+	for _, cid := range []string{"w", "x"} {
+		if _, ok := idx.SentUserAt(translate.UserMessageID(cid)); ok {
+			t.Errorf("%s counts as sent", cid)
+		}
+	}
+}
+
+// A user message past waiting still takes the translator's later news of it
+// (a reported cancel yields to a start; an idle send turns out queued).
+func TestIndexMergesFromRecentWindow(t *testing.T) {
+	idx := newMsgIndex()
+	at := time.Now().UTC()
+	idx.index(userMsg("a", protocol.StateCancelled, at))
+	m, keep := idx.upsertUser(userMsg("a", protocol.StateComplete, at.Add(time.Hour)), time.Time{}, false)
+	if !keep || m.State != protocol.StateComplete || !m.CreatedAt.Equal(at) {
+		t.Fatalf("cancelled → complete: %+v %v", m, keep)
+	}
+	idx.index(userMsg("b", protocol.StateComplete, at))
+	if _, keep := idx.upsertUser(userMsg("b", protocol.StateQueued, at), time.Time{}, false); !keep {
+		t.Fatal("complete → queued dropped")
+	}
+	if _, keep := idx.upsertUser(userMsg("b", protocol.StateComplete, at), time.Time{}, false); keep {
+		t.Fatal("unchanged upsert kept")
+	}
+}
+
+// Finished reply texts are remembered per agent, the newest replyMemory.
+func TestKnownRepliesAreCapped(t *testing.T) {
+	idx := newMsgIndex()
+	at := time.Now().UTC()
+	for i := range replyMemory + 10 {
+		idx.index(protocol.Message{ID: fmt.Sprintf("a:%d", i), AgentID: "default", Role: protocol.RoleAgent,
+			Text: fmt.Sprintf("reply %d", i), State: protocol.StateComplete, CreatedAt: at})
+	}
+	if n := idx.agentTexts["default"].len(); n != replyMemory {
+		t.Fatalf("%d texts, want %d", n, replyMemory)
+	}
+	if idx.knownReply("default", "reply 0") || !idx.knownReply("default", fmt.Sprintf("reply %d", replyMemory+9)) {
+		t.Error("window")
+	}
+	if idx.knownReply("other", fmt.Sprintf("reply %d", replyMemory+9)) {
+		t.Error("texts leak across agents")
+	}
+}
+
+// A session joins the hub's broadcasts on hello, not on connect.
+func TestSessionWithoutHelloGetsNoBroadcast(t *testing.T) {
+	e := newStubEnv(t, newStubPort(0, time.Now()), nil)
+	c := e.dial()
+	c.send(protocol.PingFrame{})
+	c.until(func(f any) bool { _, ok := f.(protocol.PongFrame); return ok })
+	e.srv.hub.mu.Lock()
+	n := len(e.srv.hub.sessions)
+	e.srv.hub.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d sessions before hello", n)
+	}
+	if _, err := e.srv.hub.append(protocol.AgentStatus("default", "thinking")); err != nil {
+		t.Fatal(err)
+	}
+	c.quiet(200*time.Millisecond, isEvents)
+
+	c.send(protocol.HelloFrame{Cursor: 0})
+	c.until(isEvents)
+	if _, err := e.srv.hub.append(protocol.AgentStatus("default", "")); err != nil {
+		t.Fatal(err)
+	}
+	c.until(func(f any) bool {
+		ef, ok := f.(protocol.EventsFrame)
+		return ok && len(ef.Events) == 1 && ef.Events[0].Type == protocol.TypeAgentStatus
+	})
+}

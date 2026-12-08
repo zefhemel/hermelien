@@ -296,7 +296,7 @@ func (s *Server) handleQueueAction(sess *session, f protocol.QueueActionFrame) {
 		return
 	}
 	admission := a.tr.AdmissionFor(f.MessageID)
-	msg, known := s.hub.userMessage(f.MessageID)
+	msg, known := s.idx.userMessage(f.MessageID)
 	switch {
 	case admission == "" || !known || msg.AgentID != f.AgentID:
 		s.finishAnswerClaim(f.ClientID, "", errCopyBadTask)
@@ -347,12 +347,12 @@ func (s *Server) handleQueueAction(sess *session, f protocol.QueueActionFrame) {
 // turn started).
 func (s *Server) leaveQueue(a *agent, id, state string) {
 	a.commit(s, func(*translate.Translator) []protocol.Event {
-		m, ok := s.hub.userMessage(id)
+		m, ok := s.idx.userMessage(id)
 		if !ok || m.State != protocol.StateQueued {
 			return nil
 		}
 		if state == protocol.StateCancelled {
-			s.hub.cancelledHere(id)
+			s.idx.cancelledHere(id)
 		}
 		m.State, m.CanSteer = state, false
 		return []protocol.Event{protocol.MessageUpserted(m)}
