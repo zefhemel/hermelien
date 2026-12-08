@@ -11,6 +11,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -21,11 +22,13 @@ import (
 	"syscall"
 	"time"
 
+	"hermelien/internal/buildinfo"
 	"hermelien/internal/hermes"
 	"hermelien/internal/hermes/fakegw"
 	"hermelien/internal/journal"
 	"hermelien/internal/protocol"
 	"hermelien/internal/server"
+	"hermelien/web"
 )
 
 // agentID is the only agent M1 talks to.
@@ -48,15 +51,25 @@ func run() error {
 	addr := flag.String("addr", "127.0.0.1:8740", "listen address")
 	hermesBin := flag.String("hermes-bin", defaultHermesBin(home), "hermes CLI binary")
 	dbPath := flag.String("db", filepath.Join(home, ".hermelien", "journal.db"), "journal database")
-	static := flag.String("static", "web/dist", "directory of the built PWA")
+	static := flag.String("static", "", "serve the PWA from this directory (e.g. web/dist) instead of the copy built into the binary")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	qa := flag.Bool("qa", false, "enable QA endpoints (/debug/metrics)")
 	hermesMode := flag.String("hermes", "", `"" for the real install, or "fake:<recording.jsonl>[,<recording.jsonl>…]" to replay recordings`)
 	seed := flag.Int("seed-messages", 0, "journal N synthetic messages (perf tests; --hermes=fake only)")
 	origins := flag.String("allow-origin", "", "comma-separated extra hosts allowed to open /ws cross-origin (e.g. a Vite dev server)")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(buildinfo.String())
+		return nil
+	}
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	slog.SetDefault(log)
+
+	staticFS, staticFrom, err := pickStatic(*static)
+	if err != nil {
+		return err
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -120,7 +133,7 @@ func run() error {
 	}
 	srv := server.New(server.Config{
 		Addr:           *addr,
-		StaticDir:      *static,
+		Static:         staticFS,
 		QA:             *qa,
 		AgentInfo:      map[string]protocol.Agent{agentID: info},
 		AgentAvatars:   avatars,
@@ -134,8 +147,8 @@ func run() error {
 		}
 		log.Info("seeded messages", "n", *seed)
 	}
-	if _, err := os.Stat(*static); err != nil {
-		log.Warn("static directory missing; only the API is served", "dir", *static)
+	if staticFS == nil {
+		log.Warn("no built PWA (not embedded, and no web/dist here); only the API is served")
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -149,7 +162,7 @@ func run() error {
 	hs := &http.Server{Addr: *addr, Handler: srv, ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 1)
 	go func() { errc <- hs.ListenAndServe() }()
-	log.Info("hermelien listening", "addr", "http://"+*addr, "static", *static, "qa", *qa)
+	log.Info("hermelien listening", "addr", "http://"+*addr, "version", buildinfo.Version, "static", staticFrom, "qa", *qa)
 
 	select {
 	case err := <-errc:
@@ -165,6 +178,26 @@ func run() error {
 	<-srvDone
 	<-agentDone
 	return nil
+}
+
+// pickStatic chooses where the PWA is served from: --static if given (read
+// from disk on every request, for development), else the copy embedded in a
+// release build, else ./web/dist when it exists (a dev build run from the
+// repository root).
+func pickStatic(dir string) (fs.FS, string, error) {
+	if dir != "" {
+		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+			return nil, "", fmt.Errorf("--static %s: not a directory", dir)
+		}
+		return os.DirFS(dir), dir, nil
+	}
+	if web.Dist != nil {
+		return web.Dist, "embedded", nil
+	}
+	if fi, err := os.Stat("web/dist"); err == nil && fi.IsDir() {
+		return os.DirFS("web/dist"), "web/dist", nil
+	}
+	return nil, "none", nil
 }
 
 func defaultHermesBin(home string) string {
