@@ -85,7 +85,9 @@ func TestConnCallNotifyServerRequest(t *testing.T) {
 	}
 
 	ready := <-c.Notifications()
-	if ready.Method != "event" || ready.Type != "gateway.ready" {
+	var rp sessionEvent
+	_ = json.Unmarshal(ready.Params, &rp)
+	if ready.Method != "event" || rp.Type != "gateway.ready" {
 		t.Fatalf("first frame = %+v", ready)
 	}
 
@@ -104,7 +106,9 @@ func TestConnCallNotifyServerRequest(t *testing.T) {
 		t.Fatalf("notify: %v", err)
 	}
 	n := <-c.Notifications()
-	if n.Type != "message.delta" || n.SessionID != "s1" || n.Seq != 7 || !strings.Contains(string(n.Payload), "hi") {
+	var np sessionEvent
+	_ = json.Unmarshal(n.Params, &np)
+	if np.Type != "message.delta" || np.SessionID != "s1" || np.Seq != 7 || !strings.Contains(string(np.Payload), "hi") {
 		t.Fatalf("notification = %+v", n)
 	}
 	sr := <-c.ServerRequests()

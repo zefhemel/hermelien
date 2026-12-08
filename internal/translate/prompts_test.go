@@ -3,6 +3,7 @@ package translate
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -38,8 +39,13 @@ func lastPrompts(t *testing.T, events []protocol.Event) map[string]protocol.Prom
 	return out
 }
 
+// ev is the event the agent "default" delivers for a Hermes session event
+// of kind (payload is its raw JSON).
 func ev(kind, adm string, gen int64, payload string) hermes.Event {
-	return hermes.Event{AgentID: "default", Kind: kind, AdmissionID: adm, Generation: gen, Payload: json.RawMessage(payload)}
+	e := hermes.DecodeEvent(json.RawMessage(fmt.Sprintf(`{"type":%q,"admission_id":%q,"execution_generation":%d,"payload":%s}`,
+		kind, adm, gen, payload)))
+	e.AgentID = "default"
+	return e
 }
 
 const approvalReq = `{"kind":"approval","prompt_id":"ap1","execution_generation":7,"command":"rm -rf /tmp/x","description":"recursive delete","choices":["once","deny","session","always"],"timeout_s":300}`
@@ -243,14 +249,14 @@ func TestBatchExpiredUsesCancelReason(t *testing.T) {
 }
 
 func batchRequest() hermes.Event {
-	return hermes.Event{AgentID: "default", Kind: hermes.KindServerRequest, Request: hermes.OpenPrompt{
+	return hermes.Event{AgentID: "default", Body: hermes.PromptOpened{Prompt: hermes.OpenPrompt{
 		ID: "srq-1", Kind: hermes.PromptClarifyBatch, Method: "clarify",
 		Questions: []hermes.BatchQuestion{
 			{QID: "q0", Question: "Pick a colour", Choices: []string{"red (Recommended)", "green"}},
 			{QID: "q1", Question: "Pick fruits", Choices: []string{"apple", "pear", "plum"}, MultiSelect: true},
 			{QID: "q2", Question: "Anything else?"},
 		},
-	}}
+	}}}
 }
 
 // Answers are checked against the prompt and turned into what Hermes takes;
@@ -331,7 +337,7 @@ func TestBeginAnswerQuestions(t *testing.T) {
 		}
 	}
 	// On-computer prompts are never answered here.
-	tr3.Apply(hermes.Event{AgentID: "default", Kind: hermes.KindServerRequest, Request: hermes.OpenPrompt{ID: "srq-s", Kind: hermes.PromptOnComputer, Method: "sudo"}})
+	tr3.Apply(hermes.Event{AgentID: "default", Body: hermes.PromptOpened{Prompt: hermes.OpenPrompt{ID: "srq-s", Kind: hermes.PromptOnComputer, Method: "sudo"}}})
 	if _, err := tr3.BeginAnswer("p:srq-s", "once", nil); !errors.Is(err, ErrInvalidAnswer) {
 		t.Errorf("on computer: %v", err)
 	}
@@ -394,7 +400,7 @@ func TestOnComputerTitles(t *testing.T) {
 		{hermes.OpenPrompt{ID: "op-1", Method: "connection.request", TimeoutS: 600}, "Hermes needs you to connect an account"},
 	} {
 		tc.req.Kind = hermes.PromptOnComputer
-		evs, _ := newTest().Apply(hermes.Event{AgentID: "default", Kind: hermes.KindServerRequest, Request: tc.req})
+		evs, _ := newTest().Apply(hermes.Event{AgentID: "default", Body: hermes.PromptOpened{Prompt: tc.req}})
 		ps := prompts(t, evs)
 		if len(ps) != 1 {
 			t.Fatalf("%s: %+v", tc.req.Method, ps)
@@ -427,7 +433,7 @@ func TestOpenPromptsReconcile(t *testing.T) {
 	tr.Apply(ev("approval.request", "adm", 7, approvalReq))
 	tr.Apply(batchRequest())
 	listed := hermes.OpenPrompt{ID: "ap1", Kind: hermes.PromptApproval, Generation: 7, Command: "rm -rf /tmp/x", Description: "recursive delete", Choices: []string{"once", "deny", "session", "always"}, TimeoutS: 300}
-	evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Prompts: []hermes.OpenPrompt{listed}})
+	evs, _ := tr.Apply(hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Prompts: []hermes.OpenPrompt{listed}}})
 	ps := prompts(t, evs)
 	if len(ps) != 1 || ps[0].ID != "p:srq-1" || ps[0].State != protocol.PromptExpired {
 		t.Fatalf("%+v", ps)
@@ -438,7 +444,7 @@ func TestOpenPromptsReconcile(t *testing.T) {
 
 	// A prompt first seen in the list (missed while away) is shown.
 	tr = newTest()
-	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Prompts: []hermes.OpenPrompt{listed}})
+	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Prompts: []hermes.OpenPrompt{listed}}})
 	if ps := prompts(t, evs); len(ps) != 1 || ps[0].State != protocol.PromptOpen {
 		t.Fatalf("%+v", ps)
 	}
@@ -451,7 +457,7 @@ func TestOpenPromptsReconcile(t *testing.T) {
 	if _, err := tr.BeginAnswer("p:ap1", "once", nil); !errors.Is(err, ErrPromptUnavailable) {
 		t.Errorf("restored: %v", err)
 	}
-	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Prompts: []hermes.OpenPrompt{listed}})
+	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Prompts: []hermes.OpenPrompt{listed}}})
 	if ps := prompts(t, evs); len(ps) != 1 || ps[0].ID != "p:gone" || ps[0].State != protocol.PromptExpired {
 		t.Fatalf("%+v", ps)
 	}

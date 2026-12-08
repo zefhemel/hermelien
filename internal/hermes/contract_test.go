@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,14 +44,11 @@ func waitComplete(t *testing.T, ctx context.Context, a *hermes.Agent, want strin
 			if !ok {
 				t.Fatal("events closed")
 			}
-			if e.Kind != "message.complete" {
+			c, ok := e.Body.(hermes.MessageComplete)
+			if !ok {
 				continue
 			}
-			var pl struct {
-				Text string `json:"text"`
-			}
-			_ = json.Unmarshal(e.Payload, &pl)
-			if strings.Contains(strings.ToLower(pl.Text), want) {
+			if strings.Contains(strings.ToLower(c.Text), want) {
 				return e
 			}
 		case <-ctx.Done():

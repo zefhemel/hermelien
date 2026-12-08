@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
-	"strings"
 	"testing"
 
 	"hermelien/internal/hermes"
@@ -120,7 +119,7 @@ func TestResumeReportsOpenPrompts(t *testing.T) {
 	s := fakegw.New(sessionRecording(t, resume))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	got := collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == hermes.KindOpenPrompts })
+	got := collect(t, ctx, a, is[hermes.ResumeSnapshot])
 	ev := got[len(got)-1]
 	if ev.Generation != 12 {
 		t.Errorf("Generation = %d, want 12", ev.Generation)
@@ -132,8 +131,8 @@ func TestResumeReportsOpenPrompts(t *testing.T) {
 			Choices: []string{"apple (Recommended)", "pear"}, MultiSelect: true, TimeoutS: 90},
 		{ID: "srq-aaaaaaaaaaaa", Kind: hermes.PromptOnComputer, Method: "sudo", Command: "apt install x"},
 	}
-	if !reflect.DeepEqual(ev.Prompts, want) {
-		t.Errorf("Prompts =\n%+v\nwant\n%+v", ev.Prompts, want)
+	if open := ev.Body.(hermes.ResumeSnapshot).Prompts; !reflect.DeepEqual(open, want) {
+		t.Errorf("Prompts =\n%+v\nwant\n%+v", open, want)
 	}
 }
 
@@ -141,9 +140,9 @@ func TestResumeWithNothingOpenStillReports(t *testing.T) {
 	s := fakegw.New(sessionRecording(t, plainResume))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	got := collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == hermes.KindOpenPrompts })
-	if ev := got[len(got)-1]; len(ev.Prompts) != 0 {
-		t.Errorf("Prompts = %+v, want none", ev.Prompts)
+	got := collect(t, ctx, a, is[hermes.ResumeSnapshot])
+	if open := got[len(got)-1].Body.(hermes.ResumeSnapshot).Prompts; len(open) != 0 {
+		t.Errorf("Prompts = %+v, want none", open)
 	}
 }
 
@@ -153,7 +152,7 @@ func TestEventsCarryExecutionGeneration(t *testing.T) {
 	))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	got := collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == "approval.request" })
+	got := collect(t, ctx, a, is[hermes.PromptOpened])
 	if ev := got[len(got)-1]; ev.Generation != 7 || ev.Cursor == "" {
 		t.Errorf("approval.request event = %+v", ev)
 	}
@@ -256,7 +255,7 @@ func TestClarifyAnswerSendsEncodedString(t *testing.T) {
 	))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == "clarify.request" })
+	collect(t, ctx, a, is[hermes.PromptOpened])
 	res, err := a.Answer(ctx, hermes.Answer{PromptID: "q-multi", Kind: hermes.PromptClarify, Generation: 7,
 		Answers: []hermes.ClarifyAnswer{{Choices: []string{"plum"}}}})
 	if err != nil || res != hermes.AnswerResolved {
@@ -288,8 +287,8 @@ func TestClarifyBatchAnswerUsesLock(t *testing.T) {
 	))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	got := collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == hermes.KindServerRequest })
-	req := got[len(got)-1].Request
+	got := collect(t, ctx, a, isServerRequest)
+	req, _ := serverRequest(got[len(got)-1])
 	wantReq := hermes.OpenPrompt{ID: "srq-3bdb3447ebd4", Kind: hermes.PromptClarifyBatch, Method: "clarify", Questions: []hermes.BatchQuestion{
 		{QID: "q0", Question: "Pick a colour", Choices: []string{"red (Recommended)", "green", "blue"}},
 		{QID: "q1", Question: "Pick fruits", Choices: []string{"apple (Recommended)", "pear", "plum"}, MultiSelect: true},
@@ -341,10 +340,10 @@ func TestWindowBridgeRequestsAreNeverAnswered(t *testing.T) {
 	s := fakegw.New(sessionRecording(t, plainResume, frames...))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	got := collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == hermes.KindServerRequest })
+	got := collect(t, ctx, a, isServerRequest)
 	n := 0
 	for _, e := range got {
-		if e.Kind == hermes.KindServerRequest {
+		if isServerRequest(e) {
 			n++
 		}
 	}
@@ -352,7 +351,7 @@ func TestWindowBridgeRequestsAreNeverAnswered(t *testing.T) {
 		t.Errorf("%d server-request events, want 1 (the sudo)", n)
 	}
 	want := hermes.OpenPrompt{ID: "srq-sudo00000000", Kind: hermes.PromptOnComputer, Method: "sudo", Command: "make install"}
-	if req := got[len(got)-1].Request; !reflect.DeepEqual(req, want) {
+	if req, _ := serverRequest(got[len(got)-1]); !reflect.DeepEqual(req, want) {
 		t.Errorf("Request = %+v, want %+v", req, want)
 	}
 	if err := a.RoundTrip(ctx); err != nil {
@@ -375,17 +374,18 @@ func TestOnComputerRequestKinds(t *testing.T) {
 	defer s.Close()
 	a, ctx := startAgent(t, s)
 	got := collect(t, ctx, a, func(e hermes.Event) bool {
-		return e.Kind == hermes.KindServerRequest && e.Request.ID == "srq-last00000000"
+		req, ok := serverRequest(e)
+		return ok && req.ID == "srq-last00000000"
 	})
 	var methods []string
 	for _, e := range got {
-		if e.Kind == hermes.KindServerRequest {
-			if e.Request.Kind != hermes.PromptOnComputer {
-				t.Errorf("%s: kind %q", e.Request.Method, e.Request.Kind)
+		if req, ok := serverRequest(e); ok {
+			if req.Kind != hermes.PromptOnComputer {
+				t.Errorf("%s: kind %q", req.Method, req.Kind)
 			}
-			methods = append(methods, e.Request.Method)
-			if e.Request.Method == "secret" && e.Request.EnvVar != "OPENAI_API_KEY" {
-				t.Errorf("secret env var %q", e.Request.EnvVar)
+			methods = append(methods, req.Method)
+			if req.Method == "secret" && req.EnvVar != "OPENAI_API_KEY" {
+				t.Errorf("secret env var %q", req.EnvVar)
 			}
 		}
 	}
@@ -403,7 +403,7 @@ func TestServerRequestsAreDrained(t *testing.T) {
 	s := fakegw.New(sessionRecording(t, plainResume, frames...))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == hermes.KindServerRequest })
+	collect(t, ctx, a, isServerRequest)
 	if n := a.PendingServerRequests(); n != 0 {
 		t.Errorf("%d server requests still queued after processing", n)
 	}
@@ -423,13 +423,13 @@ func TestCancelledRequestIsNotReported(t *testing.T) {
 	))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == "message.start" })
+	collect(t, ctx, a, is[hermes.MessageStart])
 	if err := a.RoundTrip(ctx); err != nil {
 		t.Fatal(err)
 	}
-	got := collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == hermes.KindServerRequest })
-	if id := got[len(got)-1].Request.ID; id != "srq-next00000000" {
-		t.Errorf("reported %s; the cancelled request must be dropped", id)
+	got := collect(t, ctx, a, isServerRequest)
+	if req, _ := serverRequest(got[len(got)-1]); req.ID != "srq-next00000000" {
+		t.Errorf("reported %s; the cancelled request must be dropped", req.ID)
 	}
 }
 
@@ -442,25 +442,22 @@ func TestApprovalRecordingRoundTrip(t *testing.T) {
 	if _, err := a.Submit(ctx, "probe", "99be1797481b835067d3f86ab8c3336a"); err != nil {
 		t.Fatal(err)
 	}
-	got := collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == "approval.request" })
+	got := collect(t, ctx, a, is[hermes.PromptOpened])
 	ev := got[len(got)-1]
-	var pl struct {
-		PromptID string `json:"prompt_id"`
-	}
-	_ = json.Unmarshal(ev.Payload, &pl)
-	if ev.Generation == 0 || pl.PromptID == "" {
+	pl := ev.Body.(hermes.PromptOpened).Prompt
+	if ev.Generation == 0 || pl.ID == "" || pl.Kind != hermes.PromptApproval {
 		t.Fatalf("approval.request = %+v", ev)
 	}
-	res, err := a.Answer(ctx, hermes.Answer{PromptID: pl.PromptID, Kind: hermes.PromptApproval, Generation: ev.Generation, Choice: "once"})
+	res, err := a.Answer(ctx, hermes.Answer{PromptID: pl.ID, Kind: hermes.PromptApproval, Generation: ev.Generation, Choice: "once"})
 	if err != nil || res != hermes.AnswerResolved {
 		t.Fatalf("Answer = %q, %v", res, err)
 	}
-	got = collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == "message.complete" })
-	if kinds := strings.Join(kinds(got), ","); !strings.Contains(kinds, "approval.settled") {
-		t.Errorf("no approval.settled before completion: %s", kinds)
+	got = collect(t, ctx, a, is[hermes.MessageComplete])
+	if !closedBefore(got, pl.ID, hermes.CloseSettled) {
+		t.Errorf("no approval.settled before completion: %v", kinds(got))
 	}
 	// A late tap after the turn ended.
-	res, err = a.Answer(ctx, hermes.Answer{PromptID: pl.PromptID, Kind: hermes.PromptApproval, Generation: ev.Generation, Choice: "once"})
+	res, err = a.Answer(ctx, hermes.Answer{PromptID: pl.ID, Kind: hermes.PromptApproval, Generation: ev.Generation, Choice: "once"})
 	if err != nil || res != hermes.AnswerExpired {
 		t.Errorf("late Answer = %q, %v; want expired", res, err)
 	}
@@ -473,8 +470,8 @@ func TestClarifyBatchRecordingRoundTrip(t *testing.T) {
 	if _, err := a.Submit(ctx, "probe", "d9fdf308d7c536a9a35ad2af7b4712a1"); err != nil {
 		t.Fatal(err)
 	}
-	got := collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == hermes.KindServerRequest })
-	req := got[len(got)-1].Request
+	got := collect(t, ctx, a, isServerRequest)
+	req, _ := serverRequest(got[len(got)-1])
 	if req.Kind != hermes.PromptClarifyBatch || len(req.Questions) != 2 || !req.Questions[1].MultiSelect {
 		t.Fatalf("Request = %+v", req)
 	}
@@ -485,12 +482,27 @@ func TestClarifyBatchRecordingRoundTrip(t *testing.T) {
 	if err != nil || res != hermes.AnswerResolved {
 		t.Fatalf("Answer = %q, %v", res, err)
 	}
-	got = collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == "message.complete" })
-	if kinds := strings.Join(kinds(got), ","); !strings.Contains(kinds, "request.cancel") {
-		t.Errorf("no request.cancel before completion: %s", kinds)
+	got = collect(t, ctx, a, is[hermes.MessageComplete])
+	if !closedBefore(got, req.ID, hermes.CloseResolved) {
+		t.Errorf("no request.cancel before completion: %v", kinds(got))
 	}
 	locks := requests(s, "clarify.lock")
 	if len(locks) != 2 || paramsOf(t, locks[1])["answer"] != `["apple","plum"]` {
 		t.Errorf("clarify.lock = %v", locks)
 	}
+}
+
+func isServerRequest(e hermes.Event) bool {
+	_, ok := serverRequest(e)
+	return ok
+}
+
+// closedBefore reports whether es close the prompt id for reason.
+func closedBefore(es []hermes.Event, id, reason string) bool {
+	for _, e := range es {
+		if c, ok := e.Body.(hermes.PromptClosed); ok && c.ID == id && c.Reason == reason {
+			return true
+		}
+	}
+	return false
 }

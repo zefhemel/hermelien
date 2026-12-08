@@ -11,42 +11,18 @@ import (
 	"time"
 )
 
-// KindResync is a synthetic Event kind (it is not a Hermes event): the agent
-// could not replay everything that happened while it was disconnected (the
-// session's replay ring moved on, its replay epoch changed, or the Bot Chat
-// itself changed). Events may be missing; consumers should reconcile with
-// History. A resync event has no Cursor and no Payload.
-const KindResync = "hermelien.resync"
-
 // Event is one Hermes session event of an agent's Bot Chat, delivered in
-// order and at most once (deduplicated by Cursor across reconnects).
+// order and at most once (deduplicated by Cursor across reconnects), or a
+// synthetic one (ResumeSnapshot, Resync, a server request's PromptOpened).
 type Event struct {
 	AgentID string
-	// Kind is the Hermes event name (the "type" of the JSON-RPC "event"
-	// notification), e.g. "message.delta", or KindResync.
-	Kind string
-	// Cursor is the replay position "<replay_epoch>:<seq>"; opaque to callers.
+	// Cursor is the replay position "<replay_epoch>:<seq>"; opaque to callers
+	// ("" for synthetic events).
 	Cursor string
 	// AdmissionID ties the event to the prompt submission that caused it.
 	AdmissionID string
-	// Payload is the event's raw payload.
-	Payload json.RawMessage
 	// Generation is the turn's execution_generation (0 when the event has none).
 	Generation int64
-	// Prompts lists every open prompt (KindOpenPrompts only).
-	Prompts []OpenPrompt
-	// Request is the server request to show (KindServerRequest only).
-	Request OpenPrompt
-
-	// The session's state at a resume (KindOpenPrompts only). Gap is set
-	// when events may be missing before it: the first resume since the
-	// agent started (nothing replays what happened while it was down) or
-	// one after a resync. Running and Pending say which turns the session
-	// still runs or queues; a consumer reconciles the rest with History.
-	Gap     bool
-	Running bool
-	Pending []PendingAdmission
-
 	// Body is what the event says (see EventBody).
 	Body EventBody
 }
@@ -261,12 +237,12 @@ func (a *Agent) serve(ctx context.Context, c *Conn) bool {
 			}
 			continue
 		}
-		if f.Method != "event" || f.SessionID == "" || f.SessionID != a.BotChatID() {
-			continue // gateway.ready, global sessions.changed, other sessions
+		if f.Method != "event" {
+			continue
 		}
 		var ev sessionEvent
-		if json.Unmarshal(f.Params, &ev) != nil {
-			continue
+		if json.Unmarshal(f.Params, &ev) != nil || ev.SessionID == "" || ev.SessionID != a.BotChatID() {
+			continue // gateway.ready, global sessions.changed, other sessions
 		}
 		if ev.Seq > a.lastSeq+1 && a.lastSeq > 0 && (ev.ReplayEpoch == "" || ev.ReplayEpoch == a.epoch) &&
 			time.Since(a.lastFill) > time.Second {
@@ -378,8 +354,7 @@ func (a *Agent) setup(ctx context.Context, c *Conn) error {
 		}
 	}
 	a.emit(ctx, Event{
-		AgentID: a.id, Kind: KindOpenPrompts, Generation: jsonInt(res.ExecutionGeneration), Prompts: open,
-		Gap: a.gap, Running: res.Running, Pending: pending,
+		AgentID: a.id, Generation: jsonInt(res.ExecutionGeneration),
 		Body: ResumeSnapshot{Prompts: open, Gap: a.gap, Running: res.Running, Pending: pending},
 	})
 	a.gap = false
@@ -450,7 +425,7 @@ func (a *Agent) replay(ctx context.Context, c *Conn, gapFill bool) error {
 				}
 				if p, ok := promptFromRequest(or.ID, or.Method, or.Params); ok {
 					a.rememberQuestions(p)
-					a.emit(ctx, Event{AgentID: a.id, Kind: KindServerRequest, Request: p, Body: PromptOpened{Prompt: p}})
+					a.emit(ctx, Event{AgentID: a.id, Body: PromptOpened{Prompt: p}})
 				}
 			}
 			gapFill = false // once per gap
@@ -462,12 +437,12 @@ func (a *Agent) replay(ctx context.Context, c *Conn, gapFill bool) error {
 	return nil
 }
 
-// resync emits KindResync and moves the cursor to (epoch, seq). An empty
+// resync emits Resync and moves the cursor to (epoch, seq). An empty
 // epoch means "take the position from the next resume".
 func (a *Agent) resync(ctx context.Context, epoch string, seq int64) {
 	a.epoch, a.lastSeq = epoch, seq
 	a.gap = true
-	a.emit(ctx, Event{AgentID: a.id, Kind: KindResync, Body: Resync{}})
+	a.emit(ctx, Event{AgentID: a.id, Body: Resync{}})
 }
 
 // deliver emits ev unless it was already delivered. It reports whether it
@@ -476,7 +451,8 @@ func (a *Agent) deliver(ctx context.Context, ev sessionEvent) bool {
 	if ev.Type == "" || (ev.SessionID != "" && ev.SessionID != a.BotChatID()) {
 		return false
 	}
-	a.noteControl(ev)
+	e := decodeEvent(ev)
+	a.noteControl(ev.Type, e)
 	cursor := ""
 	if ev.Seq > 0 {
 		if ev.ReplayEpoch != "" && a.epoch != "" && ev.ReplayEpoch != a.epoch {
@@ -493,8 +469,7 @@ func (a *Agent) deliver(ctx context.Context, ev sessionEvent) bool {
 		a.lastSeq = ev.Seq
 		cursor = a.epoch + ":" + strconv.FormatInt(ev.Seq, 10)
 	}
-	e := decodeEvent(ev)
-	e.AgentID, e.Kind, e.Cursor, e.Payload = a.id, ev.Type, cursor, ev.Payload
+	e.AgentID, e.Cursor = a.id, cursor
 	a.emit(ctx, e)
 	return true
 }

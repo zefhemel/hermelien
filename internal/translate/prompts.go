@@ -1,7 +1,6 @@
 package translate
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -77,157 +76,69 @@ type promptEntry struct {
 
 func (pe *promptEntry) open() bool { return pe.p.State == protocol.PromptOpen }
 
-// applyPrompt handles the prompt events of Apply (t.mu held).
-func (t *Translator) applyPrompt(e hermes.Event) []protocol.Event {
-	switch e.Kind {
-	case "approval.request", "clarify.request":
-		src, ok := controlPrompt(e)
-		if !ok {
-			return nil
-		}
-		return t.addPrompt(src, MessageIDForAdmission(e.AdmissionID), e.AdmissionID != "")
+// openPrompt shows a prompt Hermes opened (t.mu held). A prompt of a turn
+// (it has an admission) belongs to that turn's message, and a control
+// without one to none; server and connection requests without one belong to
+// the turn in progress.
+func (t *Translator) openPrompt(e hermes.Event, src hermes.OpenPrompt) []protocol.Event {
+	switch {
+	case src.ID == "":
+		return nil
+	case e.AdmissionID != "":
+		return t.addPrompt(src, MessageIDForAdmission(e.AdmissionID), true)
+	case src.Kind == hermes.PromptApproval || src.Kind == hermes.PromptClarify:
+		return t.addPrompt(src, "", false)
+	}
+	return t.addPrompt(src, t.activeMessage(), true)
+}
 
-	case hermes.KindServerRequest:
-		if e.Request.ID == "" {
-			return nil
-		}
-		return t.addPrompt(e.Request, t.activeMessage(), true)
-
-	case "connection.request":
-		var pl struct {
-			OpID           string      `json:"op_id"`
-			TimeoutSeconds json.Number `json:"timeout_seconds"`
-		}
-		if json.Unmarshal(e.Payload, &pl) != nil || pl.OpID == "" {
-			return nil
-		}
-		timeout, _ := pl.TimeoutSeconds.Float64()
-		src := hermes.OpenPrompt{ID: pl.OpID, Kind: hermes.PromptOnComputer, Method: "connection.request", TimeoutS: int(timeout)}
-		msg := t.activeMessage()
-		if e.AdmissionID != "" {
-			msg = MessageIDForAdmission(e.AdmissionID)
-		}
-		return t.addPrompt(src, msg, true)
-
-	case "approval.settled", "clarify.settled":
-		var pl struct {
-			PromptID string `json:"prompt_id"`
-		}
-		if json.Unmarshal(e.Payload, &pl) != nil || pl.PromptID == "" {
-			return nil
-		}
-		pe := t.prompts[PromptID(pl.PromptID)]
-		if pe == nil || !pe.open() {
-			return nil
-		}
-		state := protocol.PromptAnsweredElsewhere
+// promptClosed closes a prompt Hermes no longer has open (t.mu held).
+func (t *Translator) promptClosed(c hermes.PromptClosed) []protocol.Event {
+	pe := t.prompts[PromptID(c.ID)]
+	if pe == nil || !pe.open() {
+		return nil
+	}
+	state := cancelState(c.Reason)
+	if c.Reason == hermes.CloseSettled {
+		state = protocol.PromptAnsweredElsewhere
 		if pe.p.ExpiresAt != nil && !t.now().Before(pe.p.ExpiresAt.Add(-settleSlack)) {
 			state = protocol.PromptExpired
 		}
-		return t.closePrompt(pe, state)
-
-	case "request.cancel":
-		var pl struct {
-			ID     string `json:"id"`
-			Reason string `json:"reason"`
-		}
-		if json.Unmarshal(e.Payload, &pl) != nil || pl.ID == "" {
-			return nil
-		}
-		pe := t.prompts[PromptID(pl.ID)]
-		if pe == nil || !pe.open() {
-			return nil
-		}
-		return t.closePrompt(pe, cancelState(pl.Reason))
-
-	case "connection.update":
-		var pl struct {
-			OpID      string `json:"op_id"`
-			Settled   bool   `json:"settled"`
-			SettledBy string `json:"settled_by"`
-		}
-		if json.Unmarshal(e.Payload, &pl) != nil || pl.OpID == "" || !pl.Settled {
-			return nil
-		}
-		pe := t.prompts[PromptID(pl.OpID)]
-		if pe == nil || !pe.open() {
-			return nil
-		}
-		state := protocol.PromptAnsweredElsewhere
-		switch pl.SettledBy {
-		case "deadline":
-			state = protocol.PromptExpired
-		case "interrupt":
-			state = protocol.PromptCancelled
-		}
-		return t.closePrompt(pe, state)
-
-	case hermes.KindOpenPrompts:
-		// The list is complete: what is open here but not listed has ended
-		// while we weren't looking (the wait timed out, or it was answered
-		// and its turn moved on). Listed prompts are (re)known, not duplicated.
-		listed := map[string]bool{}
-		var events []protocol.Event
-		for _, src := range e.Prompts {
-			if src.ID == "" {
-				continue
-			}
-			listed[PromptID(src.ID)] = true
-			events = append(events, t.addPrompt(src, t.activeMessage(), true)...)
-		}
-		for _, id := range t.openPromptIDs() {
-			if !listed[id] {
-				events = append(events, t.closePrompt(t.prompts[id], protocol.PromptExpired)...)
-			}
-		}
-		return events
 	}
-	return nil
+	return t.closePrompt(pe, state)
 }
 
-// cancelState maps a request.cancel reason.
+// resumePrompts follows a resume's list of open prompts (t.mu held). The
+// list is complete: what is open here but not listed has ended while we
+// weren't looking (the wait timed out, or it was answered and its turn moved
+// on). Listed prompts are (re)known, not duplicated.
+func (t *Translator) resumePrompts(open []hermes.OpenPrompt) []protocol.Event {
+	listed := map[string]bool{}
+	var events []protocol.Event
+	for _, src := range open {
+		if src.ID == "" {
+			continue
+		}
+		listed[PromptID(src.ID)] = true
+		events = append(events, t.addPrompt(src, t.activeMessage(), true)...)
+	}
+	for _, id := range t.openPromptIDs() {
+		if !listed[id] {
+			events = append(events, t.closePrompt(t.prompts[id], protocol.PromptExpired)...)
+		}
+	}
+	return events
+}
+
+// cancelState maps the reason a prompt closed (hermes.PromptClosed).
 func cancelState(reason string) string {
 	switch reason {
-	case "resolved":
+	case hermes.CloseResolved:
 		return protocol.PromptAnsweredElsewhere
-	case "timeout":
+	case hermes.CloseTimeout:
 		return protocol.PromptExpired
 	}
 	return protocol.PromptCancelled // interrupted, shutdown, session_closed, anything new
-}
-
-// controlPayload is an approval.request / clarify.request payload.
-type controlPayload struct {
-	Kind        string          `json:"kind"`
-	PromptID    string          `json:"prompt_id"`
-	Generation  json.Number     `json:"execution_generation"`
-	Command     string          `json:"command"`
-	Description string          `json:"description"`
-	Choices     []string        `json:"choices"`
-	TimeoutS    json.Number     `json:"timeout_s"`
-	Question    string          `json:"question"`
-	MultiSelect bool            `json:"multi_select"`
-	Edit        json.RawMessage `json:"edit"`
-}
-
-func controlPrompt(e hermes.Event) (hermes.OpenPrompt, bool) {
-	var pl controlPayload
-	if json.Unmarshal(e.Payload, &pl) != nil || pl.PromptID == "" {
-		return hermes.OpenPrompt{}, false
-	}
-	gen := e.Generation
-	if gen == 0 {
-		gen, _ = pl.Generation.Int64()
-	}
-	timeout, _ := pl.TimeoutS.Float64()
-	src := hermes.OpenPrompt{ID: pl.PromptID, Generation: gen, TimeoutS: int(timeout), Choices: pl.Choices}
-	switch e.Kind {
-	case "approval.request":
-		src.Kind, src.Command, src.Description = hermes.PromptApproval, pl.Command, pl.Description
-	default:
-		src.Kind, src.Question, src.MultiSelect = hermes.PromptClarify, pl.Question, pl.MultiSelect
-	}
-	return src, true
 }
 
 // activeMessage is the message of the turn in progress ("" if none): server

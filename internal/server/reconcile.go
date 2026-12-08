@@ -20,12 +20,12 @@ type gap struct {
 	open []translate.OpenTurn
 	// resumed: the session's state at the resume after the gap (nil for a
 	// resync without a resume).
-	resumed *hermes.Event
+	resumed *hermes.ResumeSnapshot
 }
 
 // gapAt captures the replies streaming at a gap; call it from pump, before
 // later events close them.
-func gapAt(a *agent, resumed *hermes.Event) gap {
+func gapAt(a *agent, resumed *hermes.ResumeSnapshot) gap {
 	return gap{open: a.tr.OpenTurns(), resumed: resumed}
 }
 

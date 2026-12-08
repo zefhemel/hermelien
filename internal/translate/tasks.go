@@ -1,7 +1,6 @@
 package translate
 
 import (
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -17,8 +16,7 @@ import (
 // (subagent.*), commands started in the background (a terminal call with
 // background:true), and a turn's checklist (todo.updated). Hermes wakes the
 // agent with a new turn when background work finishes; that turn's
-// message.start (display_kind process_complete / async_delegation_complete)
-// ends the task.
+// message.start (a hermes.WakeUp) ends the task.
 
 // Task id schemes: "t:" + subagent id, "t:" + process id ("proc_…"),
 // "t:turn:" + admission id, "t:" + delegation id (a finished delegation seen
@@ -87,38 +85,13 @@ func (t *Translator) TaskTarget(taskID string) (TaskTarget, bool) {
 	return tg, true
 }
 
-type subagentPayload struct {
-	SubagentID   string `json:"subagent_id"`
-	Goal         string `json:"goal"`
-	DelegationID string `json:"delegation_id"`
-	ToolName     string `json:"tool_name"`
-	ToolPreview  string `json:"tool_preview"`
-	Text         string `json:"text"`
-	Status       string `json:"status"`
-	Summary      string `json:"summary"`
-}
-
-type todoPayload struct {
-	Todos []struct {
-		ID      string `json:"id"`
-		Content string `json:"content"`
-		Status  string `json:"status"`
-	} `json:"todos"`
-}
-
-// applyTask handles subagent.* and todo.updated (t.mu held).
-func (t *Translator) applyTask(e hermes.Event) []protocol.Event {
-	if e.Kind == "todo.updated" {
-		return t.applyTodos(e)
-	}
-	var p subagentPayload
-	if json.Unmarshal(e.Payload, &p) != nil || p.SubagentID == "" {
-		return nil
-	}
-	id := taskPrefix + p.SubagentID
+// applySubagent follows a delegated subagent of the turn admissionID (t.mu
+// held).
+func (t *Translator) applySubagent(admissionID string, p hermes.SubagentEvent) []protocol.Event {
+	id := taskPrefix + p.ID
 	te := t.tasks[id]
-	switch e.Kind {
-	case "subagent.spawn_requested", "subagent.start":
+	switch p.Phase {
+	case hermes.SubagentStarted:
 		if te != nil {
 			if te.delegation == "" {
 				te.delegation = p.DelegationID
@@ -132,13 +105,13 @@ func (t *Translator) applyTask(e hermes.Event) []protocol.Event {
 		return t.addTask(&taskEntry{
 			t: protocol.Task{
 				ID: id, Kind: protocol.TaskSubagent, Title: title,
-				CanSteer: true, CanStop: true, MessageID: t.messageFor(e.AdmissionID),
+				CanSteer: true, CanStop: true, MessageID: t.messageFor(admissionID),
 			},
-			target:     TaskTarget{Kind: protocol.TaskSubagent, HermesID: p.SubagentID},
+			target:     TaskTarget{Kind: protocol.TaskSubagent, HermesID: p.ID},
 			delegation: p.DelegationID,
 		})
 
-	case "subagent.tool":
+	case hermes.SubagentTool:
 		if te == nil || !te.running() {
 			return nil
 		}
@@ -149,14 +122,14 @@ func (t *Translator) applyTask(e hermes.Event) []protocol.Event {
 			detail = p.Text
 		}
 		te.t.Steps = append(te.t.Steps, protocol.Step{
-			ID:     p.SubagentID + ":" + strconv.Itoa(te.steps),
+			ID:     p.ID + ":" + strconv.Itoa(te.steps),
 			Tool:   p.ToolName,
 			Detail: shortDetail(detail),
 			State:  protocol.StepRunning,
 		})
 		return []protocol.Event{protocol.TaskUpserted(te.snapshot())}
 
-	case "subagent.complete":
+	case hermes.SubagentComplete:
 		if te == nil || !te.running() {
 			return nil
 		}
@@ -177,9 +150,8 @@ func (t *Translator) applyTask(e hermes.Event) []protocol.Event {
 }
 
 // applyTodos makes a turn's checklist its task's steps.
-func (t *Translator) applyTodos(e hermes.Event) []protocol.Event {
-	var p todoPayload
-	if e.AdmissionID == "" || t.finished[e.AdmissionID] || json.Unmarshal(e.Payload, &p) != nil {
+func (t *Translator) applyTodos(e hermes.Event, p hermes.TodoList) []protocol.Event {
+	if e.AdmissionID == "" || t.finished[e.AdmissionID] {
 		return nil
 	}
 	steps := []protocol.Step{}
@@ -231,38 +203,13 @@ func (t *Translator) endTurnTask(admissionID string, failed bool) []protocol.Eve
 	return t.endTask(te, state, "")
 }
 
-type terminalPayload struct {
-	Name string `json:"name"`
-	Args struct {
-		Background bool   `json:"background"`
-		Command    string `json:"command"`
-	} `json:"args"`
-	Result json.RawMessage `json:"result"`
-}
-
 // processStarted makes a task of a command the terminal tool started in the
-// background (its result names the process).
-func (t *Translator) processStarted(admissionID string, payload json.RawMessage) []protocol.Event {
-	var p terminalPayload
-	if json.Unmarshal(payload, &p) != nil || p.Name != "terminal" || !p.Args.Background {
+// background.
+func (t *Translator) processStarted(admissionID string, p hermes.BackgroundStarted) []protocol.Event {
+	if t.tasks[taskPrefix+p.ProcID] != nil {
 		return nil
 	}
-	// The result is a JSON object, usually sent as a string.
-	raw := p.Result
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		raw = json.RawMessage(s)
-	}
-	var res struct {
-		SessionID string `json:"session_id"`
-	}
-	if json.Unmarshal(raw, &res) != nil || !strings.HasPrefix(res.SessionID, "proc_") {
-		return nil
-	}
-	if t.tasks[taskPrefix+res.SessionID] != nil {
-		return nil
-	}
-	return t.addTask(newProcessTask(res.SessionID, p.Args.Command, t.messageFor(admissionID)))
+	return t.addTask(newProcessTask(p.ProcID, p.Command, t.messageFor(admissionID)))
 }
 
 func newProcessTask(procID, command, messageID string) *taskEntry {
@@ -277,38 +224,19 @@ func newProcessTask(procID, command, messageID string) *taskEntry {
 	}
 }
 
-var (
-	procIDPattern     = regexp.MustCompile(`\bproc_[0-9a-f]+\b`)
-	delegationPattern = regexp.MustCompile(`\bdeleg_[0-9a-f]+\b`)
-	exitCodePattern   = regexp.MustCompile(`exit code (-?\d+)`)
-	// "Subagent Task Completed: <goal>" / "Subagent Task Interrupted: <goal>".
-	delegationTextPattern = regexp.MustCompile(`(?s)^\s*Subagent Task (\w+):\s*(.*)$`)
-)
-
-type wakePayload struct {
-	DisplayKind string `json:"display_kind"`
-	DisplayText string `json:"display_text"`
-	Text        string `json:"text"`
-}
-
 // wakeUp ends the background work a wake-up turn reports (or records it as
 // finished when it was never seen running).
-func (t *Translator) wakeUp(admissionID string, payload json.RawMessage) []protocol.Event {
-	var p wakePayload
-	if json.Unmarshal(payload, &p) != nil {
-		return nil
-	}
+func (t *Translator) wakeUp(admissionID string, w hermes.WakeUp) []protocol.Event {
 	msg := MessageIDForAdmission(admissionID)
-	switch p.DisplayKind {
-	case "process_complete":
-		command := strings.TrimSpace(strings.TrimPrefix(p.DisplayText, "Background Process Finished:"))
+	switch {
+	case w.Process != nil:
+		command := w.Process.Command
 		state, summary := protocol.TaskDone, summaryFinished
-		if m := exitCodePattern.FindStringSubmatch(p.Text); m != nil && m[1] != "0" {
-			code, _ := strconv.Atoi(m[1])
-			state, summary = protocol.TaskFailed, fmt.Sprintf(summaryExitFormat, code)
+		if code := w.Process.ExitCode; code != nil && *code != 0 {
+			state, summary = protocol.TaskFailed, fmt.Sprintf(summaryExitFormat, *code)
 		}
 		var te *taskEntry
-		procID := procIDPattern.FindString(p.Text)
+		procID := w.Process.ProcID
 		if procID != "" {
 			te = t.tasks[taskPrefix+procID]
 		} else {
@@ -331,18 +259,15 @@ func (t *Translator) wakeUp(admissionID string, payload json.RawMessage) []proto
 		}
 		return t.endTask(te, state, summary)
 
-	case "async_delegation_complete":
-		outcome, goal := "", p.DisplayText
-		if m := delegationTextPattern.FindStringSubmatch(p.DisplayText); m != nil {
-			outcome, goal = m[1], m[2]
-		}
+	case w.Delegation != nil:
+		goal := w.Delegation.Text
 		end := func(te *taskEntry) []protocol.Event {
-			if outcome == "Interrupted" {
+			if w.Delegation.Status == "Interrupted" {
 				return t.endTask(te, protocol.TaskCancelled, "")
 			}
 			return t.endTask(te, protocol.TaskDone, finishedSummary(te))
 		}
-		deleg := delegationPattern.FindString(p.Text)
+		deleg := w.Delegation.ID
 		var events []protocol.Event
 		known := false
 		for _, id := range t.taskOrder {

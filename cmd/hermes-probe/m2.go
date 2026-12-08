@@ -95,17 +95,17 @@ func (p *probe) runTurn(ctx context.Context, s *session, text string, extra map[
 			if !ok {
 				return "", fmt.Errorf("connection closed before message.complete")
 			}
-			if f.SessionID == s.id && f.Seq > s.lastSeq {
-				s.lastSeq = f.Seq
+			if eventOf(f).SessionID == s.id && eventOf(f).Seq > s.lastSeq {
+				s.lastSeq = eventOf(f).Seq
 			}
 			if h.event != nil {
 				h.event(f)
 			}
-			if f.Type == "message.complete" && f.SessionID == s.id && (admissionOf(f) == "" || admissionOf(f) == sub.AdmissionID) {
+			if eventOf(f).Type == "message.complete" && eventOf(f).SessionID == s.id && (admissionOf(f) == "" || admissionOf(f) == sub.AdmissionID) {
 				var pl struct {
 					Text any `json:"text"`
 				}
-				_ = json.Unmarshal(f.Payload, &pl)
+				_ = json.Unmarshal(eventOf(f).Payload, &pl)
 				return fmt.Sprint(pl.Text), nil
 			}
 		case f, ok := <-reqs:
@@ -126,6 +126,23 @@ func (p *probe) runTurn(ctx context.Context, s *session, text string, extra map[
 
 // admissionOf returns the event's admission_id, or "" when it has none (then
 // any message.complete for the session ends the turn).
+// frameEvent is the session event an "event" notification carries (zero for
+// other frames).
+type frameEvent struct {
+	Type      string          `json:"type"`
+	SessionID string          `json:"session_id"`
+	Seq       int64           `json:"seq"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+func eventOf(f hermes.Frame) frameEvent {
+	var e frameEvent
+	if f.Method == "event" {
+		_ = json.Unmarshal(f.Params, &e)
+	}
+	return e
+}
+
 func admissionOf(f hermes.Frame) string {
 	var p struct {
 		AdmissionID string `json:"admission_id"`
@@ -196,12 +213,12 @@ func (p *probe) approval(ctx context.Context, manual bool) error {
 	var answered []map[string]any
 	reply, err := p.runTurn(ctx, s, approvalProbePrompt, nil, turnHandler{
 		event: func(f hermes.Frame) {
-			if f.Type != "approval.request" || f.SessionID != s.id {
+			if eventOf(f).Type != "approval.request" || eventOf(f).SessionID != s.id {
 				return
 			}
 			cards++
 			var pl controlPayload
-			_ = json.Unmarshal(f.Payload, &pl)
+			_ = json.Unmarshal(eventOf(f).Payload, &pl)
 			choice := "once"
 			if !strings.Contains(pl.Command, approvalProbeDir) {
 				choice = "deny" // not the probe's command: never allow it
@@ -263,11 +280,11 @@ func (p *probe) clarify(ctx context.Context, batch bool) error {
 	}
 	reply, err := p.runTurn(ctx, s, clarifyProbePrompt, extra, turnHandler{
 		event: func(f hermes.Frame) {
-			if f.Type != "clarify.request" || f.SessionID != s.id {
+			if eventOf(f).Type != "clarify.request" || eventOf(f).SessionID != s.id {
 				return
 			}
 			var pl controlPayload
-			_ = json.Unmarshal(f.Payload, &pl)
+			_ = json.Unmarshal(eventOf(f).Payload, &pl)
 			answer := clarifyAnswer(pl.Question, pl.Choices, pl.MultiSelect)
 			log.Printf("clarify.request %q %v multi=%v; answering %s", pl.Question, pl.Choices, pl.MultiSelect, answer)
 			out, err := p.call(ctx, c, "clarify.respond", map[string]any{
@@ -353,7 +370,7 @@ func (p *probe) subagent(ctx context.Context) error {
 	}
 	reply, err := p.runTurn(ctx, s, subagentProbePrompt, nil, turnHandler{
 		event: func(f hermes.Frame) {
-			if !listed && strings.HasPrefix(f.Type, "subagent.") && f.Type != "subagent.complete" {
+			if !listed && strings.HasPrefix(eventOf(f).Type, "subagent.") && eventOf(f).Type != "subagent.complete" {
 				listed = true
 				list("running")
 			}
@@ -366,7 +383,7 @@ func (p *probe) subagent(ctx context.Context) error {
 	// delegate may run the subagent in the background: then Hermes wakes the
 	// agent with a new turn (display_kind async_delegation_complete).
 	woke, err := p.waitWake(ctx, s, 120*time.Second, func(f hermes.Frame) {
-		if !listed && strings.HasPrefix(f.Type, "subagent.") && f.Type != "subagent.complete" {
+		if !listed && strings.HasPrefix(eventOf(f).Type, "subagent.") && eventOf(f).Type != "subagent.complete" {
 			listed = true
 			list("running")
 		}
@@ -427,10 +444,10 @@ func (p *probe) waitWake(ctx context.Context, s *session, d time.Duration, on fu
 			if on != nil {
 				on(f)
 			}
-			if f.SessionID == s.id && f.Type == "message.start" {
-				log.Printf("message.start after the turn: %.300s", f.Payload)
+			if eventOf(f).SessionID == s.id && eventOf(f).Type == "message.start" {
+				log.Printf("message.start after the turn: %.300s", eventOf(f).Payload)
 			}
-			if f.SessionID == s.id && f.Type == "message.complete" {
+			if eventOf(f).SessionID == s.id && eventOf(f).Type == "message.complete" {
 				return true, nil
 			}
 		case f, ok := <-s.c.ServerRequests():

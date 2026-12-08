@@ -43,7 +43,7 @@ func TestSubagentsFromRecording(t *testing.T) {
 
 	// Finished subagents leave the list.
 	collect(t, ctx, a, func(e hermes.Event) bool {
-		return e.Kind == "message.complete" && e.AdmissionID == "25abdc2132254d88b1c4a62102c83e42"
+		return is[hermes.MessageComplete](e) && e.AdmissionID == "25abdc2132254d88b1c4a62102c83e42"
 	})
 	subs, err = a.Subagents(ctx)
 	if err != nil || len(subs) != 0 {
@@ -58,7 +58,7 @@ func TestProcessesFromRecording(t *testing.T) {
 	if _, err := a.Submit(ctx, "probe", "e454a5b57dd55e9ef225ee860ed2f4b0"); err != nil {
 		t.Fatal(err)
 	}
-	collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == "message.complete" })
+	collect(t, ctx, a, is[hermes.MessageComplete])
 	procs, err := a.Processes(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +70,7 @@ func TestProcessesFromRecording(t *testing.T) {
 		t.Fatalf("Processes = %+v, want [%+v]", procs, want)
 	}
 
-	collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == "message.complete" })
+	collect(t, ctx, a, is[hermes.MessageComplete])
 	procs, err = a.Processes(ctx)
 	if err != nil || len(procs) != 1 {
 		t.Fatalf("Processes after exit = %+v, %v", procs, err)

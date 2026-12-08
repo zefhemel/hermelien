@@ -75,8 +75,8 @@ type MessageComplete struct {
 	// Text is the reply's final text ("" keeps what streamed). For a turn
 	// that did not complete it is the partial text Hermes kept, if any.
 	Text string
-	// Partial: the turn did not complete; Text is what it wrote before it
-	// ended.
+	// Partial: the turn did not complete (it failed, or was cancelled or
+	// steered); Text is what it wrote before it ended.
 	Partial bool
 }
 
@@ -141,7 +141,9 @@ type Todo struct {
 }
 
 // PromptOpened: a prompt is open (approval.request, clarify.request,
-// connection.request, or a server request the translator should show).
+// connection.request, or a server request the translator should show; a
+// server request's event is synthetic, without Cursor, and the request may
+// also appear in a later ResumeSnapshot with the same ID).
 type PromptOpened struct{ Prompt OpenPrompt }
 
 // Reasons a prompt closed (PromptClosed.Reason). Other request.cancel

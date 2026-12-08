@@ -259,8 +259,8 @@ func (p *probe) connect(ctx context.Context) (*hermes.Conn, error) {
 	}
 	select {
 	case f := <-c.Notifications():
-		if f.Type != "gateway.ready" {
-			return nil, fmt.Errorf("first frame was %s/%s, want gateway.ready", f.Method, f.Type)
+		if eventOf(f).Type != "gateway.ready" {
+			return nil, fmt.Errorf("first frame was %s/%s, want gateway.ready", f.Method, eventOf(f).Type)
 		}
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -394,14 +394,14 @@ func (p *probe) waitComplete(ctx context.Context, s *session) (string, error) {
 			if !ok {
 				return "", errors.New("connection closed before message.complete")
 			}
-			if f.SessionID == s.id && f.Seq > s.lastSeq {
-				s.lastSeq = f.Seq
+			if eventOf(f).SessionID == s.id && eventOf(f).Seq > s.lastSeq {
+				s.lastSeq = eventOf(f).Seq
 			}
-			if f.Type == "message.complete" && f.SessionID == s.id {
+			if eventOf(f).Type == "message.complete" && eventOf(f).SessionID == s.id {
 				var pl struct {
 					Text any `json:"text"`
 				}
-				_ = json.Unmarshal(f.Payload, &pl)
+				_ = json.Unmarshal(eventOf(f).Payload, &pl)
 				return fmt.Sprint(pl.Text), nil
 			}
 		case <-ctx.Done():
@@ -584,8 +584,8 @@ func drain(ctx context.Context, c *hermes.Conn, d time.Duration, s *session) {
 			if !ok {
 				return
 			}
-			if s != nil && f.SessionID == s.id && f.Seq > s.lastSeq {
-				s.lastSeq = f.Seq
+			if s != nil && eventOf(f).SessionID == s.id && eventOf(f).Seq > s.lastSeq {
+				s.lastSeq = eventOf(f).Seq
 			}
 		case <-t.C:
 			return

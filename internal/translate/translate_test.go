@@ -38,9 +38,9 @@ func newTest() *Translator {
 // events without a session are left out, as the Agent leaves them out of a
 // Bot Chat stream (global ones pass through but carry no cursor; the
 // translator ignores them anyway, see TestTranslateUnknownEventIgnored).
-// A batch "clarify" server request becomes a hermes.KindServerRequest event,
-// as the Agent reports it.
-func recordedEvents(t *testing.T, name string) []hermes.Event {
+// A batch "clarify" server request becomes a hermes.PromptOpened, as the
+// Agent reports it. Each event keeps its Hermes kind for the golden files.
+func recordedEvents(t *testing.T, name string) []recorded {
 	t.Helper()
 	rectest.Need(t, filepath.Join(recDir, name))
 	f, err := os.Open(filepath.Join(recDir, name))
@@ -49,17 +49,18 @@ func recordedEvents(t *testing.T, name string) []hermes.Event {
 	}
 	defer f.Close()
 	type params struct {
-		Type        string          `json:"type"`
-		SessionID   string          `json:"session_id"`
-		Seq         int64           `json:"seq"`
-		ReplayEpoch string          `json:"replay_epoch"`
-		AdmissionID string          `json:"admission_id"`
-		Generation  int64           `json:"execution_generation"`
-		Payload     json.RawMessage `json:"payload"`
+		Type        string `json:"type"`
+		SessionID   string `json:"session_id"`
+		Seq         int64  `json:"seq"`
+		ReplayEpoch string `json:"replay_epoch"`
 	}
-	var out []hermes.Event
+	var out []recorded
 	seen := map[string]bool{}
-	add := func(p params) {
+	add := func(raw json.RawMessage) {
+		var p params
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.Fatal(err)
+		}
 		if p.SessionID == "" || p.Seq == 0 {
 			return
 		}
@@ -68,7 +69,9 @@ func recordedEvents(t *testing.T, name string) []hermes.Event {
 			return
 		}
 		seen[cursor] = true
-		out = append(out, hermes.Event{AgentID: "default", Kind: p.Type, Cursor: cursor, AdmissionID: p.AdmissionID, Generation: p.Generation, Payload: p.Payload})
+		e := hermes.DecodeEvent(raw)
+		e.AgentID, e.Cursor = "default", cursor
+		out = append(out, recorded{kind: p.Type, Event: e})
 	}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
@@ -89,19 +92,15 @@ func recordedEvents(t *testing.T, name string) []hermes.Event {
 			continue
 		}
 		if rec.Frame.Method == "event" {
-			var p params
-			if err := json.Unmarshal(rec.Frame.Params, &p); err != nil {
-				t.Fatal(err)
-			}
-			add(p)
+			add(rec.Frame.Params)
 			continue
 		}
 		if rec.Frame.Method == "clarify" {
-			out = append(out, recordedBatch(t, rec.Frame.ID, rec.Frame.Params))
+			out = append(out, recorded{kind: "hermelien.server_request", Event: recordedBatch(t, rec.Frame.ID, rec.Frame.Params)})
 			continue
 		}
 		var since struct {
-			Events []params `json:"events"`
+			Events []json.RawMessage `json:"events"`
 		}
 		if json.Unmarshal(rec.Frame.Result, &since) == nil {
 			for _, p := range since.Events {
@@ -141,7 +140,14 @@ func recordedBatch(t *testing.T, rawID, params json.RawMessage) hermes.Event {
 	for _, q := range pl.Questions {
 		req.Questions = append(req.Questions, hermes.BatchQuestion{QID: q.QID, Question: q.Question, Choices: q.Choices, MultiSelect: q.MultiSelect})
 	}
-	return hermes.Event{AgentID: "default", Kind: hermes.KindServerRequest, Request: req}
+	return hermes.Event{AgentID: "default", Body: hermes.PromptOpened{Prompt: req}}
+}
+
+// recorded is a recorded event and its Hermes kind (the golden files name
+// it; a server request is "hermelien.server_request").
+type recorded struct {
+	kind string
+	hermes.Event
 }
 
 type goldenStep struct {
@@ -151,13 +157,13 @@ type goldenStep struct {
 	Live   []protocol.Live  `json:"live,omitempty"`
 }
 
-func run(tr *Translator, evs []hermes.Event) (steps []goldenStep, events []protocol.Event, live []protocol.Live) {
+func run(tr *Translator, evs []recorded) (steps []goldenStep, events []protocol.Event, live []protocol.Live) {
 	for _, e := range evs {
-		es, ls := tr.Apply(e)
+		es, ls := tr.Apply(e.Event)
 		events = append(events, es...)
 		live = append(live, ls...)
 		if len(es) > 0 || len(ls) > 0 {
-			steps = append(steps, goldenStep{Kind: e.Kind, Cursor: e.Cursor, Events: es, Live: ls})
+			steps = append(steps, goldenStep{Kind: e.kind, Cursor: e.Cursor, Events: es, Live: ls})
 		}
 	}
 	return
@@ -343,24 +349,24 @@ func TestTranslateDuplicateEventsAreIdempotent(t *testing.T) {
 func TestTranslateUnknownEventIgnored(t *testing.T) {
 	tr := newTest()
 	for _, e := range []hermes.Event{
-		{AgentID: "default", Kind: "something.new", Cursor: "e:1", Payload: json.RawMessage(`{"x":1}`)},
-		{AgentID: "default", Kind: "sessions.changed", Payload: json.RawMessage(`{}`)},
-		{AgentID: "default", Kind: "thinking.delta", Cursor: "e:2", Payload: json.RawMessage(`{"text":"(¬_¬) reasoning..."}`)},
-		{AgentID: "default", Kind: hermes.KindResync},
-		{AgentID: "default", Kind: "message.delta", Cursor: "e:3", Payload: json.RawMessage(`not json`)},
-		{AgentID: "default", Kind: "message.complete", Cursor: "e:4", Payload: nil},
-		{AgentID: "default", Kind: "session.info", Cursor: "e:5", Payload: json.RawMessage(`[]`)},
+		ev("something.new", "", 0, `{"x":1}`),
+		ev("sessions.changed", "", 0, `{}`),
+		ev("thinking.delta", "", 0, `{"text":"(¬_¬) reasoning..."}`),
+		{AgentID: "default", Body: hermes.Resync{}},
+		ev("message.delta", "", 0, `not json`),
+		ev("message.complete", "", 0, `null`),
+		ev("session.info", "", 0, `[]`),
 	} {
 		evs, live := tr.Apply(e)
 		if len(evs) != 0 || len(live) != 0 {
-			t.Errorf("%s: got %v %v, want nothing", e.Kind, evs, live)
+			t.Errorf("%#v: got %v %v, want nothing", e.Body, evs, live)
 		}
 	}
 }
 
 func delta(adm, text string, segment, offset int) hermes.Event {
 	p, _ := json.Marshal(map[string]any{"text": text, "segment": segment, "offset": offset, "turn_id": "t"})
-	return hermes.Event{AgentID: "default", Kind: "message.delta", AdmissionID: adm, Payload: p}
+	return ev("message.delta", adm, 0, string(p))
 }
 
 // A re-sent chunk (offset already applied within its segment) is dropped or
@@ -369,7 +375,7 @@ func TestTranslateResentChunkIsTrimmed(t *testing.T) {
 	tr := newTest()
 	var live []protocol.Live
 	for _, e := range []hermes.Event{
-		{AgentID: "default", Kind: "message.start", AdmissionID: "A", Payload: json.RawMessage(`{}`)},
+		ev("message.start", "A", 0, `{}`),
 		delta("A", "héllo 🦦", 0, 0),
 		delta("A", "🦦 there", 0, 6), // overlaps the otter (2 UTF-16 units)
 		delta("A", " there", 0, 8),  // fully re-sent
@@ -391,10 +397,9 @@ func TestTranslateSegmentsAndFailure(t *testing.T) {
 	var live []protocol.Live
 	for _, e := range []hermes.Event{
 		delta("B", "Let me check.", 0, 0), // no message.start: joined mid-turn
-		{AgentID: "default", Kind: "message.delta", AdmissionID: "B", Payload: json.RawMessage(`{"text":null,"segment":0}`)},
+		ev("message.delta", "B", 0, `{"text":null,"segment":0}`),
 		delta("B", "Done", 1, 0),
-		{AgentID: "default", Kind: "message.complete", AdmissionID: "B", Payload: json.RawMessage(
-			`{"text":null,"error":"provider exploded: HTTP 500 /v1/responses","status":"error","outcome":"failed"}`)},
+		ev("message.complete", "B", 0, `{"text":null,"error":"provider exploded: HTTP 500 /v1/responses","status":"error","outcome":"failed"}`),
 	} {
 		es, ls := tr.Apply(e)
 		events = append(events, es...)
@@ -423,17 +428,16 @@ func TestTranslateSegmentsAndFailure(t *testing.T) {
 // that never completed (interrupted, crashed), is closed as failed.
 func TestTranslateAbandonedTurnFails(t *testing.T) {
 	tr := newTest()
-	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "C", Payload: json.RawMessage(`{}`)})
+	tr.Apply(ev("message.start", "C", 0, `{}`))
 	// A partial session.info (no running/pending) says nothing.
-	if evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: "session.info", Payload: json.RawMessage(`{"title":"Bot Chat"}`)}); len(evs) != 0 {
+	if evs, _ := tr.Apply(ev("session.info", "", 0, `{"title":"Bot Chat"}`)); len(evs) != 0 {
 		t.Errorf("partial session.info produced %v", evs)
 	}
 	// Still pending: not abandoned.
-	if evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: "session.info", Payload: json.RawMessage(
-		`{"running":false,"pending":[{"admission_id":"C","status":"queued"}]}`)}); len(evs) != 0 {
+	if evs, _ := tr.Apply(ev("session.info", "", 0, `{"running":false,"pending":[{"admission_id":"C","status":"queued"}]}`)); len(evs) != 0 {
 		t.Errorf("pending turn closed: %v", evs)
 	}
-	evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: "session.info", Payload: json.RawMessage(`{"running":false,"pending":[]}`)})
+	evs, _ := tr.Apply(ev("session.info", "", 0, `{"running":false,"pending":[]}`))
 	msgs := messages(t, evs)
 	if len(msgs) != 1 || msgs[0].State != protocol.StateFailed || msgs[0].ID != MessageIDForAdmission("C") {
 		t.Fatalf("got %+v", msgs)
@@ -485,8 +489,7 @@ func TestFromHistory(t *testing.T) {
 func TestTranslateOtherClientsPromptBecomesUserMessage(t *testing.T) {
 	tr := newTest()
 	info := func(running bool, pending string) hermes.Event {
-		return hermes.Event{AgentID: "default", Kind: "session.info", Payload: json.RawMessage(
-			fmt.Sprintf(`{"running":%v,"pending":[%s]}`, running, pending))}
+		return ev("session.info", "", 0, fmt.Sprintf(`{"running":%v,"pending":[%s]}`, running, pending))
 	}
 	queued := `{"admission_id":"D","input_id":"desk-1","status":"queued","automation":false,"display_kind":null,"text":"What's the weather?"}`
 	wake := `{"admission_id":"W","input_id":"wake-1","status":"queued","automation":true,"display_kind":"process_complete","text":"[process finished]"}`
@@ -518,9 +521,9 @@ func TestTranslateOtherClientsPromptBecomesUserMessage(t *testing.T) {
 // no longer runs fails.
 func TestTranslateSettleAndAbandonOpenTurns(t *testing.T) {
 	tr := newTest()
-	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "E", Payload: json.RawMessage(`{}`)})
+	tr.Apply(ev("message.start", "E", 0, `{}`))
 	tr.Apply(delta("E", "Half a rep", 0, 0))
-	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "F", Payload: json.RawMessage(`{}`)})
+	tr.Apply(ev("message.start", "F", 0, `{}`))
 	open := tr.OpenTurns()
 	if len(open) != 2 || open[0].AdmissionID != "E" || open[0].Text != "Half a rep" || !open[0].CreatedAt.Equal(fixedNow) {
 		t.Fatalf("open turns %+v", open)
@@ -550,8 +553,7 @@ func TestTranslateSettleAndAbandonOpenTurns(t *testing.T) {
 // Waiting messages (Hermes's prompt queue). Rows as session.info lists them.
 
 func pendingInfo(running bool, rows ...string) hermes.Event {
-	return hermes.Event{AgentID: "default", Kind: "session.info", Payload: json.RawMessage(
-		fmt.Sprintf(`{"running":%v,"pending":[%s]}`, running, strings.Join(rows, ",")))}
+	return ev("session.info", "", 0, fmt.Sprintf(`{"running":%v,"pending":[%s]}`, running, strings.Join(rows, ",")))
 }
 
 func pendingRow(adm, input, status string, steering bool, controls, text string) string {
@@ -609,7 +611,7 @@ func TestIdleQueuedIsNotWaiting(t *testing.T) {
 	if evs, _ := tr.Apply(pendingInfo(false, pendingRow("X1", "x", "queued", false, `"steer"`, "hi"))); len(evs) != 0 {
 		t.Fatalf("idle queued row produced %v", evs)
 	}
-	evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "X1", Payload: json.RawMessage(`{}`)})
+	evs, _ := tr.Apply(ev("message.start", "X1", 0, `{}`))
 	if m := oneUserMessage(t, evs); m.ID != UserMessageID("x") || m.State != protocol.StateComplete || m.Text != "hi" || m.CanSteer {
 		t.Fatalf("started %+v", m)
 	}
@@ -630,7 +632,7 @@ func TestIdleQueuedIsNotWaiting(t *testing.T) {
 	// Another turn starts first: then it really waits.
 	tr = newTest()
 	tr.Apply(pendingInfo(false, pendingRow("Z1", "z", "queued", false, `"steer"`, "later")))
-	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "R", Payload: json.RawMessage(`{}`)})
+	tr.Apply(ev("message.start", "R", 0, `{}`))
 	evs, _ = tr.Apply(pendingInfo(true, runningRow, pendingRow("Z1", "z", "queued", false, `"steer"`, "later")))
 	var z []protocol.Message
 	for _, m := range messages(t, evs) {
@@ -643,7 +645,7 @@ func TestIdleQueuedIsNotWaiting(t *testing.T) {
 	}
 	// Even listed as queued while idle, with a reply open it waits.
 	tr = newTest()
-	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "R", Payload: json.RawMessage(`{}`)})
+	tr.Apply(ev("message.start", "R", 0, `{}`))
 	evs, _ = tr.Apply(pendingInfo(false, pendingRow("Z1", "z", "queued", false, `"steer"`, "later")))
 	if m := oneUserMessage(t, evs); m.State != protocol.StateQueued {
 		t.Errorf("queued with a reply open %+v", m)
@@ -656,11 +658,11 @@ func TestQueuedStartsAsBubble(t *testing.T) {
 	tr.Apply(pendingInfo(true, runningRow, pendingRow("X1", "x", "queued", false, `"steer"`, "Actually, April")))
 	// The running turn ends, then the queued admission starts (the order of
 	// queue.jsonl).
-	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "R", Payload: json.RawMessage(`{"text":"done","outcome":"completed"}`)})
+	tr.Apply(ev("message.complete", "R", 0, `{"text":"done","outcome":"completed"}`))
 	if evs, _ := tr.Apply(pendingInfo(false, pendingRow("X1", "x", "queued", false, `"steer"`, "Actually, April"))); len(evs) != 0 {
 		t.Errorf("still queued produced %v", evs)
 	}
-	evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "X1", Payload: json.RawMessage(`{}`)})
+	evs, _ := tr.Apply(ev("message.start", "X1", 0, `{}`))
 	m := oneUserMessage(t, evs)
 	if m.ID != UserMessageID("x") || m.State != protocol.StateComplete || m.CanSteer || !m.CreatedAt.Equal(fixedNow) {
 		t.Fatalf("started message %+v", m)
@@ -700,8 +702,7 @@ func TestQueuedGoneWithoutStart(t *testing.T) {
 	if m := oneUserMessage(t, evs); m.ID != UserMessageID("y") || m.State != protocol.StateCancelled {
 		t.Fatalf("cancelled %+v", m)
 	}
-	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "Y1",
-		Payload: json.RawMessage(`{"admission_id":"Y1","text":"","content":"","outcome":"cancelled"}`)})
+	evs, _ = tr.Apply(ev("message.complete", "Y1", 0, `{"admission_id":"Y1","text":"","content":"","outcome":"cancelled"}`))
 	if len(evs) != 0 {
 		t.Errorf("cancelled admission's completion produced %v", evs)
 	}
@@ -711,8 +712,7 @@ func TestQueuedGoneWithoutStart(t *testing.T) {
 	if m := oneUserMessage(t, evs); m.ID != UserMessageID("x") || m.State != protocol.StateComplete {
 		t.Fatalf("consumed steer %+v", m)
 	}
-	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "X1",
-		Payload: json.RawMessage(`{"admission_id":"X1","text":"","content":"","outcome":"steered"}`)})
+	evs, _ = tr.Apply(ev("message.complete", "X1", 0, `{"admission_id":"X1","text":"","content":"","outcome":"steered"}`))
 	if len(evs) != 0 {
 		t.Errorf("steered admission's completion produced %v", evs)
 	}
@@ -722,20 +722,18 @@ func TestQueuedGoneWithoutStart(t *testing.T) {
 // too; neither opens a reply nor ends the running one.
 func TestQueueCompletionSettlesWaitingMessage(t *testing.T) {
 	tr := newTest()
-	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "R", Payload: json.RawMessage(`{}`)})
+	tr.Apply(ev("message.start", "R", 0, `{}`))
 	tr.Apply(pendingInfo(true, runningRow,
 		pendingRow("X1", "x", "queued", false, `"steer"`, "one"),
 		pendingRow("Y1", "y", "started", true, ``, "two")))
-	evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "X1",
-		Payload: json.RawMessage(`{"admission_id":"X1","text":"","content":"","outcome":"cancelled"}`)})
+	evs, _ := tr.Apply(ev("message.complete", "X1", 0, `{"admission_id":"X1","text":"","content":"","outcome":"cancelled"}`))
 	if m := oneUserMessage(t, evs); m.ID != UserMessageID("x") || m.State != protocol.StateCancelled {
 		t.Fatalf("cancelled %+v", m)
 	}
 	if len(agentMessages(t, evs)) != 0 || len(statuses(t, evs)) != 0 {
 		t.Errorf("cancel completion touched the reply: %v", evs)
 	}
-	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "Y1",
-		Payload: json.RawMessage(`{"admission_id":"Y1","text":"","content":"","outcome":"steered"}`)})
+	evs, _ = tr.Apply(ev("message.complete", "Y1", 0, `{"admission_id":"Y1","text":"","content":"","outcome":"steered"}`))
 	if m := oneUserMessage(t, evs); m.ID != UserMessageID("y") || m.State != protocol.StateComplete {
 		t.Fatalf("steered %+v", m)
 	}
@@ -746,8 +744,7 @@ func TestQueueCompletionSettlesWaitingMessage(t *testing.T) {
 		t.Errorf("open turns %+v, want the running one", open)
 	}
 	// An unknown admission's queue completion: nothing at all.
-	if evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "Z1",
-		Payload: json.RawMessage(`{"admission_id":"Z1","text":"","content":"","outcome":"cancelled"}`)}); len(evs) != 0 {
+	if evs, _ := tr.Apply(ev("message.complete", "Z1", 0, `{"admission_id":"Z1","text":"","content":"","outcome":"cancelled"}`)); len(evs) != 0 {
 		t.Errorf("unknown queue completion produced %v", evs)
 	}
 }
@@ -767,7 +764,7 @@ func TestResumePendingRebuildsWaiting(t *testing.T) {
 	if !reflect.DeepEqual(pending[1], want) || !pending[3].Automation || pending[3].DisplayKind != "process_complete" {
 		t.Fatalf("decoded pending %+v", pending)
 	}
-	resume := hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Running: true, Pending: pending}
+	resume := hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Running: true, Pending: pending}}
 	tr := newTest()
 	evs, _ := tr.Apply(resume)
 	var got []string
@@ -785,7 +782,7 @@ func TestResumePendingRebuildsWaiting(t *testing.T) {
 	}
 	// A later resume without them: gone while we looked away. After a gap
 	// we cannot tell whether they ran, so they show as sent.
-	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Gap: true})
+	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Gap: true}})
 	got = nil
 	for _, m := range messages(t, evs) {
 		got = append(got, fmt.Sprintf("%s %s", m.ID, m.State))
@@ -851,7 +848,7 @@ func TestSentWaitingMessageTakesItsSendTime(t *testing.T) {
 	tr := newTest()
 	clock := fixedNow
 	tr.now = func() time.Time { return clock }
-	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "R", Payload: json.RawMessage(`{}`)})
+	tr.Apply(ev("message.start", "R", 0, `{}`))
 	tr.Apply(pendingInfo(true, runningRow,
 		pendingRow("X1", "x", "queued", false, `"steer"`, "one"),
 		pendingRow("Y1", "y", "queued", false, `"steer"`, "two")))
@@ -866,9 +863,9 @@ func TestSentWaitingMessageTakesItsSendTime(t *testing.T) {
 	}
 
 	// R ends; x starts later: it takes its start time, and its reply opens after it.
-	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "R", Payload: json.RawMessage(`{"text":"done","outcome":"completed"}`)})
+	tr.Apply(ev("message.complete", "R", 0, `{"text":"done","outcome":"completed"}`))
 	clock = fixedNow.Add(30 * time.Second)
-	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "X1", Payload: json.RawMessage(`{}`)})
+	evs, _ = tr.Apply(ev("message.start", "X1", 0, `{}`))
 	m := oneUserMessage(t, evs)
 	reply := agentMessages(t, evs)
 	if m.State != protocol.StateComplete || !m.CreatedAt.Equal(clock) || len(reply) != 1 || reply[0].CreatedAt.Before(m.CreatedAt) {
@@ -895,7 +892,7 @@ func TestGapCompletedWaitingKeepsItsTime(t *testing.T) {
 	tr.now = func() time.Time { return clock }
 	tr.Apply(pendingInfo(true, runningRow, pendingRow("X1", "x", "queued", false, `"steer"`, "one")))
 	clock = fixedNow.Add(time.Hour)
-	evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Gap: true})
+	evs, _ := tr.Apply(hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Gap: true}})
 	if m := oneUserMessage(t, evs); m.State != protocol.StateComplete || !m.CreatedAt.Equal(fixedNow) {
 		t.Fatalf("after the gap %+v, want complete at %v", m, fixedNow)
 	}
@@ -908,8 +905,7 @@ func TestGapCompletedWaitingKeepsItsTime(t *testing.T) {
 	tr.now = func() time.Time { return clock }
 	tr.Apply(pendingInfo(true, runningRow, pendingRow("Y1", "y", "queued", false, `"steer"`, "two")))
 	clock = fixedNow.Add(time.Hour)
-	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Gap: true, Running: true,
-		Pending: []hermes.PendingAdmission{{AdmissionID: "Y1", InputID: "y", Status: "started", Text: "two"}}})
+	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Gap: true, Running: true, Pending: []hermes.PendingAdmission{{AdmissionID: "Y1", InputID: "y", Status: "started", Text: "two"}}}})
 	if m := oneUserMessage(t, evs); m.State != protocol.StateComplete || !m.CreatedAt.Equal(fixedNow) {
 		t.Fatalf("started after a gap %+v", m)
 	}
@@ -932,7 +928,7 @@ func TestListedStartedIsSentNow(t *testing.T) {
 	}
 	// Its message.start then changes nothing, and the reply opens after it.
 	clock = fixedNow.Add(2 * time.Minute)
-	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "X1", Payload: json.RawMessage(`{}`)})
+	evs, _ = tr.Apply(ev("message.start", "X1", 0, `{}`))
 	for _, m := range messages(t, evs) {
 		if m.Role == protocol.RoleUser {
 			t.Errorf("start upserted the user message again: %+v", m)
@@ -956,8 +952,7 @@ func TestCancelledCompletionOfUnseenTurnEndsIt(t *testing.T) {
 	// Shown busy (as when a status was set before this translator's turn
 	// tracking lost the turn).
 	tr.status = StatusThinking
-	evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "R", Generation: 7,
-		Payload: json.RawMessage(`{"text":"","outcome":"cancelled","status":"interrupted"}`)})
+	evs, _ := tr.Apply(ev("message.complete", "R", 7, `{"text":"","outcome":"cancelled","status":"interrupted"}`))
 	if got := statuses(t, evs); len(got) == 0 || got[len(got)-1] != StatusIdle {
 		t.Fatalf("statuses %q, want idle at the end (events %v)", got, evs)
 	}
@@ -971,10 +966,9 @@ func TestCancelledCompletionOfUnseenTurnEndsIt(t *testing.T) {
 	// A queued row's cancel (no execution generation) while a turn runs:
 	// only the row is settled, the turn goes on.
 	tr = newTest()
-	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "R", Payload: json.RawMessage(`{}`)})
+	tr.Apply(ev("message.start", "R", 0, `{}`))
 	tr.Apply(pendingInfo(true, runningRow, pendingRow("X1", "x", "queued", false, `"steer"`, "one")))
-	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "X1",
-		Payload: json.RawMessage(`{"admission_id":"X1","text":"","content":"","outcome":"cancelled"}`)})
+	evs, _ = tr.Apply(ev("message.complete", "X1", 0, `{"admission_id":"X1","text":"","content":"","outcome":"cancelled"}`))
 	if m := oneUserMessage(t, evs); m.State != protocol.StateCancelled {
 		t.Fatalf("cancelled row %+v", m)
 	}

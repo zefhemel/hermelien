@@ -51,8 +51,8 @@ func (a *agent) apply(s *Server, ev hermes.Event) {
 	if _, err := s.hub.upsertUser(evs, a.tr.SentAt); err != nil {
 		s.log.Error("journal append failed", "agent", a.id, "err", err)
 	}
-	if ev.Kind == hermes.KindOpenPrompts && ev.Gap {
-		a.journal(s, s.settleStaleWaiting(a.id, ev.Pending))
+	if r, ok := ev.Body.(hermes.ResumeSnapshot); ok && r.Gap {
+		a.journal(s, s.settleStaleWaiting(a.id, r.Pending))
 	}
 	for _, l := range live {
 		s.hub.live(l)

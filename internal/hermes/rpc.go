@@ -14,21 +14,15 @@ import (
 // Frame is one inbound JSON-RPC frame that is not a response to our own call:
 // either a notification or a server→client request.
 //
-// Hermes sends every notification as JSON-RPC method "event" with
-// params {type, session_id, seq, payload}; Type/SessionID/Seq/Payload are
-// decoded from those params for convenience (empty for other methods).
-// Server→client requests (approval, clarify, …) carry a string ID and their
-// own method name.
+// Hermes sends every notification as JSON-RPC method "event" with params
+// {type, session_id, seq, payload, …} (see DecodeEvent). Server→client
+// requests (approval, clarify, …) carry a string ID and their own method
+// name.
 type Frame struct {
 	Method string
 	ID     json.RawMessage
 	Params json.RawMessage
 	Raw    json.RawMessage
-
-	Type      string
-	SessionID string
-	Seq       int64
-	Payload   json.RawMessage
 }
 
 // RPCError is a JSON-RPC error answer from the gateway.
@@ -220,13 +214,6 @@ type envelope struct {
 	Error  *RPCError       `json:"error"`
 }
 
-type eventParams struct {
-	Type      string          `json:"type"`
-	SessionID string          `json:"session_id"`
-	Seq       int64           `json:"seq"`
-	Payload   json.RawMessage `json:"payload"`
-}
-
 func (c *Conn) readLoop(ctx context.Context) {
 	var readErr error
 	defer func() {
@@ -269,16 +256,9 @@ func (c *Conn) readLoop(ctx context.Context) {
 				}
 			}
 		case env.Method != "" && hasID:
-			c.sreqs.push(Frame{Method: env.Method, ID: env.ID, Params: env.Params, Raw: raw, SessionID: sessionIDOf(env.Params)})
+			c.sreqs.push(Frame{Method: env.Method, ID: env.ID, Params: env.Params, Raw: raw})
 		case env.Method != "":
-			f := Frame{Method: env.Method, Params: env.Params, Raw: raw}
-			if env.Method == "event" {
-				var ep eventParams
-				if json.Unmarshal(env.Params, &ep) == nil {
-					f.Type, f.SessionID, f.Seq, f.Payload = ep.Type, ep.SessionID, ep.Seq, ep.Payload
-				}
-			}
-			c.notif.push(f)
+			c.notif.push(Frame{Method: env.Method, Params: env.Params, Raw: raw})
 		}
 	}
 }

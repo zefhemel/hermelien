@@ -78,13 +78,13 @@ func newQueueWatch(s *session) *queueWatch {
 
 // see records one notification and logs the queue-relevant ones.
 func (w *queueWatch) see(f hermes.Frame) {
-	if f.SessionID != w.s.id {
+	if eventOf(f).SessionID != w.s.id {
 		return
 	}
-	if f.Seq > w.s.lastSeq {
-		w.s.lastSeq = f.Seq
+	if eventOf(f).Seq > w.s.lastSeq {
+		w.s.lastSeq = eventOf(f).Seq
 	}
-	switch f.Type {
+	switch eventOf(f).Type {
 	case "tool.start":
 		w.toolStart = true
 	case "session.info":
@@ -92,23 +92,23 @@ func (w *queueWatch) see(f hermes.Frame) {
 			Pending *[]pendingRow `json:"pending"`
 			Running *bool         `json:"running"`
 		}
-		_ = json.Unmarshal(f.Payload, &pl)
+		_ = json.Unmarshal(eventOf(f).Payload, &pl)
 		if pl.Pending != nil {
 			w.pending = *pl.Pending
-			log.Printf("session.info seq=%d running=%v pending=%s", f.Seq, deref(pl.Running), mustJSON(w.pending))
+			log.Printf("session.info seq=%d running=%v pending=%s", eventOf(f).Seq, deref(pl.Running), mustJSON(w.pending))
 		}
 	case "message.start":
-		log.Printf("message.start seq=%d admission=%s payload=%.300s", f.Seq, admissionOf(f), f.Payload)
+		log.Printf("message.start seq=%d admission=%s payload=%.300s", eventOf(f).Seq, admissionOf(f), eventOf(f).Payload)
 	case "message.complete":
 		var pl struct {
 			Text    any    `json:"text"`
 			Outcome string `json:"outcome"`
 			Status  string `json:"status"`
 		}
-		_ = json.Unmarshal(f.Payload, &pl)
+		_ = json.Unmarshal(eventOf(f).Payload, &pl)
 		a := admissionOf(f)
 		w.completes[a] = pl.Outcome
-		log.Printf("message.complete seq=%d admission=%s outcome=%q status=%q text=%.120q", f.Seq, a, pl.Outcome, pl.Status, fmt.Sprint(pl.Text))
+		log.Printf("message.complete seq=%d admission=%s outcome=%q status=%q text=%.120q", eventOf(f).Seq, a, pl.Outcome, pl.Status, fmt.Sprint(pl.Text))
 	}
 }
 

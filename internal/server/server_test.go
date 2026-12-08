@@ -995,14 +995,13 @@ func TestOtherClientsPromptIsJournaledOnce(t *testing.T) {
 	c.send(protocol.SendFrame{ClientID: "own-1", AgentID: "default", Text: "mine"})
 	c.until(func(f any) bool { _, ok := f.(protocol.AckFrame); return ok })
 	info := func(pending string) hermes.Event {
-		return hermes.Event{AgentID: "default", Kind: "session.info", Cursor: "e:" + pending[:9],
-			Payload: json.RawMessage(`{"running":false,"pending":[` + pending + `]}`)}
+		return delivered(hev("session.info", "", 0, `{"running":false,"pending":[`+pending+`]}`), "e:"+pending[:9])
 	}
 	port.events <- info(`{"admission_id":"A1","input_id":"own-1","status":"queued","automation":false,"text":"mine"}`)
 	port.events <- info(`{"admission_id":"A1","input_id":"own-1","status":"started","automation":false,"text":"mine"},` +
 		`{"admission_id":"A2","input_id":"desk-1","status":"queued","automation":false,"text":"from desktop"}`)
 	// Listed as queued while idle, it shows once Hermes starts it.
-	port.events <- hermes.Event{AgentID: "default", Kind: "message.start", Cursor: "e:start-A2", AdmissionID: "A2", Payload: json.RawMessage(`{}`)}
+	port.events <- delivered(hev("message.start", "A2", 0, `{}`), "e:start-A2")
 	c.until(func(f any) bool {
 		for _, m := range messagesIn(f) {
 			if m.ID == "u:desk-1" && m.Role == protocol.RoleUser && m.Text == "from desktop" {
@@ -1088,14 +1087,14 @@ func TestGapIsReconciledFromTranscript(t *testing.T) {
 		{ID: "4", Role: "assistant", Text: "desktop reply", CreatedAt: base.Add(time.Minute + time.Second)},
 	}
 	e, port := reconcileEnv(t, rows)
-	port.events <- hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Gap: true}
+	port.events <- hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Gap: true}}
 	ms := waitMessages(t, e.j, func(ms []protocol.Message) bool { return len(ms) >= 4 })
 	got := byID(ms)
 	if got["r:3"].Text != "from desktop" || got["r:4"].Text != "desktop reply" || len(ms) != 4 {
 		t.Fatalf("journal %+v", ms)
 	}
 	// Another gap: nothing new, nothing twice.
-	port.events <- hermes.Event{AgentID: "default", Kind: hermes.KindResync}
+	port.events <- hermes.Event{AgentID: "default", Body: hermes.Resync{}}
 	time.Sleep(200 * time.Millisecond)
 	if n := len(journalMessages(t, e.j)); n != 4 {
 		t.Fatalf("journal has %d messages after a second reconcile, want 4", n)
@@ -1114,18 +1113,17 @@ func TestGapSettlesRepliesStillStreaming(t *testing.T) {
 	}
 	e, port := reconcileEnv(t, rows)
 	start := func(adm string) {
-		port.events <- hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: adm, Cursor: "e:s" + adm, Payload: json.RawMessage(`{}`)}
+		port.events <- delivered(hev("message.start", adm, 0, `{}`), "e:s"+adm)
 	}
 	start("A")
-	port.events <- hermes.Event{AgentID: "default", Kind: "message.delta", AdmissionID: "A", Cursor: "e:dA",
-		Payload: json.RawMessage(`{"text":"Half a rep","segment":0,"offset":0}`)}
+	port.events <- delivered(hev("message.delta", "A", 0, `{"text":"Half a rep","segment":0,"offset":0}`), "e:dA")
 	start("B")
 	waitMessages(t, e.j, func(ms []protocol.Message) bool { return byID(ms)["a:B"].ID != "" })
 	port.mu.Lock()
 	port.rows = append(port.rows, hermes.RawMessage{ID: "3", Role: "assistant", Text: "Half a reply, finished.", CreatedAt: time.Now().Add(time.Second)})
 	port.mu.Unlock()
-	port.events <- hermes.Event{AgentID: "default", Kind: hermes.KindResync}
-	port.events <- hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Gap: true, Running: false}
+	port.events <- hermes.Event{AgentID: "default", Body: hermes.Resync{}}
+	port.events <- hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Gap: true, Running: false}}
 	ms := waitMessages(t, e.j, func(ms []protocol.Message) bool {
 		g := byID(ms)
 		return g["a:A"].State == protocol.StateComplete && g["a:B"].State == protocol.StateFailed
@@ -1172,7 +1170,7 @@ func TestGapKeepsKnownTurnsAndFillsMissingReplies(t *testing.T) {
 			j.Append(protocol.MessageUpserted(m))
 		}
 	})
-	port.events <- hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Gap: true}
+	port.events <- hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Gap: true}}
 	ms := waitMessages(t, e.j, func(ms []protocol.Message) bool { return byID(ms)["r:7"].ID != "" })
 	time.Sleep(100 * time.Millisecond)
 	ms = journalMessages(t, e.j)
@@ -1254,8 +1252,7 @@ func (e *env) busy(fa *fakeAgent) {
 
 // sessionInfo is a session.info event listing pending rows.
 func sessionInfo(running bool, rows ...string) hermes.Event {
-	return hermes.Event{Kind: "session.info",
-		Payload: json.RawMessage(`{"running":` + strconv.FormatBool(running) + `,"pending":[` + strings.Join(rows, ",") + `]}`)}
+	return hev("session.info", "", 0, `{"running":`+strconv.FormatBool(running)+`,"pending":[`+strings.Join(rows, ",")+`]}`)
 }
 
 func pendingRow(adm, input, status, text string, controls ...string) string {
@@ -1383,8 +1380,8 @@ func TestGapIgnoresUnsentMessagesInTurns(t *testing.T) {
 			j.Append(protocol.MessageUpserted(m))
 		}
 	})
-	port.events <- hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Gap: true, Running: true,
-		Pending: []hermes.PendingAdmission{{AdmissionID: "W", InputID: "c-wait", Status: "queued", Text: "later"}}}
+	port.events <- hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Gap: true, Running: true,
+		Pending: []hermes.PendingAdmission{{AdmissionID: "W", InputID: "c-wait", Status: "queued", Text: "later"}}}}
 	time.Sleep(300 * time.Millisecond)
 	for _, m := range journalMessages(t, e.j) {
 		if strings.HasPrefix(m.ID, "r:") {

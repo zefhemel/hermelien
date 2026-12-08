@@ -1,14 +1,12 @@
 // Package translate turns one agent's Hermes Bot Chat events into Hermelien
 // protocol events (journaled) and live deltas (not journaled).
 //
-// It reads the payloads of hermes.Event as observed on the session-authority
-// path (docs/hermes-protocol-notes.md, "Turn events"). Only the few payload
-// fields it needs are decoded, into types private to this file; protocol
-// knowledge of connections, RPC and replay stays in internal/hermes.
+// It switches on the typed bodies of hermes.Event (internal/hermes decodes
+// Hermes's payloads); protocol knowledge of connections, RPC and replay stays
+// in internal/hermes.
 package translate
 
 import (
-	"encoding/json"
 	"slices"
 	"sort"
 	"strings"
@@ -108,38 +106,8 @@ func New(agentID string) *Translator {
 	}
 }
 
-// Hermes payloads (only the fields read here).
-
-type deltaPayload struct {
-	Text    *string `json:"text"` // null marks a segment boundary
-	Segment int     `json:"segment"`
-	Offset  *int    `json:"offset"` // UTF-16 units already sent in this segment
-}
-
-type completePayload struct {
-	Text    *string         `json:"text"`
-	Content json.RawMessage `json:"content"`
-	Partial json.RawMessage `json:"partial"`
-	Status  string          `json:"status"`
-	Outcome string          `json:"outcome"`
-	Error   json.RawMessage `json:"error"`
-}
-
-type toolPayload struct {
-	ToolID    string   `json:"tool_id"`
-	Name      string   `json:"name"`
-	Context   string   `json:"context"`
-	DurationS *float64 `json:"duration_s"`
-	IsError   bool     `json:"is_error"`
-}
-
 // maxDetail bounds a step's detail (runes): it is a one-line hint, not output.
 const maxDetail = 120
-
-type sessionInfoPayload struct {
-	Running *bool                      `json:"running"`
-	Pending *[]hermes.PendingAdmission `json:"pending"`
-}
 
 // user messages from Hermes's queue remembered (to emit each state once).
 const inputMemory = 1000
@@ -149,24 +117,20 @@ const inputMemory = 1000
 func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []protocol.Live) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	switch e.Kind {
-	case "message.start":
+	switch b := e.Body.(type) {
+	case hermes.MessageStart:
+		return t.start(e.AdmissionID), nil
+
+	case hermes.WakeUp:
 		if e.AdmissionID == "" || t.finished[e.AdmissionID] || t.turns[e.AdmissionID] != nil {
 			return nil, nil
 		}
-		var obj map[string]json.RawMessage
-		if json.Unmarshal(e.Payload, &obj) != nil {
-			return nil, nil
-		}
-		events = append(events, t.started(e.AdmissionID)...)
-		events = append(events, t.open(e.AdmissionID))
-		events = t.setStatus(events, StatusThinking)
+		events = t.start(e.AdmissionID)
 		// A wake-up turn for finished background work ends its task.
-		events = append(events, t.wakeUp(e.AdmissionID, e.Payload)...)
+		events = append(events, t.wakeUp(e.AdmissionID, b)...)
 
-	case "message.delta":
-		var p deltaPayload
-		if e.AdmissionID == "" || t.finished[e.AdmissionID] || json.Unmarshal(e.Payload, &p) != nil {
+	case hermes.MessageDelta:
+		if e.AdmissionID == "" || t.finished[e.AdmissionID] {
 			return nil, nil
 		}
 		tr := t.turns[e.AdmissionID]
@@ -176,38 +140,37 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 			events = append(events, t.open(e.AdmissionID))
 			tr = t.turns[e.AdmissionID]
 		}
-		if l, ok := tr.applyDelta(p); ok {
+		if l, ok := tr.applyDelta(b); ok {
 			l.AgentID = t.agentID
 			live = append(live, l)
 			events = t.setStatus(events, StatusTyping)
 		}
 
-	case "message.complete":
-		var p completePayload
-		if e.AdmissionID == "" || t.finished[e.AdmissionID] || json.Unmarshal(e.Payload, &p) != nil {
+	case hermes.MessageComplete:
+		if e.AdmissionID == "" || t.finished[e.AdmissionID] {
 			return nil, nil
 		}
 		tr := t.turns[e.AdmissionID]
 		w := t.inputs[t.byAdmission[e.AdmissionID]]
 		waitingRow := w != nil && !w.final()
-		if tr == nil && (p.Outcome == outcomeSteered ||
-			(p.Outcome == outcomeCancelled && (waitingRow || e.Generation == 0))) {
+		if tr == nil && (b.Outcome == hermes.OutcomeSteered ||
+			(b.Outcome == hermes.OutcomeCancelled && (waitingRow || e.Generation == 0))) {
 			// A waiting message cancelled or steered (handed to the running
 			// turn): no turn of its own, and the running one goes on. A
 			// cancelled completion of a turn that ran (it has an execution
 			// generation) and that is not still waiting here, say one stopped
 			// after a restart before any of its events arrived, ends that turn
 			// below, so the status goes idle.
-			return t.settleWaiting(e.AdmissionID, p.Outcome), nil
+			return t.settleWaiting(e.AdmissionID, b.Outcome), nil
 		}
 		if tr == nil {
 			events = append(events, t.started(e.AdmissionID)...)
 			t.open(e.AdmissionID)
 			tr = t.turns[e.AdmissionID]
 		}
-		failed := p.failed()
-		if text := p.finalText(failed); text != "" {
-			tr.msg.Text = text
+		failed := b.Partial
+		if b.Text != "" {
+			tr.msg.Text = b.Text
 		}
 		tr.msg.State = protocol.StateComplete
 		if failed {
@@ -219,97 +182,115 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 			events = t.setStatus(events, StatusIdle)
 		}
 
-	case "tool.start", "tool.complete":
-		var p toolPayload
-		if e.AdmissionID == "" || t.finished[e.AdmissionID] || json.Unmarshal(e.Payload, &p) != nil || p.ToolID == "" {
+	case hermes.ToolCall:
+		return t.applyTool(e.AdmissionID, b), nil
+
+	case hermes.BackgroundStarted:
+		if e.AdmissionID == "" || t.finished[e.AdmissionID] {
 			return nil, nil
 		}
-		tr := t.turns[e.AdmissionID]
-		if tr == nil {
-			events = append(events, t.started(e.AdmissionID)...)
-			events = append(events, t.open(e.AdmissionID))
-			tr = t.turns[e.AdmissionID]
-		}
-		if tr.applyTool(e.Kind, p) {
-			events = append(events, protocol.MessageUpserted(tr.snapshot()))
-		}
-		if e.Kind == "tool.complete" {
-			// A command started in the background becomes a task.
-			events = append(events, t.processStarted(e.AdmissionID, e.Payload)...)
-		}
+		events = t.applyTool(e.AdmissionID, b.Tool)
+		// A command started in the background becomes a task.
+		events = append(events, t.processStarted(e.AdmissionID, b)...)
 
-	case "thinking.delta":
+	case hermes.ThinkingDelta:
 		// Hermes's playful "(⌐■_■) cogitating..." line while the model thinks:
 		// shown as the status. Empty chunks (thinking ended) change nothing.
-		var p struct {
-			Text string `json:"text"`
-		}
-		if e.AdmissionID == "" || t.finished[e.AdmissionID] || t.turns[e.AdmissionID] == nil || json.Unmarshal(e.Payload, &p) != nil {
+		if e.AdmissionID == "" || t.finished[e.AdmissionID] || t.turns[e.AdmissionID] == nil {
 			return nil, nil
 		}
-		if line := thinkingLine(p.Text); line != "" {
+		if line := thinkingLine(b.Text); line != "" {
 			events = t.setStatus(events, line)
 		}
 
-	case "session.info":
-		// A turn the session no longer runs nor queues, but that never
-		// completed (interrupted, crashed), is closed as failed. Partial
-		// session.info payloads (no running/pending) say nothing about it.
-		var p sessionInfoPayload
-		if json.Unmarshal(e.Payload, &p) != nil {
-			return nil, nil
-		}
-		// Prompts from any client, Hermelien's own included.
-		if p.Pending != nil {
-			// Unknown running state: assume busy (show it as waiting).
-			running := p.Running == nil || *p.Running
-			events = append(events, t.userPrompts(*p.Pending, running, false)...)
-		}
-		if p.Running == nil || *p.Running || p.Pending == nil || len(t.turns) == 0 {
-			return events, nil
-		}
-		pending := map[string]bool{}
-		for _, a := range *p.Pending {
-			pending[a.AdmissionID] = true
-		}
-		closed := false
-		for adm, tr := range t.turns {
-			if pending[adm] {
-				continue
-			}
-			tr.msg.State = protocol.StateFailed
-			events = append(events, t.close(adm))
-			events = append(events, t.endTurnTask(adm, true)...)
-			closed = true
-		}
-		if closed && len(t.turns) == 0 {
-			events = t.setStatus(events, StatusIdle)
-		}
+	case hermes.SessionInfo:
+		events = t.sessionInfo(b)
 
-	case "approval.request", "clarify.request", "approval.settled", "clarify.settled",
-		"request.cancel", "connection.request", "connection.update",
-		hermes.KindServerRequest:
-		events = t.applyPrompt(e)
+	case hermes.PromptOpened:
+		events = t.openPrompt(e, b.Prompt)
 
-	case hermes.KindOpenPrompts:
-		events = t.applyPrompt(e)
+	case hermes.PromptClosed:
+		events = t.promptClosed(b)
+
+	case hermes.ResumeSnapshot:
+		events = t.resumePrompts(b.Prompts)
 		// The resume's queue is complete too.
-		events = append(events, t.userPrompts(e.Pending, e.Running, e.Gap)...)
+		events = append(events, t.userPrompts(b.Pending, b.Running, b.Gap)...)
 
-	case "subagent.spawn_requested", "subagent.start", "subagent.tool", "subagent.complete", "todo.updated":
-		events = t.applyTask(e)
+	case hermes.SubagentEvent:
+		events = t.applySubagent(e.AdmissionID, b)
+
+	case hermes.TodoList:
+		events = t.applyTodos(e, b)
 	}
 	// agent.step, session.usage, subagent.thinking/progress/text,
-	// global change events, hermes.KindResync and anything unknown: nothing.
+	// global change events, hermes.Resync and anything unknown: nothing.
 	return events, live
 }
 
-// Hermes's completion outcomes for an admission that never ran a turn of
-// its own (docs/hermes-protocol-notes.md, "Queue (Up next tray)").
-const (
-	outcomeCancelled = "cancelled"
-	outcomeSteered   = "steered"
-)
+// start opens the turn of a message.start.
+func (t *Translator) start(admissionID string) []protocol.Event {
+	if admissionID == "" || t.finished[admissionID] || t.turns[admissionID] != nil {
+		return nil
+	}
+	events := t.started(admissionID)
+	events = append(events, t.open(admissionID))
+	return t.setStatus(events, StatusThinking)
+}
+
+// applyTool records a tool call of the turn admissionID starting or
+// finishing.
+func (t *Translator) applyTool(admissionID string, tc hermes.ToolCall) []protocol.Event {
+	if admissionID == "" || t.finished[admissionID] {
+		return nil
+	}
+	var events []protocol.Event
+	tr := t.turns[admissionID]
+	if tr == nil {
+		events = append(events, t.started(admissionID)...)
+		events = append(events, t.open(admissionID))
+		tr = t.turns[admissionID]
+	}
+	if tr.applyTool(tc) {
+		events = append(events, protocol.MessageUpserted(tr.snapshot()))
+	}
+	return events
+}
+
+// sessionInfo follows the session's queue, and closes as failed a turn the
+// session no longer runs nor queues but that never completed (interrupted,
+// crashed). Partial session.info payloads (no running/pending) say nothing
+// about it.
+func (t *Translator) sessionInfo(p hermes.SessionInfo) []protocol.Event {
+	var events []protocol.Event
+	// Prompts from any client, Hermelien's own included.
+	if p.Pending != nil {
+		// Unknown running state: assume busy (show it as waiting).
+		running := p.Running == nil || *p.Running
+		events = append(events, t.userPrompts(*p.Pending, running, false)...)
+	}
+	if p.Running == nil || *p.Running || p.Pending == nil || len(t.turns) == 0 {
+		return events
+	}
+	pending := map[string]bool{}
+	for _, a := range *p.Pending {
+		pending[a.AdmissionID] = true
+	}
+	closed := false
+	for adm, tr := range t.turns {
+		if pending[adm] {
+			continue
+		}
+		tr.msg.State = protocol.StateFailed
+		events = append(events, t.close(adm))
+		events = append(events, t.endTurnTask(adm, true)...)
+		closed = true
+	}
+	if closed && len(t.turns) == 0 {
+		events = t.setStatus(events, StatusIdle)
+	}
+	return events
+}
 
 // waiting is a user message from Hermes's queue and its admission.
 type waiting struct {
@@ -471,12 +452,12 @@ func (t *Translator) started(admissionID string) []protocol.Event {
 
 // settleWaiting: Hermes completed an admission that never ran as cancelled
 // or steered (outcome); its waiting message (if any) is cancelled or sent.
-func (t *Translator) settleWaiting(admissionID, outcome string) []protocol.Event {
+func (t *Translator) settleWaiting(admissionID string, outcome hermes.Outcome) []protocol.Event {
 	w := t.inputs[t.byAdmission[admissionID]]
 	if w == nil || w.final() {
 		return nil
 	}
-	if outcome == outcomeSteered {
+	if outcome == hermes.OutcomeSteered {
 		return t.sendWaiting(w)
 	}
 	return t.setWaiting(w, protocol.StateCancelled)
@@ -623,30 +604,30 @@ func (tr *turn) snapshot() protocol.Message {
 
 // applyTool records a tool call starting or finishing. It reports whether the
 // activity changed (a re-sent start does not).
-func (tr *turn) applyTool(kind string, p toolPayload) bool {
+func (tr *turn) applyTool(p hermes.ToolCall) bool {
 	i := -1
 	for j, s := range tr.msg.Activity {
-		if s.ID == p.ToolID {
+		if s.ID == p.ID {
 			i = j
 			break
 		}
 	}
-	if kind == "tool.start" {
+	if !p.Done {
 		if i >= 0 {
 			return false
 		}
 		tr.msg.Activity = append(tr.msg.Activity, protocol.Step{
-			ID: p.ToolID, Tool: p.Name, Detail: shortDetail(p.Context), State: protocol.StepRunning,
+			ID: p.ID, Tool: p.Name, Detail: shortDetail(p.Context), State: protocol.StepRunning,
 		})
 		return true
 	}
 	if i < 0 {
-		tr.msg.Activity = append(tr.msg.Activity, protocol.Step{ID: p.ToolID, Tool: p.Name, Detail: shortDetail(p.Context)})
+		tr.msg.Activity = append(tr.msg.Activity, protocol.Step{ID: p.ID, Tool: p.Name, Detail: shortDetail(p.Context)})
 		i = len(tr.msg.Activity) - 1
 	}
 	s := &tr.msg.Activity[i]
 	s.State = protocol.StepDone
-	if p.IsError {
+	if p.Failed {
 		s.State = protocol.StepFailed
 	}
 	if p.DurationS != nil && *p.DurationS > 0 {
@@ -690,8 +671,8 @@ func (t *Translator) setStatus(events []protocol.Event, s string) []protocol.Eve
 // applyDelta appends the new part of a Hermes delta to the message text and
 // returns it as a live delta. Hermes may re-send a chunk; offsets within a
 // segment say what was already sent, so overlaps are trimmed.
-func (tr *turn) applyDelta(p deltaPayload) (protocol.Live, bool) {
-	if p.Text == nil {
+func (tr *turn) applyDelta(p hermes.MessageDelta) (protocol.Live, bool) {
+	if p.Boundary {
 		tr.boundary = true
 		return protocol.Live{}, false
 	}
@@ -701,7 +682,7 @@ func (tr *turn) applyDelta(p deltaPayload) (protocol.Live, bool) {
 	case p.Segment > tr.segment || tr.boundary:
 		tr.segment, tr.segUnits, tr.boundary = p.Segment, 0, false
 	}
-	chunk := utf16.Encode([]rune(*p.Text))
+	chunk := utf16.Encode([]rune(p.Text))
 	if p.Offset != nil {
 		skip := tr.segUnits - *p.Offset
 		if skip >= len(chunk) {
@@ -731,39 +712,6 @@ func (tr *turn) applyDelta(p deltaPayload) (protocol.Live, bool) {
 	tr.msg.Text += delta
 	tr.units += len(utf16.Encode([]rune(delta)))
 	return l, true
-}
-
-func (p completePayload) failed() bool {
-	if len(p.Error) > 0 && string(p.Error) != "null" && string(p.Error) != `""` {
-		return true
-	}
-	switch {
-	case p.Status == "" && p.Outcome == "":
-		return false
-	case p.Status == "complete" || p.Outcome == "completed":
-		return false
-	}
-	return true
-}
-
-// finalText is the reply's authoritative text ("" means keep what streamed).
-// A failed turn keeps what streamed (or the partial text); raw errors are
-// never shown.
-func (p completePayload) finalText(failed bool) string {
-	str := func(raw json.RawMessage) string {
-		var s string
-		if json.Unmarshal(raw, &s) == nil {
-			return s
-		}
-		return ""
-	}
-	if failed {
-		return str(p.Partial)
-	}
-	if p.Text != nil && *p.Text != "" {
-		return *p.Text
-	}
-	return str(p.Content)
 }
 
 // FromHistory converts transcript bubbles (oldest first) to complete

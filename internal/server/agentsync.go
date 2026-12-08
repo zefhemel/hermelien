@@ -69,15 +69,17 @@ func (s *Server) pump(ctx context.Context, a *agent) {
 		if !ok {
 			return
 		}
-		if ev.Kind == hermes.KindResync {
+		switch b := ev.Body.(type) {
+		case hermes.Resync:
 			s.log.Warn("hermes events may have been missed; reconciling with the transcript", "agent", a.id)
 			s.reconcileLater(a, gapAt(a, nil))
 			continue
-		}
-		if ev.Kind == hermes.KindOpenPrompts && ev.Gap {
-			// The first resume since start, or one after a resync: what
-			// happened in between was not replayed.
-			s.reconcileLater(a, gapAt(a, &ev))
+		case hermes.ResumeSnapshot:
+			if b.Gap {
+				// The first resume since start, or one after a resync: what
+				// happened in between was not replayed.
+				s.reconcileLater(a, gapAt(a, &b))
+			}
 		}
 		a.apply(s, ev)
 	}

@@ -180,8 +180,16 @@ func (e *env) feed(fa *fakeAgent, ev hermes.Event) {
 	}
 }
 
+// hev is the event an agent delivers for a Hermes session event of kind.
 func hev(kind, adm string, gen int64, payload string) hermes.Event {
-	return hermes.Event{Kind: kind, AdmissionID: adm, Generation: gen, Payload: json.RawMessage(payload)}
+	return hermes.DecodeEvent(json.RawMessage(fmt.Sprintf(`{"type":%q,"admission_id":%q,"execution_generation":%d,"payload":%s}`,
+		kind, adm, gen, payload)))
+}
+
+// delivered is e as the agent "default" delivers it at cursor.
+func delivered(e hermes.Event, cursor string) hermes.Event {
+	e.AgentID, e.Cursor = "default", cursor
+	return e
 }
 
 const approvalPayload = `{"kind":"approval","prompt_id":"ap1","command":"rm -rf /tmp/x","description":"recursive delete","choices":["once","deny","session","always"],"timeout_s":300}`
@@ -497,7 +505,7 @@ func TestReconnectClosesPromptsNoLongerOpen(t *testing.T) {
 	if x := c.errorFrame("r1"); x.Message != errCopyAnswer {
 		t.Fatalf("restored prompt: %+v", x)
 	}
-	e.feed(fa, hermes.Event{Kind: hermes.KindOpenPrompts})
+	e.feed(fa, hermes.Event{Body: hermes.ResumeSnapshot{}})
 	e.waitPrompt("p:old", protocol.PromptExpired)
 	e.waitPrompt("p:ap1", protocol.PromptExpired)
 	c.send(answerOnce("a1"))
@@ -522,10 +530,10 @@ func TestReconnectKeepsOpenPrompt(t *testing.T) {
 	})
 	e.feed(fa, approvalEvent())
 	e.waitPrompt("p:ap1", protocol.PromptOpen)
-	e.feed(fa, hermes.Event{Kind: hermes.KindOpenPrompts, Prompts: []hermes.OpenPrompt{
+	e.feed(fa, hermes.Event{Body: hermes.ResumeSnapshot{Prompts: []hermes.OpenPrompt{
 		{ID: "ap1", Kind: hermes.PromptApproval, Generation: 7, Command: "rm -rf /tmp/x", Description: "recursive delete", Choices: []string{"once", "deny"}},
 		{ID: "old", Kind: hermes.PromptApproval, Generation: 9, Command: "rm -rf /", Description: "delete in root path", Choices: []string{"once", "deny"}},
-	}})
+	}}})
 	c := e.synced()
 	c.send(answerOnce("a1"))
 	if a := c.ack("a1"); a.Result != protocol.ResultResolved {
@@ -979,7 +987,7 @@ func journalUser(t *testing.T, j *journal.Journal, clientID, state string, at ti
 // is now.
 func resumeAfterGap(rows ...hermes.PendingAdmission) hermes.Event {
 	rows = append([]hermes.PendingAdmission{{AdmissionID: "T1", InputID: "x", Status: "started", Automation: true, Text: "t"}}, rows...)
-	return hermes.Event{Kind: hermes.KindOpenPrompts, Gap: true, Running: true, Pending: rows}
+	return hermes.Event{Body: hermes.ResumeSnapshot{Gap: true, Running: true, Pending: rows}}
 }
 
 // Messages that waited when Hermelien stopped: the ones Hermes no longer

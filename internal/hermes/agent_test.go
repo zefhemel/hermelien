@@ -76,12 +76,33 @@ func collect(t *testing.T, ctx context.Context, a *hermes.Agent, stop func(herme
 	}
 }
 
+// kinds names the events' body types (an Unknown with its Hermes kind).
 func kinds(es []hermes.Event) []string {
 	var out []string
 	for _, e := range es {
-		out = append(out, e.Kind)
+		out = append(out, kind(e))
 	}
 	return out
+}
+
+func kind(e hermes.Event) string {
+	if u, ok := e.Body.(hermes.Unknown); ok {
+		return "Unknown(" + u.Kind + ")"
+	}
+	return strings.TrimPrefix(fmt.Sprintf("%T", e.Body), "hermes.")
+}
+
+// is reports whether e's body is a T.
+func is[T hermes.EventBody](e hermes.Event) bool {
+	_, ok := e.Body.(T)
+	return ok
+}
+
+// serverRequest is the prompt of a reported server request (a PromptOpened
+// without a cursor: not a session event).
+func serverRequest(e hermes.Event) (hermes.OpenPrompt, bool) {
+	po, ok := e.Body.(hermes.PromptOpened)
+	return po.Prompt, ok && e.Cursor == ""
 }
 
 func requests(s *fakegw.Server, method string) []hermes.Frame {
@@ -255,7 +276,7 @@ func TestAgentSubmitStreamsEvents(t *testing.T) {
 	if _, err := a.Submit(ctx, "Reply with exactly: pong", "client-1"); err != nil {
 		t.Fatal(err)
 	}
-	got := collect(t, ctx, a, func(e hermes.Event) bool { return e.Kind == "message.complete" })
+	got := collect(t, ctx, a, is[hermes.MessageComplete])
 
 	sub := requests(s, "prompt.submit")
 	if len(sub) != 1 {
@@ -269,38 +290,34 @@ func TestAgentSubmitStreamsEvents(t *testing.T) {
 
 	idx := map[string]int{}
 	for i, e := range got {
-		if _, ok := idx[e.Kind]; !ok {
-			idx[e.Kind] = i
+		if _, ok := idx[kind(e)]; !ok {
+			idx[kind(e)] = i
 		}
 		if e.AgentID != "default" {
 			t.Errorf("event %d AgentID = %q", i, e.AgentID)
 		}
-		if e.Cursor == "" && e.Kind != hermes.KindOpenPrompts {
-			t.Errorf("event %d (%s) has no cursor", i, e.Kind)
+		if e.Cursor == "" && !is[hermes.ResumeSnapshot](e) {
+			t.Errorf("event %d (%s) has no cursor", i, kind(e))
 		}
 	}
-	for _, k := range []string{"message.start", "message.delta", "message.complete"} {
+	for _, k := range []string{"MessageStart", "MessageDelta", "MessageComplete"} {
 		if _, ok := idx[k]; !ok {
 			t.Fatalf("no %s event in %v", k, kinds(got))
 		}
 	}
-	if !(idx["message.start"] < idx["message.delta"] && idx["message.delta"] < idx["message.complete"]) {
+	if !(idx["MessageStart"] < idx["MessageDelta"] && idx["MessageDelta"] < idx["MessageComplete"]) {
 		t.Errorf("event order wrong: %v", kinds(got))
 	}
 	last := got[len(got)-1]
-	var pl struct {
-		Text string `json:"text"`
-	}
-	_ = json.Unmarshal(last.Payload, &pl)
-	if !strings.Contains(pl.Text, "pong") {
-		t.Errorf("message.complete payload = %s", last.Payload)
+	if c := last.Body.(hermes.MessageComplete); !strings.Contains(c.Text, "pong") {
+		t.Errorf("message.complete = %+v", c)
 	}
 	if last.AdmissionID == "" {
 		t.Error("message.complete has no AdmissionID")
 	}
 	for _, e := range got {
-		if strings.HasPrefix(e.Kind, "sessions.") || e.Kind == "gateway.ready" {
-			t.Errorf("non-session event leaked: %s", e.Kind)
+		if u, ok := e.Body.(hermes.Unknown); ok && (strings.HasPrefix(u.Kind, "sessions.") || u.Kind == "gateway.ready") {
+			t.Errorf("non-session event leaked: %s", u.Kind)
 		}
 	}
 }
@@ -341,10 +358,10 @@ func TestAgentReconnectReplaysWithoutDuplicates(t *testing.T) {
 		want = append(want, cursor(seq))
 	}
 	var gotCursors []string
-	var resumes []hermes.Event
+	var resumes []hermes.ResumeSnapshot
 	for _, e := range got {
-		if e.Kind == hermes.KindOpenPrompts {
-			resumes = append(resumes, e)
+		if r, ok := e.Body.(hermes.ResumeSnapshot); ok {
+			resumes = append(resumes, r)
 			continue // synthetic, after each resume
 		}
 		gotCursors = append(gotCursors, e.Cursor)
@@ -394,9 +411,9 @@ func TestAgentReconnectReplaysWithoutDuplicates(t *testing.T) {
 	for quiet := time.After(300 * time.Millisecond); ; {
 		select {
 		case e := <-a.Events():
-			if e.Kind != hermes.KindOpenPrompts {
-				t.Errorf("unexpected extra event %s %s", e.Kind, e.Cursor)
-			} else if e.Gap {
+			if r, ok := e.Body.(hermes.ResumeSnapshot); !ok {
+				t.Errorf("unexpected extra event %s %s", kind(e), e.Cursor)
+			} else if r.Gap {
 				t.Errorf("replayed reconnect reported a gap: %+v", e)
 			}
 			continue

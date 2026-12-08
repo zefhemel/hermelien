@@ -81,7 +81,7 @@ func collectUntil(t *testing.T, ctx context.Context, c *hermes.Conn, typ string)
 				t.Fatalf("notifications closed before %s; got %d frames", typ, len(got))
 			}
 			got = append(got, f)
-			if f.Type == typ {
+			if ev(f).Type == typ {
 				return got
 			}
 		case <-ctx.Done():
@@ -98,8 +98,8 @@ func TestFakeReplaysChat(t *testing.T) {
 	c := dial(t, ctx, s)
 
 	ready := <-c.Notifications()
-	if ready.Type != "gateway.ready" {
-		t.Fatalf("first notification = %q, want gateway.ready", ready.Type)
+	if ev(ready).Type != "gateway.ready" {
+		t.Fatalf("first notification = %q, want gateway.ready", ev(ready).Type)
 	}
 
 	calls := recordedCalls(t, rectest.Path(t, chatRec), 1)
@@ -126,7 +126,7 @@ func TestFakeReplaysChat(t *testing.T) {
 	frames := collectUntil(t, ctx, c, "message.complete")
 	var deltas int
 	for _, f := range frames {
-		if f.Type == "message.delta" {
+		if ev(f).Type == "message.delta" {
 			deltas++
 		}
 	}
@@ -136,7 +136,7 @@ func TestFakeReplaysChat(t *testing.T) {
 	var done struct {
 		Text string `json:"text"`
 	}
-	if err := json.Unmarshal(frames[len(frames)-1].Payload, &done); err != nil || !strings.Contains(done.Text, "pong") {
+	if err := json.Unmarshal(ev(frames[len(frames)-1]).Payload, &done); err != nil || !strings.Contains(done.Text, "pong") {
 		t.Fatalf("message.complete text = %q (%v), want pong", done.Text, err)
 	}
 
@@ -231,7 +231,7 @@ func TestFakeDropConnectionsAndReconnect(t *testing.T) {
 	var done struct {
 		Text string `json:"text"`
 	}
-	_ = json.Unmarshal(frames[len(frames)-1].Payload, &done)
+	_ = json.Unmarshal(ev(frames[len(frames)-1]).Payload, &done)
 	if !strings.Contains(done.Text, "replay") {
 		t.Fatalf("conn 2 message.complete = %q", done.Text)
 	}
@@ -299,14 +299,14 @@ func TestReplaysServerRequestAndAcceptsResponse(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	c := dial(t, ctx, s)
-	if ready := <-c.Notifications(); ready.Type != "gateway.ready" {
-		t.Fatalf("first notification = %q", ready.Type)
+	if ready := <-c.Notifications(); ev(ready).Type != "gateway.ready" {
+		t.Fatalf("first notification = %q", ev(ready).Type)
 	}
 	if err := c.Call(ctx, "prompt.submit", map[string]any{"session_id": "s1", "text": "ask me", "submission_id": "y"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if start := <-c.Notifications(); start.Type != "message.start" {
-		t.Fatalf("got %q, want message.start", start.Type)
+	if start := <-c.Notifications(); ev(start).Type != "message.start" {
+		t.Fatalf("got %q, want message.start", ev(start).Type)
 	}
 
 	var req hermes.Frame
@@ -315,14 +315,14 @@ func TestReplaysServerRequestAndAcceptsResponse(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("no server request replayed")
 	}
-	if req.Method != "clarify" || idKey(req.ID) != "s:srq-0123456789ab" || req.SessionID != "s1" {
-		t.Fatalf("server request = %s %s %s", req.Method, req.ID, req.SessionID)
+	if req.Method != "clarify" || idKey(req.ID) != "s:srq-0123456789ab" || sessionID(req) != "s1" {
+		t.Fatalf("server request = %s %s %s", req.Method, req.ID, sessionID(req))
 	}
 
 	// Nothing after the answer is sent before the client answers.
 	select {
 	case f := <-c.Notifications():
-		t.Fatalf("got %q before answering the server request", f.Type)
+		t.Fatalf("got %q before answering the server request", ev(f).Type)
 	case <-time.After(150 * time.Millisecond):
 	}
 
@@ -332,7 +332,7 @@ func TestReplaysServerRequestAndAcceptsResponse(t *testing.T) {
 	}
 	select {
 	case f := <-c.Notifications():
-		t.Fatalf("got %q after answering an unknown request", f.Type)
+		t.Fatalf("got %q after answering an unknown request", ev(f).Type)
 	case <-time.After(150 * time.Millisecond):
 	}
 
@@ -340,8 +340,8 @@ func TestReplaysServerRequestAndAcceptsResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	frames := collectUntil(t, ctx, c, "message.complete")
-	if frames[0].Type != "request.cancel" {
-		t.Fatalf("after the answer got %q, want request.cancel first", frames[0].Type)
+	if ev(frames[0]).Type != "request.cancel" {
+		t.Fatalf("after the answer got %q, want request.cancel first", ev(frames[0]).Type)
 	}
 
 	resps := s.Responses()
@@ -382,13 +382,13 @@ func replayAsHermelien(t *testing.T, path string, answer func(f hermes.Frame) (s
 					t.Fatalf("%s: %v", method, err)
 				}
 			}
-			if f.Type == "message.complete" {
+			if ev(f).Type == "message.complete" {
 				return got
 			}
 		case <-ctx.Done():
 			var types []string
 			for _, f := range got {
-				types = append(types, f.Type)
+				types = append(types, ev(f).Type)
 			}
 			t.Fatalf("%s stalled before message.complete; got %v", path, types)
 		}
@@ -398,7 +398,7 @@ func replayAsHermelien(t *testing.T, path string, answer func(f hermes.Frame) (s
 func TestApprovalRecordingReplaysForOneAnswer(t *testing.T) {
 	var cards int
 	got := replayAsHermelien(t, "../testdata/recordings/approval.jsonl", func(f hermes.Frame) (string, map[string]any) {
-		if f.Type != "approval.request" {
+		if ev(f).Type != "approval.request" {
 			return "", nil
 		}
 		cards++
@@ -409,7 +409,7 @@ func TestApprovalRecordingReplaysForOneAnswer(t *testing.T) {
 	}
 	var settled bool
 	for _, f := range got {
-		settled = settled || f.Type == "approval.settled"
+		settled = settled || ev(f).Type == "approval.settled"
 	}
 	if !settled {
 		t.Fatal("no approval.settled before message.complete")
@@ -419,7 +419,7 @@ func TestApprovalRecordingReplaysForOneAnswer(t *testing.T) {
 func TestClarifyRecordingReplaysForOneAnswerEach(t *testing.T) {
 	var questions int
 	replayAsHermelien(t, "../testdata/recordings/clarify.jsonl", func(f hermes.Frame) (string, map[string]any) {
-		if f.Type != "clarify.request" {
+		if ev(f).Type != "clarify.request" {
 			return "", nil
 		}
 		questions++
@@ -457,15 +457,33 @@ func TestFakeRewritesSubmissionID(t *testing.T) {
 	frames := collectUntil(t, ctx, c, "message.complete")
 	saw := false
 	for _, f := range frames {
-		if f.Type != "session.info" {
+		if ev(f).Type != "session.info" {
 			continue
 		}
-		if strings.Contains(string(f.Payload), `"input_id":"94cb32b547196040ae1aa3011c6959cc"`) {
-			t.Fatalf("recorded submission id leaked: %s", f.Payload)
+		if strings.Contains(string(ev(f).Payload), `"input_id":"94cb32b547196040ae1aa3011c6959cc"`) {
+			t.Fatalf("recorded submission id leaked: %s", ev(f).Payload)
 		}
-		saw = saw || strings.Contains(string(f.Payload), `"input_id":"mine-123"`)
+		saw = saw || strings.Contains(string(ev(f).Payload), `"input_id":"mine-123"`)
 	}
 	if !saw {
 		t.Fatal("no session.info with the caller's input id")
 	}
+}
+
+// ev is the session event a notification carries (zero for other frames).
+func ev(f hermes.Frame) (p struct {
+	Type    string          `json:"type"`
+	Payload json.RawMessage `json:"payload"`
+}) {
+	_ = json.Unmarshal(f.Params, &p)
+	return p
+}
+
+// sessionID is the session a server request names.
+func sessionID(f hermes.Frame) string {
+	var p struct {
+		SessionID string `json:"session_id"`
+	}
+	_ = json.Unmarshal(f.Params, &p)
+	return p.SessionID
 }

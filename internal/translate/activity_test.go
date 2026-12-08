@@ -10,7 +10,7 @@ import (
 )
 
 func toolEvent(kind, adm, payload string) hermes.Event {
-	return hermes.Event{AgentID: "default", Kind: kind, AdmissionID: adm, Payload: json.RawMessage(payload)}
+	return ev(kind, adm, 0, payload)
 }
 
 // A recorded turn that ran a shell command: the reply carries the call as a
@@ -81,7 +81,7 @@ func TestTranslateToolAfterCompleteIgnored(t *testing.T) {
 		toolEvent("tool.start", "B", `{"name":"terminal"}`), // no id
 	} {
 		if es, _ := tr.Apply(e); len(es) != 0 {
-			t.Errorf("%s %q: got %v", e.Kind, e.AdmissionID, es)
+			t.Errorf("%#v %q: got %v", e.Body, e.AdmissionID, es)
 		}
 	}
 }
@@ -94,7 +94,7 @@ func TestTranslateToolDetailTruncated(t *testing.T) {
 		long[i] = 'x'
 	}
 	p, _ := json.Marshal(map[string]any{"tool_id": "t", "name": "terminal", "context": "line one\n" + string(long)})
-	es, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: "tool.start", AdmissionID: "A", Payload: p})
+	es, _ := tr.Apply(ev("tool.start", "A", 0, string(p)))
 	msgs := messages(t, es)
 	d := msgs[len(msgs)-1].Activity[0].Detail
 	if len([]rune(d)) > maxDetail+1 || d[:8] != "line one" {

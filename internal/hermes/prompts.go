@@ -23,18 +23,6 @@ import (
 //     dropped silently, because any response, even an error, would settle
 //     the request for every client.
 
-const (
-	// KindOpenPrompts is a synthetic Event kind emitted after every
-	// (re)resume of the Bot Chat. Its Prompts are every prompt open at that
-	// moment (session.resume's prompts, open_requests and pending_connection);
-	// the list is authoritative: a prompt not in it is no longer open.
-	KindOpenPrompts = "hermelien.open_prompts"
-	// KindServerRequest is a synthetic Event kind for a server request the
-	// translator should show; its Request describes it. The request may also
-	// appear in a later KindOpenPrompts list (same ID).
-	KindServerRequest = "hermelien.server_request"
-)
-
 // PromptKind says how a prompt is answered.
 type PromptKind string
 
@@ -325,19 +313,18 @@ func (a *Agent) wasCancelled(id string) bool {
 	return a.cancelled[id]
 }
 
-// noteControl updates what the agent remembers from a session event.
-func (a *Agent) noteControl(ev sessionEvent) {
-	switch ev.Type {
-	case "clarify.request":
-		if p, ok := promptFromControl(ev.Payload); ok {
-			a.rememberQuestions(p)
+// noteControl updates what the agent remembers from a session event of kind
+// (its Hermes type).
+func (a *Agent) noteControl(kind string, e Event) {
+	switch b := e.Body.(type) {
+	case PromptOpened:
+		if kind == "clarify.request" {
+			a.rememberQuestions(b.Prompt)
 		}
-	case "request.cancel":
-		var pl struct {
-			ID string `json:"id"`
+	case PromptClosed:
+		if kind == "request.cancel" {
+			a.rememberCancel(b.ID)
 		}
-		_ = json.Unmarshal(ev.Payload, &pl)
-		a.rememberCancel(pl.ID)
 	}
 }
 
@@ -466,7 +453,7 @@ func (r sessionResumeResult) openPrompts(botChat string) []OpenPrompt {
 // serverRequest handles one drained server→client request: it never
 // answers, and reports only the requests the translator shows.
 func (a *Agent) serverRequest(ctx context.Context, f Frame) {
-	if f.SessionID != a.BotChatID() {
+	if sessionIDOf(f.Params) != a.BotChatID() {
 		return
 	}
 	var id string
@@ -478,7 +465,7 @@ func (a *Agent) serverRequest(ctx context.Context, f Frame) {
 		return
 	}
 	a.rememberQuestions(p)
-	a.emit(ctx, Event{AgentID: a.id, Kind: KindServerRequest, Request: p, Body: PromptOpened{Prompt: p}})
+	a.emit(ctx, Event{AgentID: a.id, Body: PromptOpened{Prompt: p}})
 }
 
 // jsonInt reads a JSON number (or numeric string); 0 for null or anything else.
