@@ -239,6 +239,48 @@ describe("startQA", () => {
     expect(jumps).toEqual([]);
   });
 
+  it("a drag replayed in bursts after touchend, then momentum, is not a skip (S18 r7 trace)", async () => {
+    // Simulator swipes replay the drag after touchend in bursts of
+    // finger-speed frames with the content at rest in between, then hand
+    // off to momentum at the (higher) release velocity.
+    const list = document.createElement("main");
+    list.className = "list";
+    const content = document.createElement("div");
+    content.className = "list-content";
+    const row = document.createElement("div");
+    row.dataset.id = "m1";
+    content.appendChild(row);
+    list.appendChild(content);
+    document.body.appendChild(list);
+    let scrollTop = 20000;
+    Object.defineProperty(list, "scrollHeight", { value: 50000 });
+    Object.defineProperty(list, "clientHeight", { value: 500 });
+    Object.defineProperty(list, "scrollTop", { get: () => scrollTop });
+    list.getBoundingClientRect = () => ({ top: 0, bottom: 500 }) as DOMRect;
+    let rowBottom = 520;
+    row.getBoundingClientRect = () => ({ top: rowBottom - 30000, bottom: rowBottom }) as DOMRect;
+
+    qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S18" });
+    await vi.advanceTimersByTimeAsync(50);
+    window.dispatchEvent(new Event("touchstart"));
+    window.dispatchEvent(new Event("touchmove"));
+    window.dispatchEvent(new Event("touchend"));
+    const trace = [
+      67, 0, 0, 0, 67, 66, 67, 67, 65, 0, 0, 0, 66, 67, 67, 66, 0, 0, 0, 67, 67, 66, 67, 123, 119, 115, 111, 107, 104,
+      101, 97, 94, 91, 88, 85, 83, 79, 77, 75, 72, 70,
+    ];
+    for (const d of trace) {
+      rowBottom += d;
+      scrollTop -= d;
+      document.dispatchEvent(new Event("scroll"));
+      await vi.advanceTimersByTimeAsync(17);
+    }
+    await vi.advanceTimersByTimeAsync(600);
+    const jumps = posted().flatMap((p) => p.body.samples.filter((x) => x.k === "jump"));
+    expect(jumps).toEqual([]);
+    list.remove();
+  });
+
   it("chained flicks and a fling stopping at the top edge are not jumps (S18)", async () => {
     const list = document.createElement("main");
     list.className = "list";

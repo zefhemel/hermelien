@@ -81,6 +81,8 @@ const FRAME_GAP_MS = 20;
 const JUMP_PX = 2;
 /** Frames per window when checking momentum for jumps. */
 const MOMENTUM_WINDOW = 4;
+/** Still frames after which motion resuming is a new gesture, not momentum. */
+const REST_FRAMES = 2;
 const GAP_EPSILON_PX = 0.5;
 /** Input this recent (or a scroll chained to it, e.g. momentum) counts as the user scrolling. */
 const USER_INPUT_MS = 300;
@@ -397,6 +399,8 @@ export function startQA(opts: QAOptions): QAHandle {
   let lastWindow: number | null = null;
   /** Windows since the finger lifted. The first may still be the drag being applied. */
   let windows = 0;
+  /** Frames in a row the content stood still during momentum. */
+  let restFrames = 0;
   const checkJump = () => {
     const list = document.querySelector<HTMLElement>("main.list");
     if (!list) {
@@ -424,6 +428,7 @@ export function startQA(opts: QAOptions): QAHandle {
     // in and out of phase (single frames read 0, then double).
     if (newGesture) {
       newGesture = false;
+      restFrames = 0;
       motions.length = 0;
       lastWindow = null;
       windows = 0;
@@ -434,6 +439,21 @@ export function startQA(opts: QAOptions): QAHandle {
         st: round(list.scrollTop),
         tf: (list.querySelector<HTMLElement>(":scope > .list-content")?.style.transform || "").replace(/translate3d\(0(px)?, |, 0(px)?\)/g, ""),
       });
+      // Content at rest for a few frames that starts moving again was set
+      // going anew (iOS momentum never pauses and resumes): a new gesture.
+      // Simulator swipes replay the drag after touchend in bursts with rests
+      // in between, then hand off to momentum at the release velocity.
+      // A fling that stops dead is still caught by the window it stops in.
+      if (Math.abs(motion) < 1) {
+        restFrames++;
+      } else {
+        if (restFrames >= REST_FRAMES) {
+          motions.length = 0;
+          lastWindow = null;
+          windows = 0;
+        }
+        restFrames = 0;
+      }
       motions.push(motion);
       if (motions.length === MOMENTUM_WINDOW) {
         const w = motions.reduce((x, y) => x + y, 0);
@@ -457,6 +477,7 @@ export function startQA(opts: QAOptions): QAHandle {
       motions.length = 0;
       lastWindow = null;
       windows = 0;
+      restFrames = 0;
     }
     // The new anchor: the row crossing the list's bottom edge (or the last
     // row above it).
