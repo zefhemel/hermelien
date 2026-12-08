@@ -5,7 +5,7 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Message } from "../protocol";
-import { agents, connection, prompts, status, tasks, upNext } from "../store/chat";
+import { agents, connection, jumpRequest, prompts, requestJump, status, tasks, upNext } from "../store/chat";
 import { attentionOf } from "./attention";
 import { Composer } from "./Composer";
 import { Header } from "./Header";
@@ -73,7 +73,6 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
   const taskList = tasks(agentId).value;
   const shownTask = openTask ? taskList.find((t) => t.id === openTask) : undefined;
   const [activity, setActivity] = useState(false);
-  const [jump, setJump] = useState<{ id: string; n: number } | undefined>(undefined);
   const attention = attentionOf(prompts(agentId).value, taskList);
   const openTaskSheet = (id: string) => {
     setOpenTask(id);
@@ -152,7 +151,7 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
         loadHistory={loadHistory}
         onRetry={onRetry}
         onOpenTask={(t) => openTaskSheet(t.id)}
-        jumpTo={jump}
+        jumpTo={jumpRequest.value}
         onPinnedChange={(p) => (pinned.current = p)}
       />
       {/* In the composer's flow: the list gives it room, as when the composer grows. */}
@@ -174,7 +173,7 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
           onOpenTask={(t) => openTaskSheet(t.id)}
           onJump={(id) => {
             setActivity(false);
-            setJump((j) => ({ id, n: (j?.n ?? 0) + 1 }));
+            requestJump(id);
           }}
         />
       )}

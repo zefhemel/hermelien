@@ -74,11 +74,17 @@ export class SyncSocket {
     return true;
   }
 
-  /** Sends the hello, then the frames waiting for it that are not on the wire yet. */
-  hello(cursor: number, waiting: Iterable<TrackedFrame>): void {
+  /** Sends the hello, the page's visibility, then the frames waiting for it that are not on the wire yet. */
+  hello(cursor: number, waiting: Iterable<TrackedFrame>, visible: boolean): void {
     this.trySend({ t: "hello", cursor });
     this.helloed = true;
+    this.visibility(visible);
     for (const f of waiting) this.sendOnce(f);
+  }
+
+  /** Tells the server whether the page is visible (once helloed: the hello sends it first). */
+  visibility(visible: boolean): void {
+    if (this.helloed) this.trySend({ t: "visibility", visible });
   }
 
   /** Sends a frame after the hello, unless it already went out on this socket. */

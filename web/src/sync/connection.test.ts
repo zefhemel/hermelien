@@ -33,7 +33,10 @@ class MockSocket {
   static readonly CLOSING = 2;
   static readonly CLOSED = 3;
   readyState = MockSocket.CONNECTING;
+  /** Frames sent, visibility frames left out (see wire). */
   sent: ClientFrame[] = [];
+  /** Every frame sent, in order. */
+  wire: ClientFrame[] = [];
   onopen: ((e: unknown) => void) | null = null;
   onclose: ((e: unknown) => void) | null = null;
   onerror: ((e: unknown) => void) | null = null;
@@ -45,7 +48,9 @@ class MockSocket {
   }
   send(data: string) {
     if (this.readyState !== MockSocket.OPEN) throw new Error("not open");
-    this.sent.push(JSON.parse(data) as ClientFrame);
+    const f = JSON.parse(data) as ClientFrame;
+    this.wire.push(f);
+    if (f.t !== "visibility") this.sent.push(f);
   }
   close() {
     if (this.readyState === MockSocket.CLOSED) return;
@@ -645,6 +650,49 @@ describe("connection robustness", () => {
     const s2 = last();
     s2.serverOpen();
     await until(() => s2.sent.some((f) => f.t === "hello"), "hello 2");
+  });
+
+  it("tells the server when the page is hidden or visible again, and probes on visible", async () => {
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    vi.stubGlobal("document", doc);
+    try {
+      start();
+      const s = last();
+      s.serverOpen();
+      await until(() => s.sent.length === 1, "hello");
+      expect(s.wire).toEqual([
+        { t: "hello", cursor: 0 },
+        { t: "visibility", visible: true },
+      ]);
+      doc.visibilityState = "hidden";
+      doc.dispatchEvent(new Event("visibilitychange"));
+      expect(s.wire.at(-1)).toEqual({ t: "visibility", visible: false });
+      doc.visibilityState = "visible";
+      doc.dispatchEvent(new Event("visibilitychange"));
+      expect(s.wire.slice(-2)).toEqual([{ t: "visibility", visible: true }, { t: "ping" }]);
+    } finally {
+      conn?.close();
+      conn = undefined;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("a hello sent while hidden says so", async () => {
+    vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "hidden" }));
+    try {
+      start();
+      const s = last();
+      s.serverOpen();
+      await until(() => s.sent.length === 1, "hello");
+      expect(s.wire).toEqual([
+        { t: "hello", cursor: 0 },
+        { t: "visibility", visible: false },
+      ]);
+    } finally {
+      conn?.close();
+      conn = undefined;
+      vi.unstubAllGlobals();
+    }
   });
 
   it("works without IndexedDB: connects, sends, applies acks and events in memory", async () => {

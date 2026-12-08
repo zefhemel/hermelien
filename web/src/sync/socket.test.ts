@@ -5,7 +5,10 @@ import { SyncSocket, type SocketHandlers } from "./socket";
 class MockSocket {
   static last: MockSocket;
   readyState = 0;
+  /** Frames sent, visibility frames left out (see wire). */
   sent: ClientFrame[] = [];
+  /** Every frame sent, in order. */
+  wire: ClientFrame[] = [];
   onopen: (() => void) | null = null;
   onclose: (() => void) | null = null;
   onerror: (() => void) | null = null;
@@ -17,7 +20,9 @@ class MockSocket {
   }
   send(data: string) {
     if (this.readyState !== 1) throw new Error("not open");
-    this.sent.push(JSON.parse(data) as ClientFrame);
+    const f = JSON.parse(data) as ClientFrame;
+    this.wire.push(f);
+    if (f.t !== "visibility") this.sent.push(f);
   }
   close() {
     if (this.readyState === 3) return;
@@ -44,12 +49,33 @@ afterEach(() => {
 });
 
 describe("SyncSocket", () => {
+  it("the hello is followed by the page's visibility", () => {
+    const { s, ws } = open();
+    ws.serverOpen();
+    s.hello(5, [], true);
+    expect(ws.wire).toEqual([
+      { t: "hello", cursor: 5 },
+      { t: "visibility", visible: true },
+    ]);
+  });
+
+  it("visibility goes out only after the hello", () => {
+    const { s, ws } = open();
+    ws.serverOpen();
+    s.visibility(false);
+    expect(ws.wire).toEqual([]);
+    s.hello(0, [], true);
+    s.visibility(false);
+    expect(ws.wire.at(-1)).toEqual({ t: "visibility", visible: false });
+    expect(ws.wire).toHaveLength(3);
+  });
+
   it("a frame sent before hello goes out once after hello, and never twice", () => {
     const { s, ws } = open();
     ws.serverOpen();
     s.sendOnce(send);
     expect(ws.sent).toEqual([]);
-    s.hello(7, [send]);
+    s.hello(7, [send], true);
     s.sendOnce(send);
     expect(ws.sent).toEqual([{ t: "hello", cursor: 7 }, send]);
   });
@@ -59,14 +85,14 @@ describe("SyncSocket", () => {
     ws.serverOpen();
     const answer = { t: "answer", clientId: "a1", promptId: "p", agentId: "default", choice: "once" } as const;
     expect(s.trySend(answer)).toBe(true);
-    s.hello(0, [answer]);
+    s.hello(0, [answer], true);
     expect(ws.sent).toEqual([answer, { t: "hello", cursor: 0 }]);
   });
 
   it("resend puts a frame on the wire again", () => {
     const { s, ws } = open();
     ws.serverOpen();
-    s.hello(0, [send]);
+    s.hello(0, [send], true);
     s.resend(send);
     expect(ws.sent).toEqual([{ t: "hello", cursor: 0 }, send, send]);
   });

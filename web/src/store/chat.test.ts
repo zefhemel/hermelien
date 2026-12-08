@@ -4,8 +4,10 @@ import {
   applyLive,
   awaitingReply,
   clearAwaiting,
+  jumpRequest,
   markAwaiting,
   messages,
+  requestJump,
   resetChat,
   setStatus,
   streaming,
@@ -139,5 +141,16 @@ describe("typingAfter", () => {
     upsert(um("z", 3, "queued"));
     expect(typing.value).toBe("y");
     clearAwaiting("default");
+  });
+});
+
+describe("requestJump", () => {
+  it("counts every request, so jumping to the same item again still moves the list", () => {
+    resetChat();
+    requestJump("p:1");
+    requestJump("p:1");
+    expect(jumpRequest.value).toEqual({ id: "p:1", n: 2 });
+    resetChat();
+    expect(jumpRequest.value).toBeUndefined();
   });
 });

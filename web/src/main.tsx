@@ -155,6 +155,8 @@ async function boot(): Promise<void> {
     </ConnectionContext.Provider>,
     root,
   );
+  // Opened from a notification on a card: the cards chunk is needed at once.
+  if (/[?&]open=/.test(location.search)) void loadCards().catch(() => {});
 
   if (db) {
     const cache = db;

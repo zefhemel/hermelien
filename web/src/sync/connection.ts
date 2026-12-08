@@ -302,7 +302,7 @@ export function createConnection(opts: ConnectOptions): Connection {
             const outbox = await store.getOutbox();
             // Then answers and stops the old socket may not have delivered
             // (steers were given up when it closed). Ones already sent here are skipped.
-            s.hello(cursor, [...outbox.map(sendFrame), ...[...pending.values()].map((p) => p.frame)]);
+            s.hello(cursor, [...outbox.map(sendFrame), ...[...pending.values()].map((p) => p.frame)], visible());
           });
         },
         onMessage: (data) => {
@@ -448,8 +448,10 @@ export function createConnection(opts: ConnectOptions): Connection {
     setState("offline");
     dropSocket();
   };
+  // The server holds pushes for a visible page: tell it on every change.
   const onVisible = () => {
-    if (typeof document !== "undefined" && document.visibilityState === "visible") wake();
+    socket?.visibility(visible());
+    if (visible()) wake();
   };
 
   function wake() {

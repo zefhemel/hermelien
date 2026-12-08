@@ -3,7 +3,8 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "../protocol";
-import { connection, resetChat, setStatus, upsert } from "../store/chat";
+import type { Prompt } from "../protocol";
+import { connection, hydratePrompts, jumpRequest, resetChat, setStatus, upsert } from "../store/chat";
 import { ChatView } from "./ChatView";
 import { ListRow } from "./list/ListRow";
 import { cardModule } from "./lazyCards";
@@ -31,6 +32,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => render(null, host));
+  cardModule.value = null;
   host.remove();
   resetChat();
   vi.unstubAllGlobals();
@@ -142,5 +144,38 @@ describe("ListRow for kinded messages", () => {
     expect(host.querySelectorAll(".notice-row")).toHaveLength(1);
     expect(host.querySelector(".notice-row")?.textContent).toBe("Earlier conversation summarized");
     expect(host.querySelector(".bubble")).toBeNull();
+  });
+});
+
+describe("ChatView jumping from Activity", () => {
+  it("closes the sheet and asks the list to jump to the item", async () => {
+    // Cards loaded: Activity offers one jump; every other card renders nothing.
+    const ActivitySheet = ({ onJump }: { onJump: (id: string) => void }) => (
+      <button type="button" class="test-jump" onClick={() => onJump("p:1")}>
+        Jump to chat
+      </button>
+    );
+    cardModule.value = new Proxy({ ActivitySheet }, { get: (t, k) => (k in t ? t[k as "ActivitySheet"] : () => null) }) as never;
+    const prompt: Prompt = {
+      id: "p:1",
+      agentId: "default",
+      kind: "approval",
+      state: "open",
+      createdAt: "2026-12-08T10:00:00.000Z",
+      messageId: "",
+      title: "Hermes wants to run a command",
+      detail: "",
+      cautious: false,
+      answer: "",
+    };
+    act(() => {
+      hydratePrompts("default", [prompt]);
+      render(<ChatView agentId="default" onSend={() => {}} updateApi={updateApi as never} />, host);
+    });
+    act(() => host.querySelector<HTMLButtonElement>(".activity-pill")!.click());
+    await act(async () => {});
+    act(() => host.querySelector<HTMLButtonElement>(".test-jump")!.click());
+    expect(jumpRequest.value).toEqual({ id: "p:1", n: 1 });
+    expect(host.querySelector(".test-jump")).toBeNull();
   });
 });

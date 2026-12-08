@@ -63,6 +63,13 @@ export type ConnectionState = "connecting" | "online" | "offline";
 /** Sync connection state, for the "will send when online" hint. */
 export const connection: Signal<ConnectionState> = signal("connecting");
 
+/** A request to scroll the chat to a card (Activity, a notification); `n` counts requests, so a repeat still jumps. */
+export const jumpRequest: Signal<{ id: string; n: number } | undefined> = signal(undefined);
+
+export function requestJump(id: string): void {
+  jumpRequest.value = { id, n: (jumpRequest.value?.n ?? 0) + 1 };
+}
+
 /** Clears all state (tests, or switching to a fresh cache). */
 export function resetChat(): void {
   messages.value = new Map();
@@ -72,6 +79,7 @@ export function resetChat(): void {
   status.value = new Map();
   agents.value = new Map();
   connection.value = "connecting";
+  jumpRequest.value = undefined;
   promptSignals.clear();
   taskSignals.clear();
   upNextSignals.clear();
