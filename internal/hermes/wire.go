@@ -215,8 +215,9 @@ type clarifyLockResult struct {
 // The wire types below decode leniently: null, a missing field or a value of
 // the wrong kind leaves the zero value and is never an error.
 
-// jsonID is an identifier Hermes sends as a number or a string; its text is
-// the JSON number's literal or the string.
+// jsonID is an identifier Hermes sends as a number or a string: a string
+// decodes to its text, a number to its literal (1.0 stays "1.0"); null or
+// any other kind leaves it as it was ("" in a fresh value).
 type jsonID string
 
 func (id *jsonID) UnmarshalJSON(b []byte) error {

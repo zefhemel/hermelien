@@ -3,9 +3,10 @@
 // per-client backoff on failures. A login creates a session: a random 32-byte
 // token in an HttpOnly, SameSite=Lax cookie, stored only as its SHA-256 in the
 // journal database (so sessions survive restarts and upgrades). Sessions
-// slide: each expires after the idle time without use, and last-seen is written
-// at most every touch interval. Sessions remember a hash of the credentials they were made
-// with, so changing the username or password logs everyone out.
+// slide: each expires after the idle time without use, and last-seen is
+// written at most every touch interval. Sessions remember a hash of the
+// credentials they were made with, so changing the username or password logs
+// everyone out.
 package auth
 
 import (
@@ -69,7 +70,8 @@ type Option func(*Auth)
 // WithIdle sets how long a session lives without use (default DefaultIdle).
 func WithIdle(d time.Duration) Option { return func(a *Auth) { a.idle = d } }
 
-// WithTouchEvery sets how often a session's last use is written (default DefaultTouchEvery).
+// WithTouchEvery sets how often a session's last use is written (default
+// DefaultTouchEvery).
 func WithTouchEvery(d time.Duration) Option { return func(a *Auth) { a.touchEvery = d } }
 
 // WithClock replaces time.Now.
