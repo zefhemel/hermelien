@@ -237,6 +237,16 @@ function savedAnchor(s: ListState): SavedAnchor | null {
   return m ? { agentId: s.agentId, id: m.id, offset: a.offsetFromViewportBottom } : null;
 }
 
+/**
+ * Marks the scroller data-pinned="1" while the list sticks to the bottom
+ * (also while easing to it), so QA metrics can tell following new content
+ * from a jump.
+ */
+function markPinned(el: HTMLElement, s: ListState): void {
+  const v = s.v.stickToBottom ? "1" : "0";
+  if (el.dataset.pinned !== v) el.dataset.pinned = v;
+}
+
 function recordHeight(s: ListState, id: string, h: number): void {
   const i = s.index.get(id);
   const m = i === undefined ? undefined : s.synced[i];
@@ -385,6 +395,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
       const st = stateRef.current;
       const el = scroller.current;
       if (!st || !el) return;
+      markPinned(el, st);
       if (!sameRange(st.v.range(), st.rendered)) {
         if (mode === "smooth") st.smoothPending = true;
         rerender();
@@ -717,6 +728,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
     s.userUntil = Math.max(s.userUntil, t + MOMENTUM_GAP_MS);
     s.lastScrollAt = t;
     s.v.onScroll(el.scrollTop + s.dev);
+    markPinned(el, s);
     if (s.dev !== 0) (el as HTMLElement & { __settle?: () => void }).__settle?.();
     if (!sameRange(s.v.range(), s.rendered)) rerender();
     const isAway = !s.v.isAtBottom(AWAY_PX);

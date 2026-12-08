@@ -166,6 +166,45 @@ describe("startQA", () => {
     list.remove();
   });
 
+  it("a reply growing and eased into view while pinned to the bottom is not a jump (S10)", async () => {
+    const list = document.createElement("main");
+    list.className = "list";
+    list.dataset.pinned = "1"; // MessageList: the virtualizer sticks to the bottom
+    const content = document.createElement("div");
+    content.className = "list-content";
+    const row = document.createElement("div");
+    row.dataset.id = "m1";
+    content.appendChild(row);
+    list.appendChild(content);
+    document.body.appendChild(list);
+    Object.defineProperty(list, "scrollHeight", { value: 5000 });
+    Object.defineProperty(list, "clientHeight", { value: 500 });
+    Object.defineProperty(list, "scrollTop", { value: 4480 }); // 20 px from the bottom, easing in
+    list.getBoundingClientRect = () => ({ top: 0, bottom: 500 }) as DOMRect;
+    let rowBottom = 520;
+    row.getBoundingClientRect = () => ({ top: rowBottom - 3000, bottom: rowBottom }) as DOMRect;
+
+    qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S10" });
+    await vi.advanceTimersByTimeAsync(50);
+    for (const d of [21, -5, -5, -4, -3, -3, 21, -5, -5, -4, -3, -3]) {
+      rowBottom += d;
+      await vi.advanceTimersByTimeAsync(17);
+    }
+    await vi.advanceTimersByTimeAsync(600);
+    let jumps = posted().flatMap((p) => p.body.samples.filter((x) => x.k === "jump"));
+    expect(jumps).toEqual([]);
+
+    // Not pinned (the user scrolled up): the same motion is a jump.
+    list.dataset.pinned = "0";
+    for (const d of [21, -5, -5]) {
+      rowBottom += d;
+      await vi.advanceTimersByTimeAsync(17);
+    }
+    await vi.advanceTimersByTimeAsync(600);
+    jumps = posted().flatMap((p) => p.body.samples.filter((x) => x.k === "jump"));
+    expect(jumps.length).toBeGreaterThan(0);
+  });
+
   it("labels samples with the scenario current when recorded", async () => {
     qa = startQA({ endpoint: "/debug/metrics", scenario: () => "default" });
     qa.record("gap", 1);

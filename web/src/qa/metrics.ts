@@ -269,9 +269,13 @@ export function startQA(opts: QAOptions): QAHandle {
 
   // ---- input-to-paint on sends ---------------------------------------------
   const measurePaint = (start: number, input: string) => {
+    // Breakdown for diagnosis: q = event queued before dispatch, raf = the
+    // frame callback, after the handlers ran.
+    const q = round(now() - start);
     requestAnimationFrame(() => {
+      const raf = round(now() - start);
       // The frame is being produced; the task after it runs once it painted.
-      setTimeout(() => record("i2p", now() - start, { input }), 0);
+      setTimeout(() => record("i2p", now() - start, { input, q, raf }), 0);
     });
   };
   on(
@@ -357,13 +361,16 @@ export function startQA(opts: QAOptions): QAHandle {
       return;
     }
     const bottom = list.getBoundingClientRect().bottom;
-    const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight <= JUMP_PX;
+    // Pinned: at the bottom, or following it (MessageList marks the list
+    // data-pinned="1" while the virtualizer sticks to the bottom: a reply
+    // growing below the fold and eased into view).
+    const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight <= JUMP_PX || list.dataset.pinned === "1";
     // How far last frame's anchor row moved relative to the list's bottom.
     // Staying pinned to the bottom (a new or growing last message) is the
     // intended stick-to-bottom behavior, not a jump.
     if (anchor && anchor.el.isConnected && !userActive() && !(wasAtBottom && atBottom)) {
       const dy = anchor.el.getBoundingClientRect().bottom - bottom - anchor.off;
-      if (Math.abs(dy) > JUMP_PX) record("jump", round(dy));
+      if (Math.abs(dy) > JUMP_PX) record("jump", round(dy), { dist: round(list.scrollHeight - list.scrollTop - list.clientHeight), wasAtBottom });
     }
     // During momentum (finger lifted, content still moving) content should
     // decelerate smoothly. A change the check above can't see (it treats
