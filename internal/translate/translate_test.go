@@ -259,16 +259,16 @@ func checkTurn(t *testing.T, events []protocol.Event, live []protocol.Live, want
 			t.Errorf("AgentID = %q", e.AgentID)
 		}
 	}
-	// The prompt (pending in session.info) is the user's message: queued
-	// for a moment, then sent once its turn starts.
+	// The prompt (pending in session.info) is the user's message, sent
+	// once its turn starts; never shown as waiting (the session was idle).
 	var users []string
 	for _, m := range messages(t, events) {
 		if m.Role == protocol.RoleUser {
 			users = append(users, m.ID+" "+m.State)
 		}
 	}
-	if len(users) != 2 || users[0] != strings.Replace(users[1], " complete", " queued", 1) || !strings.HasSuffix(users[1], " complete") {
-		t.Errorf("user messages %q, want the prompt queued then complete", users)
+	if len(users) != 1 || !strings.HasSuffix(users[0], " complete") {
+		t.Errorf("user messages %q, want the prompt once, complete", users)
 	}
 	msgs := agentMessages(t, events)
 	if len(msgs) != 2 {
@@ -490,7 +490,8 @@ func TestTranslateOtherClientsPromptBecomesUserMessage(t *testing.T) {
 	}
 	queued := `{"admission_id":"D","input_id":"desk-1","status":"queued","automation":false,"display_kind":null,"text":"What's the weather?"}`
 	wake := `{"admission_id":"W","input_id":"wake-1","status":"queued","automation":true,"display_kind":"process_complete","text":"[process finished]"}`
-	evs, _ := tr.Apply(info(false, queued+","+wake))
+	tr.Apply(info(true, runningRow))
+	evs, _ := tr.Apply(info(true, runningRow+","+queued+","+wake))
 	msgs := messages(t, evs)
 	if len(msgs) != 1 {
 		t.Fatalf("messages %+v", msgs)
@@ -598,6 +599,53 @@ func TestPendingQueuedIsWaitingMessage(t *testing.T) {
 	evs, _ = tr.Apply(pendingInfo(true, runningRow, pendingRow("X1", "x", "queued", false, `"replace"`, "Actually, April")))
 	if m := oneUserMessage(t, evs); m.State != protocol.StateQueued || m.CanSteer {
 		t.Errorf("without steer control %+v", m)
+	}
+}
+
+// Hermes lists an idle send as queued for an instant before starting it: it
+// is not shown as waiting, and its start makes it a bubble.
+func TestIdleQueuedIsNotWaiting(t *testing.T) {
+	tr := newTest()
+	if evs, _ := tr.Apply(pendingInfo(false, pendingRow("X1", "x", "queued", false, `"steer"`, "hi"))); len(evs) != 0 {
+		t.Fatalf("idle queued row produced %v", evs)
+	}
+	evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "X1", Payload: json.RawMessage(`{}`)})
+	if m := oneUserMessage(t, evs); m.ID != UserMessageID("x") || m.State != protocol.StateComplete || m.Text != "hi" || m.CanSteer {
+		t.Fatalf("started %+v", m)
+	}
+	if evs, _ := tr.Apply(pendingInfo(true, pendingRow("X1", "x", "started", false, ``, "hi"))); len(evs) != 0 {
+		t.Errorf("started row produced %v", evs)
+	}
+
+	// Never started: cancelled while idle, it leaves the list (cancelled,
+	// so a client that journaled it drops it).
+	tr = newTest()
+	tr.Apply(pendingInfo(false, pendingRow("Y1", "y", "queued", false, `"steer"`, "bye")))
+	evs, _ = tr.Apply(pendingInfo(false))
+	if m := oneUserMessage(t, evs); m.State != protocol.StateCancelled || m.Text != "bye" {
+		t.Errorf("idle row gone %+v", m)
+	}
+
+	// Another turn starts first: then it really waits.
+	tr = newTest()
+	tr.Apply(pendingInfo(false, pendingRow("Z1", "z", "queued", false, `"steer"`, "later")))
+	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "R", Payload: json.RawMessage(`{}`)})
+	evs, _ = tr.Apply(pendingInfo(true, runningRow, pendingRow("Z1", "z", "queued", false, `"steer"`, "later")))
+	var z []protocol.Message
+	for _, m := range messages(t, evs) {
+		if m.ID == UserMessageID("z") {
+			z = append(z, m)
+		}
+	}
+	if len(z) != 1 || z[0].State != protocol.StateQueued || !z[0].CanSteer {
+		t.Errorf("waiting behind another turn %+v", z)
+	}
+	// Even listed as queued while idle, with a reply open it waits.
+	tr = newTest()
+	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "R", Payload: json.RawMessage(`{}`)})
+	evs, _ = tr.Apply(pendingInfo(false, pendingRow("Z1", "z", "queued", false, `"steer"`, "later")))
+	if m := oneUserMessage(t, evs); m.State != protocol.StateQueued {
+		t.Errorf("queued with a reply open %+v", m)
 	}
 }
 

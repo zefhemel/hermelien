@@ -254,7 +254,9 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 		}
 		// Prompts from any client, Hermelien's own included.
 		if p.Pending != nil {
-			events = append(events, t.userPrompts(*p.Pending, false)...)
+			// Unknown running state: assume busy (show it as waiting).
+			running := p.Running == nil || *p.Running
+			events = append(events, t.userPrompts(*p.Pending, running, false)...)
 		}
 		if p.Running == nil || *p.Running || p.Pending == nil || len(t.turns) == 0 {
 			return events, nil
@@ -285,7 +287,7 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 	case hermes.KindOpenPrompts:
 		events = t.applyPrompt(e)
 		// The resume's queue is complete too.
-		events = append(events, t.userPrompts(e.Pending, e.Gap)...)
+		events = append(events, t.userPrompts(e.Pending, e.Running, e.Gap)...)
 
 	case "subagent.spawn_requested", "subagent.start", "subagent.tool", "subagent.complete", "todo.updated":
 		events = t.applyTask(e)
@@ -324,10 +326,14 @@ func (w *waiting) final() bool {
 // it starts, which makes it complete; one that leaves the list without
 // starting was cancelled, unless it was steering (the turn took it: complete).
 // After a gap (events missed) one that left the list may have run, so it
-// counts as complete. An upsert is emitted on each change. Automation turns
+// counts as complete. A prompt first listed as queued while the session is
+// idle (running false, no reply open) is about to start: it is followed but
+// not shown until it starts (complete), is listed again as queued while a
+// turn runs (queued), or leaves the list (as above: cancelled, or complete
+// after a gap). An upsert is emitted on each change. Automation turns
 // (wake-ups after background work) and other non-typed rows are not user
 // messages, as in the transcript.
-func (t *Translator) userPrompts(rows []hermes.PendingAdmission, gap bool) []protocol.Event {
+func (t *Translator) userPrompts(rows []hermes.PendingAdmission, running, gap bool) []protocol.Event {
 	var events []protocol.Event
 	listed := map[string]bool{}
 	for _, q := range rows {
@@ -346,6 +352,13 @@ func (t *Translator) userPrompts(rows []hermes.PendingAdmission, gap bool) []pro
 		if w == nil {
 			w = t.addWaiting(q.InputID, q.AdmissionID)
 		} else if w.final() {
+			continue
+		}
+		if state == protocol.StateQueued && w.msg.State == "" && !running && len(t.turns) == 0 {
+			// Listed as queued while the session is idle: Hermes is about
+			// to start it (an idle send is listed like this for an
+			// instant). Not shown as waiting; its start makes it complete.
+			w.msg.Text = q.Text
 			continue
 		}
 		m := w.msg

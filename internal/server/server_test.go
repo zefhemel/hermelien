@@ -959,6 +959,8 @@ func TestOtherClientsPromptIsJournaledOnce(t *testing.T) {
 	}
 	port.events <- info(`{"admission_id":"A1","input_id":"own-1","status":"queued","automation":false,"text":"mine"}`)
 	port.events <- info(`{"admission_id":"A2","input_id":"desk-1","status":"queued","automation":false,"text":"from desktop"}`)
+	// Listed as queued while idle, it shows once Hermes starts it.
+	port.events <- hermes.Event{AgentID: "default", Kind: "message.start", Cursor: "e:start-A2", AdmissionID: "A2", Payload: json.RawMessage(`{}`)}
 	c.until(func(f any) bool {
 		for _, m := range messagesIn(f) {
 			if m.ID == "u:desk-1" && m.Role == protocol.RoleUser && m.Text == "from desktop" {
