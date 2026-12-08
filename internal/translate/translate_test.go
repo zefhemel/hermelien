@@ -38,6 +38,8 @@ func newTest() *Translator {
 // events without a session are left out, as the Agent leaves them out of a
 // Bot Chat stream (global ones pass through but carry no cursor; the
 // translator ignores them anyway, see TestTranslateUnknownEventIgnored).
+// A batch "clarify" server request becomes a hermes.KindServerRequest event,
+// as the Agent reports it.
 func recordedEvents(t *testing.T, name string) []hermes.Event {
 	t.Helper()
 	rectest.Need(t, filepath.Join(recDir, name))
@@ -52,6 +54,7 @@ func recordedEvents(t *testing.T, name string) []hermes.Event {
 		Seq         int64           `json:"seq"`
 		ReplayEpoch string          `json:"replay_epoch"`
 		AdmissionID string          `json:"admission_id"`
+		Generation  int64           `json:"execution_generation"`
 		Payload     json.RawMessage `json:"payload"`
 	}
 	var out []hermes.Event
@@ -65,7 +68,7 @@ func recordedEvents(t *testing.T, name string) []hermes.Event {
 			return
 		}
 		seen[cursor] = true
-		out = append(out, hermes.Event{AgentID: "default", Kind: p.Type, Cursor: cursor, AdmissionID: p.AdmissionID, Payload: p.Payload})
+		out = append(out, hermes.Event{AgentID: "default", Kind: p.Type, Cursor: cursor, AdmissionID: p.AdmissionID, Generation: p.Generation, Payload: p.Payload})
 	}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
@@ -73,6 +76,7 @@ func recordedEvents(t *testing.T, name string) []hermes.Event {
 		var rec struct {
 			Dir   string `json:"dir"`
 			Frame struct {
+				ID     json.RawMessage `json:"id"`
 				Method string          `json:"method"`
 				Params json.RawMessage `json:"params"`
 				Result json.RawMessage `json:"result"`
@@ -92,6 +96,10 @@ func recordedEvents(t *testing.T, name string) []hermes.Event {
 			add(p)
 			continue
 		}
+		if rec.Frame.Method == "clarify" {
+			out = append(out, recordedBatch(t, rec.Frame.ID, rec.Frame.Params))
+			continue
+		}
 		var since struct {
 			Events []params `json:"events"`
 		}
@@ -108,6 +116,32 @@ func recordedEvents(t *testing.T, name string) []hermes.Event {
 		t.Fatalf("%s: no events", name)
 	}
 	return out
+}
+
+// recordedBatch is a recorded batch clarify server request as the Agent
+// reports it.
+func recordedBatch(t *testing.T, rawID, params json.RawMessage) hermes.Event {
+	t.Helper()
+	var id string
+	var pl struct {
+		Questions []struct {
+			QID         string   `json:"qid"`
+			Question    string   `json:"question"`
+			Choices     []string `json:"choices"`
+			MultiSelect bool     `json:"multi_select"`
+		} `json:"questions"`
+	}
+	if err := json.Unmarshal(rawID, &id); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(params, &pl); err != nil {
+		t.Fatal(err)
+	}
+	req := hermes.OpenPrompt{ID: id, Kind: hermes.PromptClarifyBatch, Method: "clarify"}
+	for _, q := range pl.Questions {
+		req.Questions = append(req.Questions, hermes.BatchQuestion{QID: q.QID, Question: q.Question, Choices: q.Choices, MultiSelect: q.MultiSelect})
+	}
+	return hermes.Event{AgentID: "default", Kind: hermes.KindServerRequest, Request: req}
 }
 
 type goldenStep struct {

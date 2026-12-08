@@ -1,0 +1,240 @@
+[
+  {
+    "kind": "message.start",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6289",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:880dbde8d83c46158bcbd5589114518f",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z"
+        }
+      },
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "Thinking…"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "thinking.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6292",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "( •_•)\u003e⌐■-■ reflecting…"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "tool.start",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6295",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:880dbde8d83c46158bcbd5589114518f",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "activity": [
+            {
+              "id": "call_I8QsWyno3C8uFLYoobDhRHpM",
+              "tool": "terminal",
+              "detail": "mkdir -p /tmp/hermelien-approval-probe + 1 command",
+              "state": "running"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "kind": "approval.request",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6296",
+    "events": [
+      {
+        "seq": 0,
+        "type": "prompt.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "p:21aeeb12f4694984a2cb2906b0e83f07",
+          "agentId": "default",
+          "kind": "approval",
+          "state": "open",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "expiresAt": "2026-12-08T09:05:00Z",
+          "messageId": "a:880dbde8d83c46158bcbd5589114518f",
+          "title": "Hermes wants to delete files or folders",
+          "detail": "mkdir -p /tmp/hermelien-approval-probe \u0026\u0026 rm -rf /tmp/hermelien-approval-probe",
+          "cautious": false,
+          "choices": [
+            "once",
+            "always",
+            "deny"
+          ],
+          "answer": ""
+        }
+      }
+    ]
+  },
+  {
+    "kind": "approval.settled",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6297",
+    "events": [
+      {
+        "seq": 0,
+        "type": "prompt.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "p:21aeeb12f4694984a2cb2906b0e83f07",
+          "agentId": "default",
+          "kind": "approval",
+          "state": "answered_elsewhere",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "expiresAt": "2026-12-08T09:05:00Z",
+          "messageId": "a:880dbde8d83c46158bcbd5589114518f",
+          "title": "Hermes wants to delete files or folders",
+          "detail": "mkdir -p /tmp/hermelien-approval-probe \u0026\u0026 rm -rf /tmp/hermelien-approval-probe",
+          "cautious": false,
+          "choices": [
+            "once",
+            "always",
+            "deny"
+          ],
+          "answer": ""
+        }
+      }
+    ]
+  },
+  {
+    "kind": "tool.complete",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6298",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:880dbde8d83c46158bcbd5589114518f",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "activity": [
+            {
+              "id": "call_I8QsWyno3C8uFLYoobDhRHpM",
+              "tool": "terminal",
+              "detail": "mkdir -p /tmp/hermelien-approval-probe + 1 command",
+              "state": "done",
+              "durationMs": 107
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "kind": "thinking.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6301",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "(¬_¬) analyzing…"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6303",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "Typing…"
+        }
+      }
+    ],
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:880dbde8d83c46158bcbd5589114518f",
+        "offset": 0,
+        "delta": "Done"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6304",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:880dbde8d83c46158bcbd5589114518f",
+        "offset": 4,
+        "delta": "."
+      }
+    ]
+  },
+  {
+    "kind": "message.complete",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6308",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:880dbde8d83c46158bcbd5589114518f",
+          "agentId": "default",
+          "role": "agent",
+          "text": "Done.",
+          "state": "complete",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "activity": [
+            {
+              "id": "call_I8QsWyno3C8uFLYoobDhRHpM",
+              "tool": "terminal",
+              "detail": "mkdir -p /tmp/hermelien-approval-probe + 1 command",
+              "state": "done",
+              "durationMs": 107
+            }
+          ]
+        }
+      },
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": ""
+        }
+      }
+    ]
+  }
+]

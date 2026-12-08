@@ -1,0 +1,444 @@
+[
+  {
+    "kind": "message.start",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6091",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:5e684ee79f4842f198c6b241ba6ace5b",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z"
+        }
+      },
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "Thinking…"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "thinking.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6094",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "ಠ_ಠ mulling…"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "tool.start",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6097",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:5e684ee79f4842f198c6b241ba6ace5b",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "activity": [
+            {
+              "id": "call_VrIvyeMksaBdDxWJtmEiXmDi",
+              "tool": "clarify",
+              "detail": "Pick a colour",
+              "state": "running"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "kind": "hermelien.server_request",
+    "cursor": "",
+    "events": [
+      {
+        "seq": 0,
+        "type": "prompt.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "p:srq-3bdb3447ebd4",
+          "agentId": "default",
+          "kind": "question",
+          "state": "open",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+          "title": "Hermes has 2 questions",
+          "detail": "",
+          "cautious": false,
+          "questions": [
+            {
+              "id": "q0",
+              "text": "Pick a colour",
+              "choices": [
+                "red",
+                "green",
+                "blue"
+              ],
+              "recommended": 0,
+              "multi": false
+            },
+            {
+              "id": "q1",
+              "text": "Pick fruits",
+              "choices": [
+                "apple",
+                "pear",
+                "plum"
+              ],
+              "recommended": 0,
+              "multi": true
+            }
+          ],
+          "answer": ""
+        }
+      }
+    ]
+  },
+  {
+    "kind": "request.cancel",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6098",
+    "events": [
+      {
+        "seq": 0,
+        "type": "prompt.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "p:srq-3bdb3447ebd4",
+          "agentId": "default",
+          "kind": "question",
+          "state": "answered_elsewhere",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+          "title": "Hermes has 2 questions",
+          "detail": "",
+          "cautious": false,
+          "questions": [
+            {
+              "id": "q0",
+              "text": "Pick a colour",
+              "choices": [
+                "red",
+                "green",
+                "blue"
+              ],
+              "recommended": 0,
+              "multi": false
+            },
+            {
+              "id": "q1",
+              "text": "Pick fruits",
+              "choices": [
+                "apple",
+                "pear",
+                "plum"
+              ],
+              "recommended": 0,
+              "multi": true
+            }
+          ],
+          "answer": ""
+        }
+      }
+    ]
+  },
+  {
+    "kind": "tool.complete",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6099",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:5e684ee79f4842f198c6b241ba6ace5b",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "activity": [
+            {
+              "id": "call_VrIvyeMksaBdDxWJtmEiXmDi",
+              "tool": "clarify",
+              "detail": "Pick a colour",
+              "state": "done",
+              "durationMs": 15
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "kind": "thinking.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6102",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "ಠ_ಠ reasoning…"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6104",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "Typing…"
+        }
+      }
+    ],
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+        "offset": 0,
+        "delta": "You"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6105",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+        "offset": 3,
+        "delta": " picked"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6106",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+        "offset": 10,
+        "delta": " **"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6107",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+        "offset": 13,
+        "delta": "red"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6108",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+        "offset": 16,
+        "delta": "**,"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6109",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+        "offset": 19,
+        "delta": " and"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6110",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+        "offset": 23,
+        "delta": " selected"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6111",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+        "offset": 32,
+        "delta": " **"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6112",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+        "offset": 35,
+        "delta": "apple"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6113",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+        "offset": 40,
+        "delta": "**"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6114",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+        "offset": 42,
+        "delta": " and"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6115",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+        "offset": 46,
+        "delta": " **"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6116",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+        "offset": 49,
+        "delta": "pl"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6117",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+        "offset": 51,
+        "delta": "um"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6118",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+        "offset": 53,
+        "delta": "**"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6119",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:5e684ee79f4842f198c6b241ba6ace5b",
+        "offset": 55,
+        "delta": "."
+      }
+    ]
+  },
+  {
+    "kind": "message.complete",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6123",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:5e684ee79f4842f198c6b241ba6ace5b",
+          "agentId": "default",
+          "role": "agent",
+          "text": "You picked **red**, and selected **apple** and **plum**.",
+          "state": "complete",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "activity": [
+            {
+              "id": "call_VrIvyeMksaBdDxWJtmEiXmDi",
+              "tool": "clarify",
+              "detail": "Pick a colour",
+              "state": "done",
+              "durationMs": 15
+            }
+          ]
+        }
+      },
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": ""
+        }
+      }
+    ]
+  }
+]

@@ -1,0 +1,619 @@
+[
+  {
+    "kind": "message.start",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6193",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:6b88ad721a4441518688ead253e7a99f",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z"
+        }
+      },
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "Thinking…"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "thinking.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6196",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "◉_◉ processing…"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "tool.start",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6199",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:6b88ad721a4441518688ead253e7a99f",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "activity": [
+            {
+              "id": "call_uAtozE6Conntz3jIqAoa50rI",
+              "tool": "delegate_task",
+              "detail": "1 tasks: List three prime numbers and report t...",
+              "state": "running"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "kind": "subagent.spawn_requested",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6200",
+    "events": [
+      {
+        "seq": 0,
+        "type": "task.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "t:sa-0-ec6812c2",
+          "agentId": "default",
+          "kind": "subagent",
+          "state": "running",
+          "title": "List three prime numbers and report them.",
+          "summary": "",
+          "startedAt": "2026-12-08T09:00:00Z",
+          "canSteer": true,
+          "canStop": true,
+          "messageId": "a:6b88ad721a4441518688ead253e7a99f"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "tool.complete",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6202",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:6b88ad721a4441518688ead253e7a99f",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "activity": [
+            {
+              "id": "call_uAtozE6Conntz3jIqAoa50rI",
+              "tool": "delegate_task",
+              "detail": "1 tasks: List three prime numbers and report t...",
+              "state": "done",
+              "durationMs": 29
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "kind": "thinking.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6205",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "ヽ(\u003e∀\u003c☆)☆ mulling…"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "subagent.complete",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6208",
+    "events": [
+      {
+        "seq": 0,
+        "type": "task.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "t:sa-0-ec6812c2",
+          "agentId": "default",
+          "kind": "subagent",
+          "state": "done",
+          "title": "List three prime numbers and report them.",
+          "summary": "{\"primes\":[2,3,5]}",
+          "startedAt": "2026-12-08T09:00:00Z",
+          "endedAt": "2026-12-08T09:00:00Z",
+          "canSteer": false,
+          "canStop": false,
+          "messageId": "a:6b88ad721a4441518688ead253e7a99f"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6211",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "Typing…"
+        }
+      }
+    ],
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:6b88ad721a4441518688ead253e7a99f",
+        "offset": 0,
+        "delta": "The"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6212",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:6b88ad721a4441518688ead253e7a99f",
+        "offset": 3,
+        "delta": " sub"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6213",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:6b88ad721a4441518688ead253e7a99f",
+        "offset": 7,
+        "delta": "agent"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6214",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:6b88ad721a4441518688ead253e7a99f",
+        "offset": 12,
+        "delta": " is"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6215",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:6b88ad721a4441518688ead253e7a99f",
+        "offset": 15,
+        "delta": " listing"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6216",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:6b88ad721a4441518688ead253e7a99f",
+        "offset": 23,
+        "delta": " three"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6217",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:6b88ad721a4441518688ead253e7a99f",
+        "offset": 29,
+        "delta": " prime"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6218",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:6b88ad721a4441518688ead253e7a99f",
+        "offset": 35,
+        "delta": " numbers"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6219",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:6b88ad721a4441518688ead253e7a99f",
+        "offset": 43,
+        "delta": " now"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6220",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:6b88ad721a4441518688ead253e7a99f",
+        "offset": 47,
+        "delta": "."
+      }
+    ]
+  },
+  {
+    "kind": "message.complete",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6224",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:6b88ad721a4441518688ead253e7a99f",
+          "agentId": "default",
+          "role": "agent",
+          "text": "The subagent is listing three prime numbers now.",
+          "state": "complete",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "activity": [
+            {
+              "id": "call_uAtozE6Conntz3jIqAoa50rI",
+              "tool": "delegate_task",
+              "detail": "1 tasks: List three prime numbers and report t...",
+              "state": "done",
+              "durationMs": 29
+            }
+          ]
+        }
+      },
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": ""
+        }
+      }
+    ]
+  },
+  {
+    "kind": "message.start",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6226",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:25abdc2132254d88b1c4a62102c83e42",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z"
+        }
+      },
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "Thinking…"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "thinking.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6229",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "( ͡° ͜ʖ ͡°) contemplating…"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6231",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "Typing…"
+        }
+      }
+    ],
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 0,
+        "delta": "The"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6232",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 3,
+        "delta": " sub"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6233",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 7,
+        "delta": "agent"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6234",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 12,
+        "delta": " reported"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6235",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 21,
+        "delta": " the"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6236",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 25,
+        "delta": " prime"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6237",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 31,
+        "delta": " numbers"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6238",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 39,
+        "delta": " **"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6239",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 42,
+        "delta": "2"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6240",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 43,
+        "delta": ","
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6241",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 44,
+        "delta": " "
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6242",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 45,
+        "delta": "3"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6243",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 46,
+        "delta": ","
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6244",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 47,
+        "delta": " and"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6245",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 51,
+        "delta": " "
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6246",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 52,
+        "delta": "5"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6247",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 53,
+        "delta": "**"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6248",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:25abdc2132254d88b1c4a62102c83e42",
+        "offset": 55,
+        "delta": "."
+      }
+    ]
+  },
+  {
+    "kind": "message.complete",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6252",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:25abdc2132254d88b1c4a62102c83e42",
+          "agentId": "default",
+          "role": "agent",
+          "text": "The subagent reported the prime numbers **2, 3, and 5**.",
+          "state": "complete",
+          "createdAt": "2026-12-08T09:00:00Z"
+        }
+      },
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": ""
+        }
+      }
+    ]
+  }
+]

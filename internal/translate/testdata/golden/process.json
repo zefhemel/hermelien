@@ -1,0 +1,335 @@
+[
+  {
+    "kind": "message.start",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6255",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:e96c7db821ca47198f748fa20a453408",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z"
+        }
+      },
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "Thinking…"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "thinking.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6258",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "ヽ(\u003e∀\u003c☆)☆ deliberating…"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "tool.start",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6261",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:e96c7db821ca47198f748fa20a453408",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "activity": [
+            {
+              "id": "call_qvRI0pnNRIA3HLccWQiC34IK",
+              "tool": "terminal",
+              "detail": "sleep 20 + 1 command",
+              "state": "running"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "kind": "tool.complete",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6262",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:e96c7db821ca47198f748fa20a453408",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "activity": [
+            {
+              "id": "call_qvRI0pnNRIA3HLccWQiC34IK",
+              "tool": "terminal",
+              "detail": "sleep 20 + 1 command",
+              "state": "done",
+              "durationMs": 55
+            }
+          ]
+        }
+      },
+      {
+        "seq": 0,
+        "type": "task.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "t:proc_b3c880963dac",
+          "agentId": "default",
+          "kind": "process",
+          "state": "running",
+          "title": "Running a command in the background",
+          "summary": "",
+          "steps": [
+            {
+              "id": "proc_b3c880963dac",
+              "tool": "terminal",
+              "detail": "sleep 20; echo done",
+              "state": "running"
+            }
+          ],
+          "startedAt": "2026-12-08T09:00:00Z",
+          "canSteer": false,
+          "canStop": true,
+          "messageId": "a:e96c7db821ca47198f748fa20a453408"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "thinking.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6265",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "(⊙_⊙) pondering…"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6267",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "Typing…"
+        }
+      }
+    ],
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:e96c7db821ca47198f748fa20a453408",
+        "offset": 0,
+        "delta": "Started"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6268",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:e96c7db821ca47198f748fa20a453408",
+        "offset": 7,
+        "delta": "."
+      }
+    ]
+  },
+  {
+    "kind": "message.complete",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6272",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:e96c7db821ca47198f748fa20a453408",
+          "agentId": "default",
+          "role": "agent",
+          "text": "Started.",
+          "state": "complete",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "activity": [
+            {
+              "id": "call_qvRI0pnNRIA3HLccWQiC34IK",
+              "tool": "terminal",
+              "detail": "sleep 20 + 1 command",
+              "state": "done",
+              "durationMs": 55
+            }
+          ]
+        }
+      },
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": ""
+        }
+      }
+    ]
+  },
+  {
+    "kind": "message.start",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6276",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:7ecc8e415876448492e553c06faa200d",
+          "agentId": "default",
+          "role": "agent",
+          "text": "",
+          "state": "streaming",
+          "createdAt": "2026-12-08T09:00:00Z"
+        }
+      },
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "Thinking…"
+        }
+      },
+      {
+        "seq": 0,
+        "type": "task.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "t:proc_b3c880963dac",
+          "agentId": "default",
+          "kind": "process",
+          "state": "done",
+          "title": "Running a command in the background",
+          "summary": "Finished",
+          "steps": [
+            {
+              "id": "proc_b3c880963dac",
+              "tool": "terminal",
+              "detail": "sleep 20; echo done",
+              "state": "done"
+            }
+          ],
+          "startedAt": "2026-12-08T09:00:00Z",
+          "endedAt": "2026-12-08T09:00:00Z",
+          "canSteer": false,
+          "canStop": false,
+          "messageId": "a:e96c7db821ca47198f748fa20a453408"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "thinking.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6279",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "ಠ_ಠ deliberating…"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6281",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "Typing…"
+        }
+      }
+    ],
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:7ecc8e415876448492e553c06faa200d",
+        "offset": 0,
+        "delta": "NO"
+      }
+    ]
+  },
+  {
+    "kind": "message.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6282",
+    "live": [
+      {
+        "agentId": "default",
+        "messageId": "a:7ecc8e415876448492e553c06faa200d",
+        "offset": 2,
+        "delta": "_REPLY"
+      }
+    ]
+  },
+  {
+    "kind": "message.complete",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:6286",
+    "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "a:7ecc8e415876448492e553c06faa200d",
+          "agentId": "default",
+          "role": "agent",
+          "text": "NO_REPLY",
+          "state": "complete",
+          "createdAt": "2026-12-08T09:00:00Z"
+        }
+      },
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": ""
+        }
+      }
+    ]
+  }
+]

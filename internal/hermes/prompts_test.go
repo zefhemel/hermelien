@@ -384,6 +384,9 @@ func TestOnComputerRequestKinds(t *testing.T) {
 				t.Errorf("%s: kind %q", e.Request.Method, e.Request.Kind)
 			}
 			methods = append(methods, e.Request.Method)
+			if e.Request.Method == "secret" && e.Request.EnvVar != "OPENAI_API_KEY" {
+				t.Errorf("secret env var %q", e.Request.EnvVar)
+			}
 		}
 	}
 	if want := []string{"secret", "vault.unlock_prompt", "setup_beat", "sudo"}; !reflect.DeepEqual(methods, want) {

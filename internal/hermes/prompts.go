@@ -65,6 +65,9 @@ type OpenPrompt struct {
 	// Clarify batch.
 	Questions []BatchQuestion
 
+	// EnvVar is the variable a secret request asks for (secret only).
+	EnvVar string
+
 	// Method is the server request method ("clarify" for a batch; sudo,
 	// secret, vault.unlock_prompt, setup_beat, …) or "connection.request".
 	Method string
@@ -406,9 +409,10 @@ func promptFromRequest(id, method string, params json.RawMessage) (OpenPrompt, b
 	case method == "sudo", method == "secret", method == "setup_beat", strings.HasPrefix(method, "vault."):
 		var pl struct {
 			Command string `json:"command"`
+			EnvVar  string `json:"env_var"`
 		}
 		_ = json.Unmarshal(params, &pl)
-		return OpenPrompt{ID: id, Kind: PromptOnComputer, Method: method, Command: pl.Command}, true
+		return OpenPrompt{ID: id, Kind: PromptOnComputer, Method: method, Command: pl.Command, EnvVar: pl.EnvVar}, true
 	}
 	return OpenPrompt{}, false
 }

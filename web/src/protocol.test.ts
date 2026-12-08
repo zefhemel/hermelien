@@ -308,10 +308,13 @@ describe("frame parsing", () => {
     for (const state of ["running", "needs_you", "done", "failed", "cancelled"]) {
       expect(isTask({ ...task, state }), state).toBe(true);
     }
+    // A checklist's items not started yet.
+    expect(isTask({ ...task, kind: "turn", steps: [{ id: "1", tool: "todo", detail: "Run tests", state: "pending" }] })).toBe(true);
     for (const bad of [
       { ...task, kind: "cron" },
       { ...task, state: "paused" },
       { ...task, steps: [{ id: "s1" }] },
+      { ...task, steps: [{ id: "s1", tool: "todo", state: "queued" }] },
       { ...task, canStop: undefined },
       { ...task, startedAt: undefined },
       { ...task, summary: null },

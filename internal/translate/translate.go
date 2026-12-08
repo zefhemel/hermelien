@@ -10,6 +10,7 @@ package translate
 import (
 	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 
@@ -56,10 +57,13 @@ func HistoryRowID(messageID string) (string, bool) {
 	return id, ok && id != ""
 }
 
-// Translator holds the per-agent state of in-flight turns. It is not safe for
-// concurrent use: feed it from the single goroutine that reads the agent's
-// Events, in order.
+// Translator holds the per-agent state of in-flight turns, prompts and
+// background tasks. Feed Apply from the single goroutine that reads the
+// agent's Events, in order. It is safe for concurrent use, so the answer
+// methods (BeginAnswer, FinishAnswer, AbortAnswer) and TaskTarget may be
+// called from other goroutines.
 type Translator struct {
+	mu      sync.Mutex
 	agentID string
 	now     func() time.Time
 
@@ -67,6 +71,13 @@ type Translator struct {
 	finished map[string]bool  // admission ids of completed turns
 	order    []string         // finished, oldest first (bounds the map)
 	status   string
+	latest   string // admission id of the turn opened last
+
+	prompts     map[string]*promptEntry // by prompt id ("p:…")
+	promptOrder []string                // closed prompts, oldest first (bounds the map)
+
+	tasks     map[string]*taskEntry // by task id ("t:…")
+	taskOrder []string              // every task, oldest first (iteration order; bounds ended ones)
 }
 
 type turn struct {
@@ -84,6 +95,8 @@ func New(agentID string) *Translator {
 		now:      time.Now,
 		turns:    map[string]*turn{},
 		finished: map[string]bool{},
+		prompts:  map[string]*promptEntry{},
+		tasks:    map[string]*taskEntry{},
 	}
 }
 
@@ -125,6 +138,8 @@ type sessionInfoPayload struct {
 // Apply translates one Hermes event. Returned events have Seq 0; the journal
 // assigns it. Unknown, irrelevant or malformed events yield nothing.
 func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []protocol.Live) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	switch e.Kind {
 	case "message.start":
 		if e.AdmissionID == "" || t.finished[e.AdmissionID] || t.turns[e.AdmissionID] != nil {
@@ -136,6 +151,8 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 		}
 		events = append(events, t.open(e.AdmissionID))
 		events = t.setStatus(events, StatusThinking)
+		// A wake-up turn for finished background work ends its task.
+		events = append(events, t.wakeUp(e.AdmissionID, e.Payload)...)
 
 	case "message.delta":
 		var p deltaPayload
@@ -173,6 +190,7 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 			tr.msg.State = protocol.StateFailed
 		}
 		events = append(events, t.close(e.AdmissionID))
+		events = append(events, t.endTurnTask(e.AdmissionID, failed)...)
 		if len(t.turns) == 0 {
 			events = t.setStatus(events, StatusIdle)
 		}
@@ -189,6 +207,10 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 		}
 		if tr.applyTool(e.Kind, p) {
 			events = append(events, protocol.MessageUpserted(tr.snapshot()))
+		}
+		if e.Kind == "tool.complete" {
+			// A command started in the background becomes a task.
+			events = append(events, t.processStarted(e.AdmissionID, e.Payload)...)
 		}
 
 	case "thinking.delta":
@@ -222,12 +244,21 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 			}
 			tr.msg.State = protocol.StateFailed
 			events = append(events, t.close(adm))
+			events = append(events, t.endTurnTask(adm, true)...)
 		}
 		if len(events) > 0 && len(t.turns) == 0 {
 			events = t.setStatus(events, StatusIdle)
 		}
+
+	case "approval.request", "clarify.request", "approval.settled", "clarify.settled",
+		"request.cancel", "connection.request", "connection.update",
+		hermes.KindServerRequest, hermes.KindOpenPrompts:
+		events = t.applyPrompt(e)
+
+	case "subagent.spawn_requested", "subagent.start", "subagent.tool", "subagent.complete", "todo.updated":
+		events = t.applyTask(e)
 	}
-	// agent.step, session.usage,
+	// agent.step, session.usage, subagent.thinking/progress/text,
 	// global change events, hermes.KindResync and anything unknown: nothing.
 	return events, live
 }
@@ -242,6 +273,7 @@ func (t *Translator) open(admissionID string) protocol.Event {
 		CreatedAt: t.now().UTC(),
 	}}
 	t.turns[admissionID] = tr
+	t.latest = admissionID
 	return protocol.MessageUpserted(tr.snapshot())
 }
 

@@ -34,7 +34,7 @@ export interface Message {
   activity?: Step[];
 }
 
-export type StepState = "running" | "done" | "failed";
+export type StepState = "running" | "done" | "failed" | "pending";
 
 /** One thing an agent did while working on a reply: a tool call. */
 export interface Step {
@@ -271,7 +271,7 @@ const optArr = (v: unknown, ok: (x: unknown) => boolean) =>
 
 const ROLES: readonly string[] = ["user", "agent"];
 const STATES: readonly string[] = ["sending", "streaming", "complete", "failed"];
-const STEP_STATES: readonly string[] = ["running", "done", "failed"];
+const STEP_STATES: readonly string[] = ["running", "done", "failed", "pending"];
 const PROMPT_KINDS: readonly string[] = ["approval", "question", "on_computer"];
 const PROMPT_STATES: readonly string[] = ["open", "answered", "answered_elsewhere", "expired", "cancelled"];
 const APPROVAL_CHOICES: readonly string[] = ["once", "always", "deny"];

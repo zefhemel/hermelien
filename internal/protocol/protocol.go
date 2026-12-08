@@ -71,6 +71,7 @@ const (
 	StepRunning = "running"
 	StepDone    = "done"
 	StepFailed  = "failed"
+	StepPending = "pending" // not started yet (a task's checklist item)
 )
 
 // Step is one thing an agent did while working on a reply: a tool call.
@@ -80,7 +81,7 @@ type Step struct {
 	// Detail is a short description of the call from the agent (e.g. the
 	// command run); may be empty.
 	Detail     string `json:"detail,omitempty"`
-	State      string `json:"state"` // StepRunning | StepDone | StepFailed
+	State      string `json:"state"` // StepRunning | StepDone | StepFailed | StepPending
 	DurationMs int64  `json:"durationMs,omitempty"`
 }
 
