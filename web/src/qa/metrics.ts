@@ -164,7 +164,9 @@ export function startQA(opts: QAOptions): QAHandle {
 
   let polling = false;
   const pollDriver = async () => {
-    if (!opts.driver || polling || stopped) return;
+    // Background tabs (old QA pages left open in Safari) keep their label,
+    // so their samples never land in the scenario being run.
+    if (!opts.driver || polling || stopped || document.visibilityState !== "visible") return;
     polling = true;
     try {
       const res = await fetch(opts.driver, { cache: "no-store" });
