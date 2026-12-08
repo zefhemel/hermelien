@@ -242,27 +242,19 @@ func batchKey(requestID, qid string) string { return requestID + "\x00" + qid }
 // multi-select, as last seen from Hermes. An unknown question with several
 // picks is taken to be multi-select.
 func (a *Agent) isMulti(key string, qa ClarifyAnswer) bool {
-	a.mu.Lock()
-	multi, ok := a.multi[key]
-	a.mu.Unlock()
-	if ok {
+	if multi, ok := a.multi.Get(key); ok {
 		return multi
 	}
 	return len(qa.Choices) > 1 || (len(qa.Choices) == 1 && qa.Other != "")
 }
 
 func (a *Agent) rememberQuestions(p OpenPrompt) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if len(a.multi) >= maxRememberedQuestions {
-		a.multi = map[string]bool{}
-	}
 	switch p.Kind {
 	case PromptClarify:
-		a.multi[p.ID] = p.MultiSelect
+		a.multi.Put(p.ID, p.MultiSelect)
 	case PromptClarifyBatch:
 		for _, q := range p.Questions {
-			a.multi[batchKey(p.ID, q.QID)] = q.MultiSelect
+			a.multi.Put(batchKey(p.ID, q.QID), q.MultiSelect)
 		}
 	}
 }
@@ -270,26 +262,14 @@ func (a *Agent) rememberQuestions(p OpenPrompt) {
 // rememberCancel records a settled server request, so the request itself is
 // dropped if it is drained after its request.cancel event (separate queues).
 func (a *Agent) rememberCancel(id string) {
-	if id == "" {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.cancelled[id] {
-		return
-	}
-	a.cancelled[id] = true
-	a.cancelOrder = append(a.cancelOrder, id)
-	if len(a.cancelOrder) > maxRememberedCancels {
-		delete(a.cancelled, a.cancelOrder[0])
-		a.cancelOrder = a.cancelOrder[1:]
+	if id != "" {
+		a.cancelled.Put(id, struct{}{})
 	}
 }
 
 func (a *Agent) wasCancelled(id string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.cancelled[id]
+	_, ok := a.cancelled.Get(id)
+	return ok
 }
 
 // noteControl updates what the agent remembers from a session event of kind

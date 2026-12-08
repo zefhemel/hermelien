@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"sync"
 	"time"
 )
@@ -78,21 +77,16 @@ type Agent struct {
 	botChat    string
 	cur        *Conn         // ready connection, nil while (re)connecting
 	curChanged chan struct{} // closed and replaced whenever cur changes
-	pages      map[string]string
 	recovers   []time.Time
 
+	pages *boundedMap[string, string] // sid\x00message id → transcript cursor
+
 	// What Hermes asked, for answering (prompts.go).
-	multi       map[string]bool // question → multi-select
-	cancelled   map[string]bool // settled server request ids
-	cancelOrder []string
+	multi     *boundedMap[string, bool]     // question → multi-select
+	cancelled *boundedMap[string, struct{}] // settled server request ids
 
 	// Stream position; only touched by the Run goroutine.
-	epoch    string
-	lastSeq  int64
-	lastFill time.Time
-	// gap: events may have been missed since the last resume (set at start
-	// and by resync; reported and cleared by the next resume).
-	gap bool
+	pos cursor
 }
 
 // NewAgent returns an agent for profile id. dial is called for every
@@ -111,10 +105,10 @@ func NewAgent(id string, dial func(ctx context.Context, mode AttachMode) (*Conn,
 		events:           make(chan Event, 256),
 		ready:            make(chan struct{}),
 		curChanged:       make(chan struct{}),
-		pages:            map[string]string{},
-		multi:            map[string]bool{},
-		cancelled:        map[string]bool{},
-		gap:              true,
+		pages:            newBoundedMap[string, string](historyCacheMax),
+		multi:            newBoundedMap[string, bool](maxRememberedQuestions),
+		cancelled:        newBoundedMap[string, struct{}](maxRememberedCancels),
+		pos:              newCursor(),
 	}
 }
 
@@ -244,10 +238,8 @@ func (a *Agent) serve(ctx context.Context, c *Conn) bool {
 		if json.Unmarshal(f.Params, &ev) != nil || ev.SessionID == "" || ev.SessionID != a.BotChatID() {
 			continue // gateway.ready, global sessions.changed, other sessions
 		}
-		if ev.Seq > a.lastSeq+1 && a.lastSeq > 0 && (ev.ReplayEpoch == "" || ev.ReplayEpoch == a.epoch) &&
-			time.Since(a.lastFill) > time.Second {
+		if a.pos.fillDue(ev, time.Now()) {
 			// A hole in the live stream: fill it from the replay ring first.
-			a.lastFill = time.Now()
 			if err := a.replay(connCtx, c, true); err != nil && connCtx.Err() == nil {
 				a.log.Warn("hermes replay to fill a gap failed", "err", err)
 			}
@@ -310,7 +302,7 @@ func (a *Agent) setup(ctx context.Context, c *Conn) error {
 
 	// Replay before resuming: the authority treats events.since followed by
 	// resume as a reconnect.
-	if a.epoch != "" {
+	if a.pos.epoch != "" {
 		if err := a.replay(ctx, c, false); err != nil {
 			if asRPCError(err) == nil {
 				return err
@@ -324,12 +316,10 @@ func (a *Agent) setup(ctx context.Context, c *Conn) error {
 	if err := c.Call(ctx, "session.resume", sessionResumeParams{SessionID: id, OmitMessages: true}, &res); err != nil {
 		return fmt.Errorf("session.resume: %w", err)
 	}
-	switch {
-	case a.epoch == "":
-		a.epoch, a.lastSeq = res.ReplayEpoch, res.LastSequence
-	case res.ReplayEpoch != "" && res.ReplayEpoch != a.epoch:
+	switch resync, replay := a.pos.resumed(res.ReplayEpoch, res.LastSequence); {
+	case resync:
 		a.resync(ctx, res.ReplayEpoch, res.LastSequence)
-	case res.LastSequence > a.lastSeq:
+	case replay:
 		// Events landed between events.since and resume; we are subscribed
 		// now, so a second replay closes the window (live duplicates are
 		// dropped by cursor).
@@ -352,9 +342,8 @@ func (a *Agent) setup(ctx context.Context, c *Conn) error {
 	}
 	a.emit(ctx, Event{
 		AgentID: a.id, Generation: jsonInt(res.ExecutionGeneration),
-		Body: ResumeSnapshot{Prompts: open, Gap: a.gap, Running: res.Running, Pending: pending},
+		Body: ResumeSnapshot{Prompts: open, Gap: a.pos.takeGap(), Running: res.Running, Pending: pending},
 	})
-	a.gap = false
 	return nil
 }
 
@@ -401,11 +390,11 @@ func (a *Agent) replay(ctx context.Context, c *Conn, gapFill bool) error {
 	for i := 0; i < 1000; i++ {
 		var res eventsSinceResult
 		if err := c.Call(ctx, "session.events.since", eventsSinceParams{
-			SessionID: a.BotChatID(), LastSeen: a.lastSeq, ReplayEpoch: a.epoch,
+			SessionID: a.BotChatID(), LastSeen: a.pos.lastSeq, ReplayEpoch: a.pos.epoch,
 		}, &res); err != nil {
 			return fmt.Errorf("session.events.since: %w", err)
 		}
-		if ep := res.epoch(); res.SnapshotRequired || (ep != "" && ep != a.epoch) {
+		if ep := res.epoch(); a.pos.stale(res.SnapshotRequired, ep) {
 			a.resync(ctx, ep, res.latest())
 			return nil
 		}
@@ -437,8 +426,7 @@ func (a *Agent) replay(ctx context.Context, c *Conn, gapFill bool) error {
 // resync emits Resync and moves the cursor to (epoch, seq). An empty
 // epoch means "take the position from the next resume".
 func (a *Agent) resync(ctx context.Context, epoch string, seq int64) {
-	a.epoch, a.lastSeq = epoch, seq
-	a.gap = true
+	a.pos.reset(epoch, seq)
 	a.emit(ctx, Event{AgentID: a.id, Body: Resync{}})
 }
 
@@ -450,23 +438,14 @@ func (a *Agent) deliver(ctx context.Context, ev sessionEvent) bool {
 	}
 	e := decodeEvent(ev)
 	a.noteControl(ev.Type, e)
-	cursor := ""
-	if ev.Seq > 0 {
-		if ev.ReplayEpoch != "" && a.epoch != "" && ev.ReplayEpoch != a.epoch {
-			// The session's replay ring was reset (e.g. gateway restart
-			// without a persisted ring): continuity is lost.
-			a.resync(ctx, ev.ReplayEpoch, ev.Seq-1)
-		}
-		if ev.ReplayEpoch != "" && a.epoch == "" {
-			a.epoch = ev.ReplayEpoch
-		}
-		if ev.Seq <= a.lastSeq {
-			return false
-		}
-		a.lastSeq = ev.Seq
-		cursor = a.epoch + ":" + strconv.FormatInt(ev.Seq, 10)
+	deliver, resync := a.pos.observe(ev)
+	if resync {
+		a.emit(ctx, Event{AgentID: a.id, Body: Resync{}})
 	}
-	e.AgentID, e.Cursor = a.id, cursor
+	if !deliver {
+		return false
+	}
+	e.AgentID, e.Cursor = a.id, a.pos.position(ev)
 	a.emit(ctx, e)
 	return true
 }
@@ -620,13 +599,11 @@ func (a *Agent) history(ctx context.Context, c *Conn, sid, before string, limit 
 	cursor := ""
 	if before != "" {
 		key := sid + "\x00" + before
-		a.mu.Lock()
-		cached, ok := a.pages[key]
+		cached, ok := a.pages.Get(key)
 		if !useCache {
-			delete(a.pages, key)
+			a.pages.Delete(key)
 			ok = false
 		}
-		a.mu.Unlock()
 		if ok {
 			cursor = cached
 		} else {
@@ -675,12 +652,7 @@ func (a *Agent) history(ctx context.Context, c *Conn, sid, before string, limit 
 		}
 	}
 	if len(out) > 0 && cursor != "" {
-		a.mu.Lock()
-		if len(a.pages) >= historyCacheMax {
-			a.pages = map[string]string{}
-		}
-		a.pages[sid+"\x00"+out[0].ID] = cursor
-		a.mu.Unlock()
+		a.pages.Put(sid+"\x00"+out[0].ID, cursor)
 	}
 	return out, nil
 }
