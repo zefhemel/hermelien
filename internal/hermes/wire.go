@@ -1,0 +1,149 @@
+package hermes
+
+import "encoding/json"
+
+// Raw Hermes payloads that Hermelien uses, as observed on the session-authority
+// /api/ws path (docs/hermes-protocol-notes.md). Only the fields we read.
+
+const (
+	botChatTitle = "Bot Chat"
+	// botChatSource is the session_create source label that maps to the
+	// "desktop" platform hint (GFM, rich output).
+	botChatSource = "gui"
+)
+
+type clientCapabilitiesParams struct {
+	ServerRequests bool       `json:"server_requests"`
+	Client         clientInfo `json:"client"`
+}
+
+type clientInfo struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Kind    string `json:"kind"`
+}
+
+type sessionListParams struct {
+	Title         string `json:"title"`
+	IncludeHidden bool   `json:"include_hidden"`
+}
+
+type sessionListResult struct {
+	Sessions []struct {
+		ID         string `json:"id"`
+		SessionID  string `json:"session_id"`
+		ResolvedID string `json:"resolved_id"`
+		Title      string `json:"title"`
+	} `json:"sessions"`
+}
+
+type sessionCreateParams struct {
+	Title               string `json:"title"`
+	Hidden              bool   `json:"hidden"`
+	FollowProfileConfig bool   `json:"follow_profile_config"`
+	Source              string `json:"source"`
+}
+
+type sessionCreateResult struct {
+	SessionID       string `json:"session_id"`
+	StoredSessionID string `json:"stored_session_id"`
+}
+
+type sessionResumeParams struct {
+	SessionID    string `json:"session_id"`
+	OmitMessages bool   `json:"omit_messages"`
+}
+
+type sessionResumeResult struct {
+	SessionID       string `json:"session_id"`
+	StoredSessionID string `json:"stored_session_id"`
+	LastSequence    int64  `json:"last_sequence"`
+	ReplayEpoch     string `json:"replay_epoch"`
+	Running         bool   `json:"running"`
+}
+
+type eventsSinceParams struct {
+	SessionID   string `json:"session_id"`
+	LastSeen    int64  `json:"last_seen"`
+	ReplayEpoch string `json:"replay_epoch,omitempty"`
+}
+
+type eventsSinceResult struct {
+	Events           []sessionEvent `json:"events"`
+	LatestSeq        int64          `json:"latest_seq"`
+	LastSequence     int64          `json:"last_sequence"`
+	Epoch            string         `json:"epoch"`
+	ReplayEpoch      string         `json:"replay_epoch"`
+	Truncated        bool           `json:"truncated"`
+	SnapshotRequired bool           `json:"snapshot_required"`
+}
+
+func (r eventsSinceResult) epoch() string {
+	if r.ReplayEpoch != "" {
+		return r.ReplayEpoch
+	}
+	return r.Epoch
+}
+
+func (r eventsSinceResult) latest() int64 {
+	if r.LatestSeq != 0 {
+		return r.LatestSeq
+	}
+	return r.LastSequence
+}
+
+// sessionEvent is the params object of an "event" notification, and one entry
+// of session.events.since's events array.
+type sessionEvent struct {
+	Type        string          `json:"type"`
+	SessionID   string          `json:"session_id"`
+	Seq         int64           `json:"seq"`
+	ReplayEpoch string          `json:"replay_epoch"`
+	AdmissionID string          `json:"admission_id"`
+	Payload     json.RawMessage `json:"payload"`
+}
+
+type promptSubmitParams struct {
+	SessionID    string `json:"session_id"`
+	Text         string `json:"text"`
+	SubmissionID string `json:"submission_id"`
+}
+
+type promptSubmitResult struct {
+	AdmissionID string `json:"admission_id"`
+	Status      string `json:"status"`
+}
+
+type transcriptParams struct {
+	SessionID string `json:"session_id"`
+	Order     string `json:"order"`
+	Limit     int    `json:"limit"`
+	Cursor    string `json:"cursor,omitempty"`
+}
+
+type transcriptResult struct {
+	Rows       []transcriptRow `json:"rows"`
+	NextCursor string          `json:"next_cursor"`
+}
+
+type transcriptRow struct {
+	Role            string          `json:"role"`
+	Text            json.RawMessage `json:"text"` // string or null
+	Timestamp       float64         `json:"timestamp"`
+	RowID           json.RawMessage `json:"row_id"` // number or null
+	RowKind         string          `json:"row_kind"`
+	DisplayMetadata *struct {
+		SubmissionID string `json:"submission_id"`
+	} `json:"display_metadata"`
+}
+
+type profilesListResult struct {
+	Profiles []struct {
+		Name        string                     `json:"name"`
+		Path        string                     `json:"path"`
+		IsDefault   bool                       `json:"is_default"`
+		Description string                     `json:"description"`
+		DisplayName string                     `json:"display_name"`
+		UIMeta      map[string]json.RawMessage `json:"ui_meta"`
+	} `json:"profiles"`
+}
