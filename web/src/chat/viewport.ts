@@ -115,14 +115,34 @@ export function installViewport(root: HTMLElement): () => void {
   // something is focused again after a resume, a short viewport is stale.
   let resumed = false;
 
+  // Where `interactive-widget=resizes-content` is honoured (a real iPhone in
+  // standalone; not the iOS 27 simulator), the layout viewport shrinks with
+  // the keyboard, so layout minus visual height reads 0 and the composer
+  // kept its home-indicator padding above the keyboard. So the keyboard is
+  // also measured against the full height at this width: taken while nothing
+  // editable is focused (no software keyboard shows then), and kept as the
+  // largest height seen while something is.
+  let fullW = window.innerWidth;
+  let fullH = layoutHeight();
+
   const apply = () => {
     if (!active) return;
-    const stale = !!vv && resumed && !editableFocused() && ((vv as { scale?: number }).scale ?? 1) === 1;
+    const focused = editableFocused();
+    const stale = !!vv && resumed && !focused && ((vv as { scale?: number }).scale ?? 1) === 1;
     vvStale = stale;
+    const lh = layoutHeight();
+    if (window.innerWidth !== fullW || !focused) {
+      fullW = window.innerWidth;
+      fullH = lh;
+    } else {
+      fullH = Math.max(fullH, lh);
+    }
     const v = vv && !stale
-      ? computeViewportVars(vv, layoutHeight())
-      : { vvh: vv ? layoutHeight() : window.innerHeight, top: 0, keyboard: 0 };
-    kbHeight = v.keyboard;
+      ? computeViewportVars(vv, lh)
+      : { vvh: vv ? lh : window.innerHeight, top: 0, keyboard: 0 };
+    kbHeight = vv && !stale && focused
+      ? Math.max(v.keyboard, Math.round(fullH - Math.max(0, vv.height)))
+      : v.keyboard;
     const s = root.style;
     const vvh = `${v.vvh}px`;
     const top = `${v.top}px`;
