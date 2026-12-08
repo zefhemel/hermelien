@@ -452,6 +452,10 @@ type stubPort struct {
 	hang    bool                   // Submit waits for its context to end
 	submits atomic.Int32
 	queued  atomic.Bool // Submit's receipt says queued
+
+	titles     map[string]string // SessionTitle's answers by session id
+	titleErr   error             // SessionTitle's error
+	titleCalls atomic.Int32
 }
 
 func newStubPort(n int, base time.Time) *stubPort {
@@ -504,6 +508,13 @@ func (p *stubPort) SteerQueued(context.Context, string) (hermes.QueueResult, err
 	return "", hermes.ErrNotConnected
 }
 func (p *stubPort) BotChatID() string { return "stub" }
+func (p *stubPort) SessionTitle(_ context.Context, id string) (string, error) {
+	p.titleCalls.Add(1)
+	if p.titleErr != nil {
+		return "", p.titleErr
+	}
+	return p.titles[id], nil
+}
 func (p *stubPort) History(_ context.Context, before string, limit int) ([]hermes.RawMessage, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

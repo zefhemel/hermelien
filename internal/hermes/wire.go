@@ -26,18 +26,24 @@ type clientInfo struct {
 	Kind    string `json:"kind"`
 }
 
+// sessionListParams: Title filters by exact title (the Bot Chat lookup);
+// Limit caps the answer (the title lookup). Both are left out when zero, so
+// the Bot Chat lookup sends what the recordings hold.
 type sessionListParams struct {
-	Title         string `json:"title"`
+	Title         string `json:"title,omitempty"`
 	IncludeHidden bool   `json:"include_hidden"`
+	Limit         int    `json:"limit,omitempty"`
 }
 
 type sessionListResult struct {
-	Sessions []struct {
-		ID         string `json:"id"`
-		SessionID  string `json:"session_id"`
-		ResolvedID string `json:"resolved_id"`
-		Title      string `json:"title"`
-	} `json:"sessions"`
+	Sessions []listedSession `json:"sessions"`
+}
+
+type listedSession struct {
+	ID         string `json:"id"`
+	SessionID  string `json:"session_id"`
+	ResolvedID string `json:"resolved_id"`
+	Title      string `json:"title"`
 }
 
 type sessionCreateParams struct {

@@ -61,6 +61,7 @@ func TestLoginGuardsEverythingButTheShell(t *testing.T) {
 		"/sw.js":                     200,
 		"/api/version":               401,
 		"/api/history":               401,
+		"/api/sessions/title":        401,
 		"/api/agents/default/avatar": 401,
 		"/debug/metrics":             401,
 	} {

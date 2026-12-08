@@ -41,6 +41,10 @@ type AgentPort interface {
 	// Waiting messages in Hermes's queue (actions.go).
 	CancelQueued(ctx context.Context, admissionID string) (hermes.QueueResult, error)
 	SteerQueued(ctx context.Context, admissionID string) (hermes.QueueResult, error)
+
+	// SessionTitle is a stored session's title ("" when unknown), for
+	// @session refs (titles.go).
+	SessionTitle(ctx context.Context, id string) (string, error)
 }
 
 // Config configures a Server.
@@ -134,6 +138,7 @@ func New(cfg Config, ports map[string]AgentPort, j *journal.Journal) *Server {
 	s.mux = http.NewServeMux()
 	s.mux.HandleFunc("GET /ws", s.serveWS)
 	s.mux.HandleFunc("GET /api/history", s.serveHistory)
+	s.mux.HandleFunc("GET /api/sessions/title", s.serveSessionTitle)
 	s.mux.HandleFunc("GET /api/agents/{id}/avatar", s.serveAvatar)
 	s.mux.HandleFunc("GET /api/agents/{id}/settings", s.getBotSettings)
 	s.mux.HandleFunc("PATCH /api/agents/{id}/settings", s.patchBotSettings)

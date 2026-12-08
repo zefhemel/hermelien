@@ -1,0 +1,130 @@
+package hermes
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+)
+
+// Session titles, for the @session refs in chat text: one session.list on
+// the Bot Chat's link answers them all, cached.
+
+const (
+	// titleTTL is how long one session.list answers title lookups.
+	titleTTL = 5 * time.Minute
+	// titleMissRefresh: an id the cached list lacks (or a stale list whose
+	// refresh failed) lists again at most this often.
+	titleMissRefresh = time.Minute
+	// titleTimeout bounds one session.list, the wait for a connection
+	// included.
+	titleTimeout = 5 * time.Second
+	// titleListLimit is how many sessions one list asks for.
+	titleListLimit = 200
+)
+
+// SessionTitle is the title of stored session id (its id, session_id or
+// resolved_id), or "" when Hermes's newest sessions don't include it. A
+// failed lookup answers what the cache had, with the error.
+func (a *Agent) SessionTitle(ctx context.Context, id string) (string, error) {
+	return a.titles.lookup(ctx, id, a.listTitles)
+}
+
+// listTitles lists the newest sessions, hidden ones included, as titles by
+// every id they go by.
+func (a *Agent) listTitles(ctx context.Context) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, titleTimeout)
+	defer cancel()
+	c, _, err := a.link.conn(ctx, waitConn, nil)
+	if err != nil {
+		return nil, fmt.Errorf("hermes session titles: %w", err)
+	}
+	var res sessionListResult
+	if err := c.Call(ctx, "session.list", sessionListParams{IncludeHidden: true, Limit: titleListLimit}, &res); err != nil {
+		return nil, fmt.Errorf("session.list: %w", err)
+	}
+	return res.titles(), nil
+}
+
+// titles maps each listed session's id, session_id and resolved_id to its
+// title (untitled sessions are left out).
+func (r sessionListResult) titles() map[string]string {
+	out := map[string]string{}
+	for _, s := range r.Sessions {
+		if s.Title == "" {
+			continue
+		}
+		for _, id := range []string{s.ID, s.SessionID, s.ResolvedID} {
+			if id != "" {
+				out[id] = s.Title
+			}
+		}
+	}
+	return out
+}
+
+// titleCache is the last session list. One list runs at a time; lookups
+// that need it meanwhile wait for it.
+type titleCache struct {
+	now func() time.Time
+
+	mu     sync.Mutex
+	byID   map[string]string
+	listed time.Time    // when byID was listed
+	tried  time.Time    // when the last list started
+	flight *titleFlight // the list running now, if any
+}
+
+type titleFlight struct {
+	done chan struct{}
+	err  error // set before done closes
+}
+
+func newTitleCache() *titleCache { return &titleCache{now: time.Now} }
+
+// lookup answers id's title from the cache, listing (with list) first when
+// the cache is older than titleTTL or lacks id, at most once per
+// titleMissRefresh. A waiting lookup gives up with its ctx; the list runs on
+// for the others, bounded by list itself.
+func (c *titleCache) lookup(ctx context.Context, id string, list func(context.Context) (map[string]string, error)) (string, error) {
+	if id == "" {
+		return "", nil
+	}
+	c.mu.Lock()
+	f := c.flight
+	if f == nil {
+		now := c.now()
+		title, ok := c.byID[id]
+		fresh := c.byID != nil && now.Sub(c.listed) < titleTTL
+		due := c.tried.IsZero() || now.Sub(c.tried) >= titleMissRefresh
+		if (fresh && ok) || !due {
+			c.mu.Unlock()
+			return title, nil
+		}
+		f = &titleFlight{done: make(chan struct{})}
+		c.flight, c.tried = f, now
+		go c.run(context.WithoutCancel(ctx), f, list)
+	}
+	c.mu.Unlock()
+
+	select {
+	case <-f.done:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.byID[id], f.err
+}
+
+func (c *titleCache) run(ctx context.Context, f *titleFlight, list func(context.Context) (map[string]string, error)) {
+	got, err := list(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err == nil {
+		c.byID, c.listed = got, c.now()
+	}
+	f.err = err
+	c.flight = nil
+	close(f.done)
+}

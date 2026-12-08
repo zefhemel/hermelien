@@ -64,17 +64,18 @@ func AttachDialer(hermesBin, profile string, opts ...DialOption) DialFunc {
 // Call Run once; the other methods are safe for concurrent use.
 //
 // It is a facade: link supervises the connection, pos tracks the stream
-// position, asked remembers Hermes's questions and pager pages the
-// transcript.
+// position, asked remembers Hermes's questions, pager pages the transcript
+// and titles caches other sessions' titles.
 type Agent struct {
 	id     string
 	log    *slog.Logger
 	events chan Event
 
-	link  *link
-	pos   cursor // only touched by the Run goroutine
-	asked promptMemory
-	pager transcriptPager
+	link   *link
+	pos    cursor // only touched by the Run goroutine
+	asked  promptMemory
+	pager  transcriptPager
+	titles *titleCache
 }
 
 // NewAgent returns an agent for profile id. dial is called for every
@@ -89,6 +90,7 @@ func NewAgent(id string, dial func(ctx context.Context, mode AttachMode) (*Conn,
 		pos:    newCursor(),
 		asked:  newPromptMemory(),
 		pager:  newTranscriptPager(),
+		titles: newTitleCache(),
 	}
 }
 
