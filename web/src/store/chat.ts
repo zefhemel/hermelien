@@ -5,6 +5,7 @@
 import { computed, signal, type ReadonlySignal, type Signal } from "@preact/signals";
 import type { Agent, Live, Message, Prompt, Task } from "../protocol";
 import { timeOf } from "../time";
+import { lastShown } from "../chat/timeline";
 import { replaceOptimistic } from "./apply";
 
 /** Messages per agent, oldest first. Replaced (never mutated) on every change. */
@@ -73,6 +74,8 @@ export function resetChat(): void {
   promptSignals.clear();
   taskSignals.clear();
   upNextSignals.clear();
+  typingSignals.clear();
+  typingHeld.clear();
 }
 
 function setList(agentId: string, list: Message[]): void {
@@ -145,6 +148,48 @@ export function applyLive(l: Live): void {
     if (end > cur.length) s.value = cur + l.delta.slice(cur.length - l.offset);
   }
   // offset > length: a gap. Keep what we have; the journaled message fills it in.
+}
+
+// ---- Typing indicator --------------------------------------------------------
+
+/** How long the typing indicator holds on after the status goes quiet. */
+export const TYPING_HOLD_MS = 60_000;
+
+const typingSignals: Map<string, ReadonlySignal<string | null>> = new Map();
+/** Per agent: the message the indicator was first shown after, and when. */
+const typingHeld: Map<string, { id: string; since: number }> = new Map();
+/** Bumped when a hold runs out, so typingAfter re-evaluates. */
+const typingExpired = signal(0);
+
+/**
+ * The id of the message the typing indicator follows, or null for none: the
+ * newest message the chat shows is the user's (not failed) and a reply is
+ * awaited or the agent has a status. Once shown for a message, it stays until
+ * the reply arrives or TYPING_HOLD_MS pass, so a flickering status can't add
+ * and remove a row.
+ */
+export function typingAfter(agentId: string): ReadonlySignal<string | null> {
+  let s = typingSignals.get(agentId);
+  if (!s) {
+    s = computed(() => {
+      void typingExpired.value;
+      const list = messages.value.get(agentId) ?? [];
+      // A waiting message is in the tray, not the chat.
+      const last = lastShown(list);
+      if (!last || last.role !== "user" || last.state === "failed") return null;
+      const waiting = awaitingReply.value.has(agentId) || (status.value.get(agentId) ?? "") !== "";
+      let held = typingHeld.get(agentId);
+      if (waiting && held?.id !== last.id) typingHeld.set(agentId, (held = { id: last.id, since: Date.now() }));
+      if (held?.id !== last.id) return null;
+      if (waiting) return last.id;
+      const left = held.since + TYPING_HOLD_MS - Date.now();
+      if (left <= 0) return null;
+      setTimeout(() => typingExpired.value++, left);
+      return last.id;
+    });
+    typingSignals.set(agentId, s);
+  }
+  return s;
 }
 
 /** Adds older messages (history paging) before the cached ones, skipping duplicates. */

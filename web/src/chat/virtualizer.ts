@@ -97,6 +97,11 @@ export class Virtualizer {
     this.settle();
   }
 
+  /** Id of the item at index i, or "" past the ends. */
+  idAt(i: number): string {
+    return this.ids[i] ?? "";
+  }
+
   /** Index of the item with this id, or -1. */
   indexOf(id: string): number {
     return this.index.get(id) ?? -1;

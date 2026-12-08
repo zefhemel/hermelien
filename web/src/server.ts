@@ -1,11 +1,11 @@
 // The server's own API (not the chat): login sessions (internal/auth) and
-// version / self-upgrade (internal/update).
-//
-// When the login is on, everything but the app shell needs a session. Any
-// request answered 401 calls noteUnauthorized(), which flips needsLogin: the
-// app then shows the login form instead of reconnecting forever.
+// version / self-upgrade (internal/update). A request answered 401 flips
+// needsLogin (api.ts).
 
 import { signal } from "@preact/signals";
+import { apiFetch, errorOf, needsLogin, noteUnauthorized } from "./api";
+
+export { needsLogin, noteUnauthorized };
 
 export interface SessionInfo {
   /** The login is on. */
@@ -25,23 +25,6 @@ type Fetch = typeof fetch;
 
 /** What /api/session said last; null until it answered. */
 export const session = signal<SessionInfo | null>(null);
-
-/** The server wants a login: show the login form. */
-export const needsLogin = signal(false);
-
-export function noteUnauthorized(): void {
-  needsLogin.value = true;
-}
-
-async function errorOf(res: Response, fallback: string): Promise<Error> {
-  try {
-    const body = (await res.json()) as { error?: string };
-    if (body.error) return new Error(body.error);
-  } catch {
-    // not JSON
-  }
-  return new Error(`${fallback} (HTTP ${res.status}).`);
-}
 
 /** GET /api/session; null when the server can't be reached. Updates `session` and `needsLogin`. */
 export async function fetchSession(f: Fetch = fetch): Promise<SessionInfo | null> {
@@ -81,27 +64,21 @@ export async function logout(f: Fetch = fetch): Promise<void> {
 
 /** GET /api/version; null when unreachable or not allowed (401 also notes it). */
 export async function fetchVersion(f: Fetch = fetch): Promise<VersionInfo | null> {
-  let res: Response;
   try {
-    res = await f("/api/version", { headers: { Accept: "application/json" }, cache: "no-store" });
+    return await apiFetch<VersionInfo>("/api/version", { headers: { Accept: "application/json" }, cache: "no-store", fetch: f });
   } catch {
     return null;
   }
-  if (res.status === 401) noteUnauthorized();
-  if (!res.ok) return null;
-  return (await res.json()) as VersionInfo;
 }
 
 /** POST /api/upgrade: resolves with the installed version once the server has replaced itself (it restarts next). */
 export async function startUpgrade(f: Fetch = fetch): Promise<string> {
-  let res: Response;
-  try {
-    res = await f("/api/upgrade", { method: "POST", headers: { Accept: "application/json" } });
-  } catch {
-    throw new Error("Couldn't reach Hermelien.");
-  }
-  if (res.status === 401) noteUnauthorized();
-  if (!res.ok) throw await errorOf(res, "The update failed");
-  const body = (await res.json()) as { version: string };
+  const fetchOrFail: Fetch = (...a) => f(...a).catch(() => Promise.reject(new Error("Couldn't reach Hermelien.")));
+  const body = await apiFetch<{ version: string }>("/api/upgrade", {
+    method: "POST",
+    headers: { Accept: "application/json" },
+    fallback: "The update failed",
+    fetch: fetchOrFail,
+  });
   return body.version;
 }

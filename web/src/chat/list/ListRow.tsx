@@ -1,0 +1,85 @@
+// One row of the message list: a message, the typing placeholder, or a prompt
+// or task card. Cards load as their own chunk (lazyCards.ts); until it is in,
+// a card shows its title only.
+
+import type { ComponentChildren } from "preact";
+import { useContext } from "preact/hooks";
+import type { Message, Task } from "../../protocol";
+import { connection } from "../../store/chat";
+import { answerPrompt } from "../../sync/actions";
+import { ConnectionContext } from "../ConnectionContext";
+import { cardModule, loadCards } from "../lazyCards";
+import { Message as MessageView, Typing } from "../Message";
+import { rowKey, type Item } from "../timeline";
+
+type Cards = NonNullable<typeof cardModule.value>;
+
+const noOpen = () => {};
+
+/** A card row: the card once its chunk is in (loading it if needed), else `fallback`. */
+function LazyCard({ id, card, fallback }: { id: string; card: (mod: Cards) => ComponentChildren; fallback: ComponentChildren }) {
+  const mod = cardModule.value;
+  if (!mod) void loadCards().catch(() => {});
+  return (
+    <div class="row row-card" data-id={id}>
+      {mod ? card(mod) : fallback}
+    </div>
+  );
+}
+
+export interface ListRowProps {
+  m: Item;
+  onRetry?: (msg: Message) => void;
+  onOpenTask?: (t: Task) => void;
+}
+
+export function ListRow({ m, onRetry, onOpenTask }: ListRowProps) {
+  const conn = useContext(ConnectionContext);
+  switch (m.kind) {
+    case "task": {
+      const t = m.task;
+      const open = onOpenTask ? () => onOpenTask(t) : noOpen;
+      return (
+        <LazyCard
+          id={rowKey(m)}
+          card={(mod) => <mod.TaskCard task={t} onOpen={open} />}
+          fallback={
+            <button type="button" class="task-card" onClick={open}>
+              <span class="task-head">
+                <span class="task-title">{t.title}</span>
+              </span>
+            </button>
+          }
+        />
+      );
+    }
+    case "prompt": {
+      const p = m.prompt;
+      return (
+        <LazyCard
+          id={rowKey(m)}
+          card={(mod) => (
+            <mod.PromptCard prompt={p} online={connection.value === "online"} onAnswer={(a) => answerPrompt(conn, p, a)} />
+          )}
+          fallback={
+            <div class="prompt-card">
+              <p class="prompt-title">{p.title}</p>
+            </div>
+          }
+        />
+      );
+    }
+    case "typing":
+      return (
+        <div class="row row-agent" data-id={rowKey(m)}>
+          <Typing agentId={m.agentId} />
+        </div>
+      );
+    case "message":
+      return (
+        <div class={`row row-${m.msg.role}`} data-id={m.msg.id}>
+          <MessageView msg={m.msg} onRetry={onRetry} />
+        </div>
+      );
+  }
+}

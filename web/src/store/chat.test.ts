@@ -1,6 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Message } from "../protocol";
-import { applyLive, messages, resetChat, streaming, upNext, upsert } from "./chat";
+import {
+  applyLive,
+  clearAwaiting,
+  markAwaiting,
+  messages,
+  resetChat,
+  setStatus,
+  streaming,
+  TYPING_HOLD_MS,
+  typingAfter,
+  upNext,
+  upsert,
+} from "./chat";
 
 const um = (id: string, sec: number, state: Message["state"], agentId = "default"): Message => ({
   id,
@@ -56,5 +68,42 @@ describe("streaming", () => {
     expect(streaming.value).toBe(true);
     resetChat();
     expect(streaming.value).toBe(false);
+  });
+});
+
+describe("typingAfter", () => {
+  it("follows the user's message while a reply is awaited, and holds through a quiet status", () => {
+    vi.useFakeTimers();
+    try {
+      resetChat();
+      const typing = typingAfter("default");
+      upsert(um("ask", 1, "complete"));
+      expect(typing.value).toBeNull();
+      setStatus("default", "Thinking…");
+      expect(typing.value).toBe("ask");
+      setStatus("default", "");
+      expect(typing.value).toBe("ask");
+      vi.advanceTimersByTime(TYPING_HOLD_MS);
+      expect(typing.value).toBeNull();
+      setStatus("default", "Typing…");
+      expect(typing.value).toBe("ask");
+      upsert({ ...um("reply", 2, "streaming"), role: "agent" });
+      expect(typing.value).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is null after a failed or waiting message", () => {
+    resetChat();
+    const typing = typingAfter("default");
+    markAwaiting("default");
+    upsert(um("x", 1, "failed"));
+    expect(typing.value).toBeNull();
+    upsert(um("y", 2, "complete"));
+    expect(typing.value).toBe("y");
+    upsert(um("z", 3, "queued"));
+    expect(typing.value).toBe("y");
+    clearAwaiting("default");
   });
 });

@@ -204,7 +204,12 @@ export function Message({ msg, onRetry }: MessageProps) {
   const html = useMemo(() => (isAgent && !blocks ? renderMarkdown(text) : ""), [isAgent, text, blocks]);
   const failed = msg.state === "failed";
   // Animate in once: messages sent from this device.
-  const [appear] = useState(() => freshIds.delete(msg.id) || (msg.clientId ? freshIds.delete(msg.clientId) : false));
+  const [appear] = useState(() => freshIds.has(msg.id) || (!!msg.clientId && freshIds.has(msg.clientId)));
+  useEffect(() => {
+    if (!appear) return;
+    freshIds.delete(msg.id);
+    if (msg.clientId) freshIds.delete(msg.clientId);
+  }, []);
   const cls = `bubble bubble-${msg.role} is-${msg.state}`;
   const streaming = isAgent && msg.state === "streaming";
   const step = streaming ? currentStep(msg.activity, text !== "") : undefined;

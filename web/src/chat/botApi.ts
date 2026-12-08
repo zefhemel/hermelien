@@ -1,7 +1,7 @@
 // The bot settings API (internal/server/bots.go). Changes are written to the
 // bot in Hermes itself, so they show in Hermes Desktop too.
 
-import { noteUnauthorized } from "../server";
+import { apiFetch } from "../api";
 
 export interface BotSettings {
   title: string;
@@ -18,41 +18,29 @@ export type BotUpdate = Partial<Pick<BotSettings, "title" | "color" | "shape" | 
 
 const base = (agentId: string) => `/api/agents/${encodeURIComponent(agentId)}`;
 
-async function failure(res: Response): Promise<Error> {
-  if (res.status === 401) noteUnauthorized();
-  try {
-    const body = (await res.json()) as { error?: string };
-    if (body.error) return new Error(body.error);
-  } catch {
-    // not JSON
-  }
-  return new Error(`Couldn't save (HTTP ${res.status}).`);
+const failed = "Couldn't save";
+
+export function getBotSettings(agentId: string): Promise<BotSettings> {
+  return apiFetch<BotSettings>(`${base(agentId)}/settings`, { headers: { Accept: "application/json" }, fallback: failed });
 }
 
-export async function getBotSettings(agentId: string): Promise<BotSettings> {
-  const res = await fetch(`${base(agentId)}/settings`, { headers: { Accept: "application/json" } });
-  if (!res.ok) throw await failure(res);
-  return (await res.json()) as BotSettings;
-}
-
-export async function updateBotSettings(agentId: string, u: BotUpdate): Promise<BotSettings> {
-  const res = await fetch(`${base(agentId)}/settings`, {
+export function updateBotSettings(agentId: string, u: BotUpdate): Promise<BotSettings> {
+  return apiFetch<BotSettings>(`${base(agentId)}/settings`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify(u),
+    fallback: failed,
   });
-  if (!res.ok) throw await failure(res);
-  return (await res.json()) as BotSettings;
 }
 
 /** Uploads a picture, or removes it (null). */
 export async function setBotPicture(agentId: string, picture: Blob | null): Promise<void> {
-  const res = await fetch(`${base(agentId)}/picture`, {
+  await apiFetch<unknown>(`${base(agentId)}/picture`, {
     method: picture ? "PUT" : "DELETE",
     headers: picture ? { "Content-Type": picture.type } : undefined,
     body: picture ?? undefined,
+    fallback: failed,
   });
-  if (!res.ok) throw await failure(res);
 }
 
 /** Edge of the square a chosen photo is cropped and scaled to. */

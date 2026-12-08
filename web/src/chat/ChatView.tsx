@@ -11,7 +11,8 @@ import { Composer } from "./Composer";
 import { Header } from "./Header";
 import { cardModule, loadCards } from "./lazyCards";
 import { applyTint, lookOf, readLook, saveLook } from "./look";
-import { MessageList, type FetchHistory } from "./MessageList";
+import type { FetchHistory } from "../sync/history";
+import { MessageList } from "./MessageList";
 import { UpdateNotice, useServerUpdate, type UpdateApi } from "./UpdateNotice";
 import { UpNextTray } from "./UpNextTray";
 
