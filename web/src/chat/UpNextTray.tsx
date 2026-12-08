@@ -1,7 +1,7 @@
 // The up next tray, above the composer: messages sent while the bot was busy,
-// waiting in Hermes's queue (not chat bubbles until Hermes runs them). One
-// shows with "Up next, after this reply"; several show the oldest and
-// "+N more", and a tap lists them all. Each has a Steer pill (only when
+// waiting in Hermes's queue (not chat bubbles until Hermes runs them). Every
+// one is a row, oldest first; the first says "Up next, after this reply", and
+// a long queue scrolls within the tray. Each has a Steer pill (only when
 // Hermes offers it) that hands it to the running reply, and a trash button
 // that deletes it at once. Both need a connection, and a server copy: a send
 // the server hasn't listed yet (still under its clientId) can't be touched.
@@ -33,7 +33,6 @@ const unlisted = (m: Message) => !!m.clientId && m.id === m.clientId;
 
 export function UpNextTray({ agentId, online, onAction = queueAction }: UpNextTrayProps) {
   const all = upNext(agentId).value;
-  const [expanded, setExpanded] = useState(false);
   // Rows with a delete in flight (hidden until the server drops them), and
   // rows steered from here, by the state they had then (shown as steering
   // until the server's copy changes state or leaves, so the pill can't come
@@ -72,15 +71,7 @@ export function UpNextTray({ agentId, online, onAction = queueAction }: UpNextTr
   }, [all, steering]);
 
   const list = all.filter((m) => !deleting.has(m.id));
-  // Down to one: the next batch starts folded again.
-  useEffect(() => {
-    if (expanded && list.length <= 1) setExpanded(false);
-  }, [expanded, list.length]);
-
   if (list.length === 0 && !error) return null;
-  const open = expanded && list.length > 1;
-  const shown = open ? list : list.slice(0, 1);
-  const more = list.length - 1;
 
   const without = (s: ReadonlySet<string>, id: string) => new Set([...s].filter((x) => x !== id));
   /** Drops row id's hold, if it is still hold n (a later steer has its own). */
@@ -129,40 +120,20 @@ export function UpNextTray({ agentId, online, onAction = queueAction }: UpNextTr
 
   return (
     <section class="upnext" aria-label="Up next">
-      {shown.length > 0 && (
+      {list.length > 0 && (
         <ul class="upnext-list">
-          {shown.map((m, i) => {
+          {list.map((m, i) => {
             const isSteering = m.state === "steering" || steering.has(m.id);
             const pending = unlisted(m);
-            const text = <span class="upnext-text">{m.text}</span>;
-            const sub = i === 0 && (
-              <span class="upnext-sub">
-                Up next, after this reply
-                {!open && more > 0 && <span class="upnext-more"> · +{more} more</span>}
-              </span>
-            );
             return (
               <li key={m.id} class={`upnext-row${isSteering ? " is-steering" : ""}${pending ? " is-pending" : ""}`}>
                 <span class="upnext-icon" aria-hidden="true">
                   {i === 0 && <ClockIcon />}
                 </span>
-                {i === 0 && list.length > 1 ? (
-                  <button
-                    type="button"
-                    class="upnext-main upnext-toggle"
-                    aria-expanded={open}
-                    onMouseDown={keepFocus}
-                    onClick={() => setExpanded(!open)}
-                  >
-                    {text}
-                    {sub}
-                  </button>
-                ) : (
-                  <span class="upnext-main">
-                    {text}
-                    {sub}
-                  </span>
-                )}
+                <span class="upnext-main">
+                  <span class="upnext-text">{m.text}</span>
+                  {i === 0 && <span class="upnext-sub">Up next, after this reply</span>}
+                </span>
                 {isSteering ? (
                   <span class="upnext-steering">Steering…</span>
                 ) : (

@@ -74,13 +74,12 @@ test.describe("up next", () => {
       await expect(rows(page).first().getByRole("button", { name: "Delete" })).toBeEnabled();
 
       await send(page, "Reply with exactly: two");
-      await expect(tray(page)).toContainText("+1 more");
+      // Both show, each as its own row.
+      await expect(rows(page)).toHaveCount(2);
       await expect(userBubble(page, "Reply with exactly: two")).toHaveCount(0);
       await expect(placeholders(page)).toHaveCount(1);
 
-      // Tap the tray to see both, then delete the second.
-      await page.locator(".upnext-toggle").click();
-      await expect(rows(page)).toHaveCount(2);
+      // Delete the second.
       const second = rows(page).nth(1);
       await expect(second.locator(".upnext-text")).toHaveText("Reply with exactly: two");
       await expect(second.getByRole("button", { name: "Delete" })).toBeEnabled();

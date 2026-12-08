@@ -91,22 +91,22 @@ describe("UpNextTray", () => {
     expect(trashIn(rows()[0])).not.toBeNull();
   });
 
-  it("shows the oldest plus a count, and expands to every row when tapped", async () => {
+  it("lists every waiting message, oldest first, each with its own Steer and trash", () => {
     waiting("first");
     waiting("second");
     waiting("third");
     show();
-    expect(rows()).toHaveLength(1);
-    expect(rows()[0].querySelector(".upnext-text")?.textContent).toBe("first");
-    expect(tray()?.textContent).toContain("+2 more");
-
-    await click(host.querySelector(".upnext-toggle"));
     expect(rows().map((r) => r.querySelector(".upnext-text")?.textContent)).toEqual(["first", "second", "third"]);
     for (const r of rows()) {
       expect(steerIn(r)).toBeDefined();
       expect(trashIn(r)).not.toBeNull();
     }
-    expect(tray()?.textContent).not.toContain("+2 more");
+    // Only the first carries the clock and the subline; nothing folds.
+    expect(rows()[0].querySelector(".upnext-icon svg")).not.toBeNull();
+    expect(rows()[1].querySelector(".upnext-icon svg")).toBeNull();
+    expect(tray()?.textContent?.match(/Up next, after this reply/g)).toHaveLength(1);
+    expect(tray()?.textContent).not.toContain("more");
+    expect(host.querySelector("[aria-expanded]")).toBeNull();
   });
 
   it("a row being steered shows Steering… instead of the pill", () => {
