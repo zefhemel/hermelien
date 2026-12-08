@@ -233,8 +233,15 @@ func checkTurn(t *testing.T, events []protocol.Event, live []protocol.Live, want
 	if got := liveText(t, live, done.ID); got != done.Text {
 		t.Errorf("live deltas concatenate to %q, final text %q", got, done.Text)
 	}
-	if got := statuses(t, events); strings.Join(got, "|") != "Thinking…|Typing…|" {
-		t.Errorf("status lines %q, want Thinking…, Typing…, \"\"", got)
+	// Thinking…, then Hermes's thinking line(s), then Typing…, then idle.
+	got := statuses(t, events)
+	if n := len(got); n < 3 || got[0] != "Thinking…" || got[n-2] != "Typing…" || got[n-1] != "" {
+		t.Errorf("status lines %q, want Thinking…, [thinking lines], Typing…, \"\"", got)
+	}
+	for _, s := range got[1 : max(1, len(got)-2)] {
+		if !strings.HasSuffix(s, "…") || strings.Contains(s, "...") {
+			t.Errorf("thinking line %q", s)
+		}
 	}
 }
 

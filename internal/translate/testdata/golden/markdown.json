@@ -27,6 +27,20 @@
     ]
   },
   {
+    "kind": "thinking.delta",
+    "cursor": "0c1f723a040445d4befb3011b5c354d9:57",
+    "events": [
+      {
+        "seq": 0,
+        "type": "agent.status",
+        "agentId": "default",
+        "data": {
+          "status": "ヽ(\u003e∀\u003c☆)☆ musing…"
+        }
+      }
+    ]
+  },
+  {
     "kind": "message.delta",
     "cursor": "0c1f723a040445d4befb3011b5c354d9:59",
     "events": [

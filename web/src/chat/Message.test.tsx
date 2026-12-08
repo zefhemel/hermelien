@@ -3,7 +3,7 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Message as Msg } from "../protocol";
-import { applyLive, liveText, resetChat, upsert } from "../store/chat";
+import { applyLive, liveText, resetChat, setStatus, upsert } from "../store/chat";
 import { Message } from "./Message";
 
 let host: HTMLElement;
@@ -178,5 +178,17 @@ describe("Message activity", () => {
   it("shows nothing extra for replies without activity", () => {
     act(() => render(<Message msg={msg({ text: "plain" })} />, host));
     expect(host.querySelector(".activity, .activity-line")).toBeNull();
+  });
+});
+
+describe("Message thinking line", () => {
+  it("shows Hermes's thinking line instead of the dots, and dots for generic statuses", () => {
+    act(() => setStatus("default", "(⌐■_■) cogitating…"));
+    act(() => render(<Message msg={msg({ state: "streaming" })} />, host));
+    expect(host.querySelector(".thinking")?.textContent).toBe("(⌐■_■) cogitating…");
+    expect(host.querySelector(".typing")).toBeNull();
+    act(() => setStatus("default", "Thinking…"));
+    expect(host.querySelector(".thinking")).toBeNull();
+    expect(host.querySelector(".typing")).not.toBeNull();
   });
 });

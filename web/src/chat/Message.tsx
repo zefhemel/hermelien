@@ -10,7 +10,7 @@ import { effect } from "@preact/signals";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Message as ChatMessage, Step } from "../protocol";
 import { activitySummary, currentStep, formatDuration, stepLabel } from "./activity";
-import { freshIds, liveText } from "../store/chat";
+import { freshIds, liveText, status } from "../store/chat";
 import { renderMarkdown } from "./markdown";
 import { revealStep } from "./reveal";
 
@@ -134,6 +134,24 @@ function ActivitySummary({ id, steps }: { id: string; steps: Step[] }) {
   );
 }
 
+/** Generic statuses, which the dots already say; anything else is Hermes's own thinking line. */
+const GENERIC_STATUS = new Set(["", "Thinking…", "Typing…"]);
+
+/** Hermes's playful thinking line ("(⌐■_■) cogitating…") for an agent, or "". */
+export function thinkingLine(agentId: string): string {
+  const s = status.value.get(agentId) ?? "";
+  return GENERIC_STATUS.has(s) ? "" : s;
+}
+
+function Thinking({ line }: { line: string }) {
+  // Keyed by the line, so each new line fades in.
+  return (
+    <div class="bubble bubble-agent thinking" role="status">
+      <span key={line}>{line}</span>
+    </div>
+  );
+}
+
 function TypingDots() {
   return (
     <div class="bubble bubble-agent typing" role="status" aria-label="Typing">
@@ -161,9 +179,10 @@ export function Message({ msg, onRetry }: MessageProps) {
   const step = streaming ? currentStep(msg.activity, text !== "") : undefined;
 
   if (streaming && text === "") {
+    const line = thinkingLine(msg.agentId);
     return (
       <div class={`msg msg-agent${appear ? " appear" : ""}`}>
-        <TypingDots />
+        {line ? <Thinking line={line} /> : <TypingDots />}
         {step && <ActivityLine step={step} />}
       </div>
     );

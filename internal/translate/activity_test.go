@@ -2,6 +2,7 @@ package translate
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"hermelien/internal/hermes"
@@ -98,5 +99,26 @@ func TestTranslateToolDetailTruncated(t *testing.T) {
 	d := msgs[len(msgs)-1].Activity[0].Detail
 	if len([]rune(d)) > maxDetail+1 || d[:8] != "line one" {
 		t.Errorf("detail %q", d)
+	}
+}
+
+// Hermes's thinking line becomes the status; empty or multi-line chunks
+// (real reasoning text) and chunks for unknown turns are not shown.
+func TestTranslateThinkingLine(t *testing.T) {
+	tr := newTest()
+	tr.Apply(toolEvent("message.start", "A", `{}`))
+	var got []string
+	for _, e := range []hermes.Event{
+		toolEvent("thinking.delta", "A", `{"text":"(⌐■_■) cogitating..."}`),
+		toolEvent("thinking.delta", "A", `{"text":""}`),
+		toolEvent("thinking.delta", "A", `{"text":"step one\nstep two"}`),
+		toolEvent("thinking.delta", "B", `{"text":"(◔_◔) formulating..."}`),
+		toolEvent("thinking.delta", "A", `{"text":"(◔_◔) formulating..."}`),
+	} {
+		es, _ := tr.Apply(e)
+		got = append(got, statuses(t, es)...)
+	}
+	if want := "(⌐■_■) cogitating…|(◔_◔) formulating…"; strings.Join(got, "|") != want {
+		t.Errorf("statuses %q, want %q", got, want)
 	}
 }

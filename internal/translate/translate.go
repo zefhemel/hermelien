@@ -191,6 +191,19 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 			events = append(events, protocol.MessageUpserted(tr.snapshot()))
 		}
 
+	case "thinking.delta":
+		// Hermes's playful "(⌐■_■) cogitating..." line while the model thinks:
+		// shown as the status. Empty chunks (thinking ended) change nothing.
+		var p struct {
+			Text string `json:"text"`
+		}
+		if e.AdmissionID == "" || t.finished[e.AdmissionID] || t.turns[e.AdmissionID] == nil || json.Unmarshal(e.Payload, &p) != nil {
+			return nil, nil
+		}
+		if line := thinkingLine(p.Text); line != "" {
+			events = t.setStatus(events, line)
+		}
+
 	case "session.info":
 		// A turn the session no longer runs nor queues, but that never
 		// completed (interrupted, crashed), is closed as failed. Partial
@@ -214,7 +227,7 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 			events = t.setStatus(events, StatusIdle)
 		}
 	}
-	// thinking.delta (reasoning is not shown), agent.step, session.usage,
+	// agent.step, session.usage,
 	// global change events, hermes.KindResync and anything unknown: nothing.
 	return events, live
 }
@@ -296,6 +309,18 @@ func (tr *turn) applyTool(kind string, p toolPayload) bool {
 		s.DurationMs = max(1, int64(*p.DurationS*1000+0.5))
 	}
 	return true
+}
+
+// maxThinking bounds a thinking line (runes).
+const maxThinking = 60
+
+// thinkingLine is a thinking chunk as a one-line status ("" to ignore it).
+func thinkingLine(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.ContainsAny(s, "\n\r") || len([]rune(s)) > maxThinking {
+		return ""
+	}
+	return strings.Replace(s, "...", "…", 1)
 }
 
 // shortDetail is the first line of a tool call's context, cut to maxDetail runes.
