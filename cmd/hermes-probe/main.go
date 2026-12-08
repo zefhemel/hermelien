@@ -35,7 +35,7 @@ const botChatTitle = "Bot Chat"
 
 func main() {
 	profile := flag.String("profile", "default", "Hermes profile to attach to")
-	script := flag.String("script", "describe", "script: describe|chat|markdown|long|tools|history|replay|since|dupe|approval|approval-smart|clarify|clarify-batch|subagent|process")
+	script := flag.String("script", "describe", "script: describe|chat|markdown|long|tools|history|replay|since|dupe|approval|approval-smart|clarify|clarify-batch|subagent|process|queue|queue-steer")
 	lastSeen := flag.Int64("last-seen", 0, "since: replay the event ring after this seq")
 	secondAnswer := flag.Bool("second-answer", true, "approval: answer the approval a second time to record already_resolved")
 	out := flag.String("out", "", "recording output file (jsonl); empty = stdout")
@@ -99,6 +99,10 @@ func main() {
 		err = p.subagent(ctx)
 	case "process":
 		err = p.process(ctx)
+	case "queue":
+		err = p.queue(ctx)
+	case "queue-steer":
+		err = p.queueSteer(ctx)
 	default:
 		err = fmt.Errorf("unknown script %q", *script)
 	}

@@ -13,7 +13,7 @@ to the `default` profile):
 
 ```sh
 for s in describe chat markdown long tools history replay dupe \
-         approval clarify clarify-batch subagent process; do
+         approval clarify clarify-batch subagent process queue queue-steer; do
   go run ./cmd/hermes-probe -profile default -script $s \
     -out internal/hermes/testdata/recordings/$s.jsonl
 done
@@ -25,6 +25,9 @@ answer approvals with "once" (never "always"), and switch the profile to
 `/approvals smart` afterwards. The mode switch runs on unrecorded side
 connections so the recording replays for a client that only resumes, submits
 and answers.
+
+The queue scripts (`queue`, `queue-steer`) also wait until the Bot Chat is
+idle; each runs a 20-second turn and sends short queued prompts behind it.
 
 The translator's golden files (`internal/translate/testdata/golden/`) are
 derived from these recordings; after re-recording, regenerate them with

@@ -322,3 +322,85 @@ func idString(id json.RawMessage) string {
 	_ = json.Unmarshal(id, &s)
 	return s
 }
+
+// TestRecordingsCoverQueue checks the queue recordings (Hermes's own prompt
+// queue, the "Up next" tray) show what later tasks replay: a queued
+// prompt.submit, a live session.info listing it in pending, and the cancel or
+// steer of a queued row. It skips when either recording is missing.
+func TestRecordingsCoverQueue(t *testing.T) {
+	for _, tc := range []struct {
+		name, verb, outcome string
+		calls               string
+	}{
+		{"queue", "prompt.cancel", "cancelled",
+			"client.capabilities,session.list,session.resume,prompt.submit,prompt.submit,prompt.submit,prompt.cancel"},
+		{"queue-steer", "prompt.steer_queued", "steered",
+			"client.capabilities,session.list,session.resume,prompt.submit,prompt.submit,prompt.steer_queued"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := loadRecording(t, "testdata/recordings/"+tc.name+".jsonl")
+			var calls []string
+			var queuedIDs []string // submission_ids of the queued sends
+			listed := false        // a session.info lists a queued row with controls
+			settled := false       // a message.complete carries the verb's outcome
+			for _, l := range lines {
+				f := decodeFrame(t, l)
+				if l.Dir == "out" && f.Method != "" {
+					calls = append(calls, f.Method)
+					if f.Method == "prompt.submit" {
+						var raw struct {
+							Params struct {
+								Queued       bool   `json:"queued"`
+								SubmissionID string `json:"submission_id"`
+							} `json:"params"`
+						}
+						_ = json.Unmarshal(l.Frame, &raw)
+						if raw.Params.Queued {
+							queuedIDs = append(queuedIDs, raw.Params.SubmissionID)
+						}
+					}
+					continue
+				}
+				if l.Dir != "in" || f.Method != "event" {
+					continue
+				}
+				switch f.Params.Type {
+				case "session.info":
+					var p struct {
+						Pending []struct {
+							AdmissionID string   `json:"admission_id"`
+							InputID     string   `json:"input_id"`
+							Status      string   `json:"status"`
+							Steering    *bool    `json:"steering"`
+							Controls    []string `json:"controls"`
+						} `json:"pending"`
+					}
+					_ = json.Unmarshal(f.Params.Payload, &p)
+					for _, r := range p.Pending {
+						if r.Status == "queued" && r.AdmissionID != "" && r.InputID != "" && r.Steering != nil && len(r.Controls) > 0 {
+							listed = true
+						}
+					}
+				case "message.complete":
+					var p struct {
+						Outcome string `json:"outcome"`
+					}
+					_ = json.Unmarshal(f.Params.Payload, &p)
+					settled = settled || p.Outcome == tc.outcome
+				}
+			}
+			if got := strings.Join(calls, ","); got != tc.calls {
+				t.Errorf("calls = %s\nwant    %s", got, tc.calls)
+			}
+			if len(queuedIDs) == 0 {
+				t.Error("no prompt.submit with queued: true")
+			}
+			if !listed {
+				t.Error("no session.info with a queued pending row (admission_id, input_id, steering, controls)")
+			}
+			if !settled {
+				t.Errorf("no message.complete with outcome %q", tc.outcome)
+			}
+		})
+	}
+}
