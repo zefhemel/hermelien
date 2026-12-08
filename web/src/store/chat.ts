@@ -2,7 +2,7 @@
 // that message's `liveText` signal, and a status change touches only `status`,
 // so neither re-renders the list.
 
-import { signal, type Signal } from "@preact/signals";
+import { computed, signal, type ReadonlySignal, type Signal } from "@preact/signals";
 import type { Agent, Live, Message, Prompt, Task } from "../protocol";
 import { replaceOptimistic, timeOf } from "./apply";
 
@@ -11,6 +11,21 @@ export const messages: Signal<Map<string, Message[]>> = signal(new Map());
 
 /** Text so far of each streaming message, keyed by message id. */
 export const liveText: Map<string, Signal<string>> = new Map();
+/** `liveText.size`, as a signal; kept in step by setLive / deleteLive. */
+const liveCount = signal(0);
+
+/** A reply is streaming in (the update machinery waits for it to end). */
+export const streaming: ReadonlySignal<boolean> = computed(() => liveCount.value > 0);
+
+function setLive(id: string, s: Signal<string>): void {
+  liveText.set(id, s);
+  liveCount.value = liveText.size;
+}
+
+function deleteLive(id: string): void {
+  liveText.delete(id);
+  liveCount.value = liveText.size;
+}
 
 /** Agent status line ("Thinking…", "Typing…", "") per agent. */
 export const status: Signal<Map<string, string>> = signal(new Map());
@@ -49,6 +64,7 @@ export const connection: Signal<ConnectionState> = signal("connecting");
 export function resetChat(): void {
   messages.value = new Map();
   liveText.clear();
+  liveCount.value = 0;
   awaitingReply.value = new Map();
   status.value = new Map();
   agents.value = new Map();
@@ -95,10 +111,10 @@ export function hydrate(agentId: string, msgs: Message[]): void {
 function syncLive(m: Message): void {
   if (m.state === "streaming") {
     const s = liveText.get(m.id);
-    if (!s) liveText.set(m.id, signal(m.text));
+    if (!s) setLive(m.id, signal(m.text));
     else if (m.text.length > s.value.length) s.value = m.text;
   } else {
-    liveText.delete(m.id);
+    deleteLive(m.id);
   }
 }
 
@@ -117,7 +133,7 @@ export function applyLive(l: Live): void {
   let s = liveText.get(l.messageId);
   if (!s) {
     s = signal("");
-    liveText.set(l.messageId, s);
+    setLive(l.messageId, s);
   }
   const cur = s.value;
   if (l.offset === cur.length) {

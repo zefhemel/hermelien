@@ -1,3 +1,4 @@
+import { computed, signal } from "@preact/signals";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import {
   ANCHOR_KEY,
@@ -7,7 +8,7 @@ import {
   consumeRestoredDraft,
   createUpdater,
   type UpdateDeps,
-} from "./update";
+} from ".";
 
 class FakeWorker extends EventTarget {
   state = "installed";
@@ -60,8 +61,8 @@ let container: FakeContainer;
 let doc: FakeDoc;
 let win: EventTarget;
 let storage: MemStorage;
-let composer: { focused: boolean; text: string };
-let streaming: boolean;
+const composer = signal({ focused: false, text: "" });
+const streaming = signal(false);
 let t0: number;
 let reload: Mock<() => void>;
 let showError: Mock<(message: string) => void>;
@@ -75,8 +76,10 @@ function deps(extra: Partial<UpdateDeps> = {}): Partial<UpdateDeps> {
     storage,
     now: () => Date.now() - t0,
     reload,
-    composer: () => composer,
-    streaming: () => streaming,
+    composerFocused: computed(() => composer.value.focused),
+    composerHasText: computed(() => composer.value.text.trim() !== ""),
+    draft: () => composer.peek().text,
+    streaming,
     saveDraft,
     scrollAnchor: () => ({ index: 41, offsetFromViewportBottom: 12 }),
     showError,
@@ -97,8 +100,8 @@ beforeEach(() => {
   doc = new FakeDoc();
   win = new EventTarget();
   storage = new MemStorage();
-  composer = { focused: false, text: "" };
-  streaming = false;
+  composer.value = { focused: false, text: "" };
+  streaming.value = false;
   reload = vi.fn(() => {
     log.push("reload");
   });
@@ -138,7 +141,7 @@ describe("update machinery", () => {
   });
 
   it("applies an update whose launch check finishes after 3 s, before any interaction, keeping the draft (U-ios-3)", async () => {
-    composer = { focused: false, text: "draft from last time" };
+    composer.value = { focused: false, text: "draft from last time" };
     const w = new FakeWorker();
     w.state = "installing";
     container.reg.update.mockImplementation(async () => {
@@ -161,7 +164,7 @@ describe("update machinery", () => {
   });
 
   it("a slow launch check does not apply once the user interacted", async () => {
-    composer = { focused: false, text: "draft from last time" };
+    composer.value = { focused: false, text: "draft from last time" };
     const w = new FakeWorker();
     w.state = "installing";
     container.reg.update.mockImplementation(async () => {
@@ -182,7 +185,7 @@ describe("update machinery", () => {
   });
 
   it("applies on launch after the list scrolled itself into place, keeping the draft (U-ios-3)", async () => {
-    composer = { focused: false, text: "draft from last time" };
+    composer.value = { focused: false, text: "draft from last time" };
     const w = new FakeWorker();
     w.state = "installing";
     container.reg.update.mockImplementation(async () => {
@@ -209,7 +212,7 @@ describe("update machinery", () => {
     await u.start();
     win.dispatchEvent(new Event("touchstart"));
     win.dispatchEvent(new Event("scroll"));
-    composer = { focused: true, text: "" };
+    composer.value = { focused: true, text: "" };
     const w = new FakeWorker();
     container.reg.waiting = w;
     u.check("reconnect");
@@ -222,7 +225,7 @@ describe("update machinery", () => {
 
   it("defers while composer focused or non-empty", async () => {
     vi.advanceTimersByTime(10_000); // not a fresh launch any more
-    composer = { focused: true, text: "" };
+    composer.value = { focused: true, text: "" };
     const w = new FakeWorker();
     container.reg.waiting = w;
     const u = createUpdater(deps());
@@ -230,12 +233,12 @@ describe("update machinery", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(skipWaitingPosts(w)).toBe(0);
 
-    composer = { focused: false, text: "half a thought" };
+    composer.value = { focused: false, text: "half a thought" };
     await vi.advanceTimersByTimeAsync(10_000);
     expect(skipWaitingPosts(w)).toBe(0);
     expect(reload).not.toHaveBeenCalled();
 
-    composer = { focused: false, text: "" };
+    composer.value = { focused: false, text: "" };
     await vi.advanceTimersByTimeAsync(3_000);
     expect(skipWaitingPosts(w)).toBe(1);
     u.dispose();
@@ -243,7 +246,7 @@ describe("update machinery", () => {
 
   it("applies on visibility hidden", async () => {
     vi.advanceTimersByTime(10_000);
-    composer = { focused: true, text: "draft in progress" };
+    composer.value = { focused: true, text: "draft in progress" };
     const w = new FakeWorker();
     container.reg.waiting = w;
     const u = createUpdater(deps());
@@ -262,7 +265,7 @@ describe("update machinery", () => {
     await u.start();
     win.dispatchEvent(new Event("keydown")); // typed a draft earlier
     vi.advanceTimersByTime(20_000);
-    composer = { focused: true, text: "draft u1" }; // iOS refocuses the field on resume
+    composer.value = { focused: true, text: "draft u1" }; // iOS refocuses the field on resume
     doc.setVisibility("hidden");
     vi.advanceTimersByTime(10_000);
     // Rebuilt while in the background; the resume check finds it.
@@ -274,6 +277,25 @@ describe("update machinery", () => {
     await vi.advanceTimersByTimeAsync(600);
     expect(skipWaitingPosts(w)).toBe(1);
     expect(storage.getItem(DRAFT_KEY)).toBe("draft u1");
+    u.dispose();
+  });
+
+  it("applies an update found while hidden on resume, before any interaction", async () => {
+    vi.advanceTimersByTime(10_000);
+    composer.value = { focused: true, text: "draft" };
+    const u = createUpdater(deps());
+    await u.start();
+    await flush();
+    doc.setVisibility("hidden");
+    const w = new FakeWorker();
+    container.reg.waiting = w;
+    u.check("reconnect");
+    await flush();
+    expect(skipWaitingPosts(w)).toBe(0);
+    vi.advanceTimersByTime(10_000);
+    doc.setVisibility("visible");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(skipWaitingPosts(w)).toBe(1);
     u.dispose();
   });
 
@@ -295,7 +317,7 @@ describe("update machinery", () => {
         }),
     );
     doc.setVisibility("visible");
-    composer = { focused: true, text: "typing" };
+    composer.value = { focused: true, text: "typing" };
     win.dispatchEvent(new Event("keydown"));
     resolve();
     await vi.advanceTimersByTimeAsync(5_000);
@@ -305,7 +327,7 @@ describe("update machinery", () => {
 
   it("applies when idle with empty composer and no stream", async () => {
     vi.advanceTimersByTime(10_000);
-    streaming = true;
+    streaming.value = true;
     const u = createUpdater(deps());
     await u.start();
 
@@ -322,7 +344,7 @@ describe("update machinery", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(skipWaitingPosts(w)).toBe(0); // reply still streaming
 
-    streaming = false;
+    streaming.value = false;
     win.dispatchEvent(new Event("pointerdown")); // user just did something
     await vi.advanceTimersByTimeAsync(1_000);
     expect(skipWaitingPosts(w)).toBe(0); // not idle for 2 s yet
@@ -390,7 +412,7 @@ describe("update machinery", () => {
 
   it("saves draft and anchor before reload", async () => {
     vi.advanceTimersByTime(10_000);
-    composer = { focused: false, text: "keep me" };
+    composer.value = { focused: false, text: "keep me" };
     const w = new FakeWorker();
     container.reg.waiting = w;
     const u = createUpdater(deps());
@@ -438,7 +460,7 @@ describe("update machinery", () => {
 
   it("follows another tab's update at a safe moment", async () => {
     vi.advanceTimersByTime(10_000);
-    composer = { focused: true, text: "typing" };
+    composer.value = { focused: true, text: "typing" };
     const u = createUpdater(deps());
     await u.start();
     container.dispatchEvent(new Event("controllerchange")); // another tab applied it

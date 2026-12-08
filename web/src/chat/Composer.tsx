@@ -10,6 +10,7 @@
 // keeps focus in the textarea, so the keyboard stays up after sending. It sends
 // from its click handler; the form's submit is only a fallback.
 
+import { computed, signal } from "@preact/signals";
 import type { JSX } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { keyboardOpen } from "./viewport";
@@ -23,6 +24,13 @@ export interface ComposerProps {
   /** Called with the draft text on every change. */
   onDraft?: (text: string) => void;
 }
+
+/** The composer has focus (read by the update machinery: no reload while typing). */
+export const composerFocused = signal(false);
+/** The composer's text (an update reload saves it as the draft). */
+export const composerText = signal("");
+/** The composer holds a draft, whitespace aside. */
+export const composerHasText = computed(() => composerText.value.trim() !== "");
 
 /** Whether a hardware keyboard has been used in this page. */
 let hardwareKeySeen = false;
@@ -85,7 +93,16 @@ export function Composer({ onSend, initialText = "", onDraft }: ComposerProps) {
 
   useLayoutEffect(() => {
     if (ta.current) autosize(ta.current);
+    composerText.value = text;
   }, [text]);
+
+  useEffect(
+    () => () => {
+      composerFocused.value = false;
+      composerText.value = "";
+    },
+    [],
+  );
 
   // Desktop: ready to type on load. Not on touch devices, where focusing
   // would throw the keyboard over the chat every time the app opens.
@@ -163,6 +180,9 @@ export function Composer({ onSend, initialText = "", onDraft }: ComposerProps) {
         value={text}
         onInput={(e) => update(e.currentTarget.value)}
         onKeyDown={onKeyDown}
+        onFocus={() => (composerFocused.value = true)}
+        // Still the active element when the window, not the field, lost focus.
+        onBlur={(e) => (composerFocused.value = document.activeElement === e.currentTarget)}
       />
       <button
         class={text.trim() === "" ? "send send-empty" : "send"}

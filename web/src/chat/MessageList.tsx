@@ -31,7 +31,7 @@ import { is, type Message, type Task } from "../protocol";
 import { awaitingReply, connection, messages, prependHistory, prompts, status, tasks } from "../store/chat";
 import { noteUnauthorized } from "../server";
 import { answerPrompt } from "../sync/actions";
-import { consumeRestoredAnchor, setUpdateHooks } from "../update";
+import { consumeRestoredAnchor, provideScrollAnchor } from "../update";
 import { ConnectionContext } from "./ConnectionContext";
 import { Calibration, estimateHeight, estimatePromptHeight, estimateTaskHeight } from "./estimate";
 import { loadHeights, saveHeights } from "./heightCache";
@@ -426,11 +426,8 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
   const r = s.v.range();
   s.rendered = r;
 
-  // Update reloads save the scroll position (update.ts) and restore it here.
-  useEffect(() => {
-    setUpdateHooks({ scrollAnchor: () => (stateRef.current ? savedAnchor(stateRef.current) : null) });
-    return () => setUpdateHooks({ scrollAnchor: () => null });
-  }, []);
+  // Update reloads save the scroll position (update/) and restore it here.
+  useEffect(() => provideScrollAnchor(() => (stateRef.current ? savedAnchor(stateRef.current) : null)), []);
 
   const applyDev = useCallback(() => {
     const st = stateRef.current;

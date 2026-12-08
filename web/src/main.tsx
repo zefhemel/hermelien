@@ -7,7 +7,7 @@ import { freshIds } from "./chat/fresh";
 import { LOOK_KEY } from "./chat/look";
 import { setHeightStore } from "./chat/heightCache";
 import { installViewport } from "./chat/viewport";
-import { hydrate, hydratePrompts, hydrateTasks, liveText, prependHistory, replaceAgents } from "./store/chat";
+import { hydrate, hydratePrompts, hydrateTasks, prependHistory, replaceAgents } from "./store/chat";
 import { fetchSession, logout, needsLogin, session } from "./server";
 import {
   DB_NAME,
@@ -24,7 +24,7 @@ import {
 } from "./store/db";
 import { offlineConn } from "./sync/actions";
 import { CACHED_MESSAGES, createConnection, type Connection } from "./sync/connection";
-import { checkForUpdates, consumeRestoredDraft, importWithRecovery, setUpdateHooks, startUpdates } from "./update";
+import { checkForUpdates, consumeRestoredDraft, importWithRecovery, startUpdates } from "./update";
 
 let qaStarted: Promise<void> | null = null;
 
@@ -149,11 +149,6 @@ async function boot(): Promise<void> {
     request: ((f) => (conn ?? offlineConn).request(f as never)) as Connection["request"],
   };
 
-  setUpdateHooks({
-    saveDraft,
-    streaming: () => liveText.size > 0,
-  });
-
   const onLogout = async () => {
     try {
       await logout();
@@ -218,7 +213,7 @@ async function boot(): Promise<void> {
   // Service worker registration and update checks start after first paint.
   // `pnpm dev` never registers a worker.
   if (import.meta.env.PROD) {
-    requestAnimationFrame(() => setTimeout(startUpdates, 0));
+    requestAnimationFrame(() => setTimeout(() => startUpdates({ saveDraft }), 0));
   }
 
   // Prompt cards are a separate chunk: fetch it while idle, before one is needed.

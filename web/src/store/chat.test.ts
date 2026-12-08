@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "../protocol";
-import { messages, resetChat, upNext, upsert } from "./chat";
+import { applyLive, messages, resetChat, streaming, upNext, upsert } from "./chat";
 
 const um = (id: string, sec: number, state: Message["state"], agentId = "default"): Message => ({
   id,
@@ -41,5 +41,20 @@ describe("upsert", () => {
     // Re-stamped when the turn took it: after the reply it steered.
     upsert(um("steer", 9, "complete"));
     expect(messages.value.get("default")!.map((m) => m.id)).toEqual(["ask", "reply", "steer"]);
+  });
+});
+
+describe("streaming", () => {
+  it("is true while any reply streams in", () => {
+    resetChat();
+    expect(streaming.value).toBe(false);
+    applyLive({ agentId: "default", messageId: "r1", offset: 0, delta: "Hel" });
+    expect(streaming.value).toBe(true);
+    upsert({ ...um("r1", 1, "complete"), role: "agent" });
+    expect(streaming.value).toBe(false);
+    upsert({ ...um("r2", 2, "streaming"), role: "agent" });
+    expect(streaming.value).toBe(true);
+    resetChat();
+    expect(streaming.value).toBe(false);
   });
 });

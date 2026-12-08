@@ -2,7 +2,7 @@
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Composer, resetInputMode } from "./Composer";
+import { Composer, composerFocused, composerHasText, composerText, resetInputMode } from "./Composer";
 import { setKeyboardHeightForTest } from "./viewport";
 
 let host: HTMLElement;
@@ -54,6 +54,22 @@ afterEach(() => {
 });
 
 describe("Composer", () => {
+  it("publishes its focus and text for the update machinery", () => {
+    const ta = mount();
+    expect([composerFocused.value, composerHasText.value]).toEqual([false, false]);
+    act(() => ta.focus());
+    expect(composerFocused.value).toBe(true);
+    type(ta, "  ");
+    expect([composerText.value, composerHasText.value]).toEqual(["  ", false]);
+    type(ta, "half a thought");
+    expect([composerText.value, composerHasText.value]).toEqual(["half a thought", true]);
+    act(() => ta.blur());
+    expect(composerFocused.value).toBe(false);
+    act(() => ta.focus());
+    act(() => render(null, host));
+    expect([composerFocused.value, composerText.value]).toEqual([false, ""]);
+  });
+
   it("does not send on Enter while composing", () => {
     const ta = mount();
     type(ta, "こんにちは");
