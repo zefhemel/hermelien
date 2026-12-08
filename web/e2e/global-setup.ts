@@ -1,0 +1,98 @@
+// Runs once before the suite:
+// - builds the Go server binary (e2e/.bin/hermelien), which every test starts
+//   with its own fake gateway and journal (server.ts);
+// - writes e2e/.fixtures/long20k.jsonl, the recorded long reply stretched to
+//   over 20k characters for the streaming perf test;
+// - builds the PWA three times (e2e/.builds/a, b, c; VITE_BUILD_ID=a/b/c) for
+//   update.spec.ts.
+//
+// web/dist itself is not built here: run `pnpm build` first.
+
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { BIN, BUILDS, FIXTURES, RECORDINGS, WEB } from "./server";
+
+export const UPDATE_BUILDS = ["a", "b", "c"] as const;
+export const STREAM_CHARS = 20_000;
+
+function buildServer(): void {
+  mkdirSync(path.dirname(BIN), { recursive: true });
+  execFileSync("go", ["build", "-o", BIN, "./cmd/hermelien"], { cwd: path.resolve(WEB, ".."), stdio: "inherit" });
+}
+
+interface Line {
+  dir: string;
+  t_ms: number;
+  conn: number;
+  frame: {
+    method?: string;
+    params?: { type?: string; seq?: number; payload?: Record<string, unknown> };
+  };
+}
+
+/**
+ * long.jsonl streams ~13k characters. Repeat its deltas (continuing the
+ * offsets, renumbering the event seqs after them) until the reply is over
+ * STREAM_CHARS, and make message.complete carry the whole text.
+ */
+function writeLongFixture(): void {
+  const lines: Line[] = readFileSync(path.join(RECORDINGS, "long.jsonl"), "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l));
+  const isDelta = (l: Line) => l.frame.method === "event" && l.frame.params?.type === "message.delta";
+  const deltas = lines.filter(isDelta);
+  const lastDelta = lines.lastIndexOf(deltas[deltas.length - 1]);
+  let text = deltas.map((d) => String(d.frame.params!.payload!.text ?? "")).join("");
+  const extra: Line[] = [];
+  const t = lines[lastDelta].t_ms;
+  while (text.length < STREAM_CHARS) {
+    for (const d of deltas) {
+      const chunk = String(d.frame.params!.payload!.text ?? "");
+      const copy: Line = structuredClone(d);
+      copy.t_ms = t;
+      copy.frame.params!.payload = { ...copy.frame.params!.payload, offset: text.length, text: chunk };
+      extra.push(copy);
+      text += chunk;
+      if (text.length >= STREAM_CHARS) break;
+    }
+  }
+  const out = [...lines.slice(0, lastDelta + 1), ...extra, ...lines.slice(lastDelta + 1)];
+  // Renumber seqs after the original last delta so they stay monotonic.
+  let seq = lines[lastDelta].frame.params!.seq!;
+  for (let i = lastDelta + 1; i < out.length; i++) {
+    const p = out[i].frame.params;
+    if (out[i].frame.method === "event" && typeof p?.seq === "number" && out[i].conn === lines[lastDelta].conn) {
+      p.seq = ++seq;
+    }
+    if (out[i].frame.method === "event" && p?.type === "message.complete") {
+      out[i] = structuredClone(out[i]);
+      const payload = out[i].frame.params!.payload!;
+      payload.content = text;
+      if (typeof payload.text === "string") payload.text = text;
+    }
+  }
+  mkdirSync(FIXTURES, { recursive: true });
+  writeFileSync(path.join(FIXTURES, "long20k.jsonl"), out.map((l) => JSON.stringify(l)).join("\n") + "\n");
+}
+
+function buildUpdateBuilds(): void {
+  const vite = path.join(WEB, "node_modules", ".bin", "vite");
+  for (const id of UPDATE_BUILDS) {
+    execFileSync(vite, ["build", "--logLevel", "warn", "--emptyOutDir", "--outDir", path.join(BUILDS, id)], {
+      cwd: WEB,
+      env: { ...process.env, VITE_BUILD_ID: id },
+      stdio: ["ignore", "ignore", "inherit"],
+    });
+  }
+}
+
+export default function globalSetup(): void {
+  if (!existsSync(path.join(WEB, "dist", "index.html"))) {
+    throw new Error("web/dist is missing: run `pnpm build` before `pnpm playwright test`");
+  }
+  buildServer();
+  writeLongFixture();
+  buildUpdateBuilds();
+}

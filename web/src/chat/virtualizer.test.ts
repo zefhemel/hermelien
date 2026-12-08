@@ -150,4 +150,24 @@ describe("Virtualizer.batch", () => {
     expect(b.range()).toEqual(a.range());
     expect(b.scrollTopToRestore()).toBe(5200);
   });
+
+  it("restores a saved anchor (after an update reload)", () => {
+    const before = make();
+    before.onScroll(5030);
+    const saved = before.anchor(); // item 56, 70 px below the viewport bottom
+
+    const v = make();
+    v.setAnchor(saved.index, saved.offsetFromViewportBottom);
+    expect(v.isAtBottom()).toBe(false);
+    expect(v.scrollTopToRestore()).toBe(5030);
+    expect(v.anchor()).toEqual(saved);
+
+    // Heights measured after the restore keep the anchor where it was.
+    v.setMeasured(10, 300);
+    expect(screenTop(v, 56)).toBe(screenTop(before, 56));
+
+    // Out of range: ignored.
+    v.setAnchor(500, 0);
+    expect(v.anchor().index).toBe(56);
+  });
 });

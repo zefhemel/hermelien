@@ -56,20 +56,24 @@ interface VirtualKeyboardLike extends EventTarget {
 }
 
 /**
- * Keeps `--vvh`/`--vv-top` on `root` in step with the visual viewport (one
- * write per animation frame) and `data-kb="open"` while a keyboard shows.
- * Returns a cleanup function.
+ * Keeps `--vvh`/`--vv-top` on `root` in step with the visual viewport and
+ * `data-kb="open"` while a keyboard shows. Returns a cleanup function.
+ *
+ * Changes are written in the event handler itself, not in a later rAF:
+ * visualViewport `resize`/`scroll` fire during the rendering steps, before
+ * this frame's animation callbacks and paint, so writing now lands in the
+ * same frame. Deferring to rAF painted one frame with the composer under the
+ * keyboard (or above a phantom gap). Unchanged values are not rewritten.
  */
 export function installViewport(root: HTMLElement): () => void {
   const vv = window.visualViewport;
   const vk = (navigator as Navigator & { virtualKeyboard?: VirtualKeyboardLike }).virtualKeyboard;
-  let frame = 0;
-  let pending = false;
+  let active = true;
 
   const layoutHeight = () => document.documentElement.clientHeight || window.innerHeight;
 
   const apply = () => {
-    pending = false;
+    if (!active) return;
     const v = vv
       ? computeViewportVars(vv, layoutHeight())
       : { vvh: window.innerHeight, top: 0, keyboard: 0 };
@@ -84,21 +88,15 @@ export function installViewport(root: HTMLElement): () => void {
     else if (!open && root.dataset.kb !== undefined) delete root.dataset.kb;
   };
 
-  const schedule = () => {
-    if (pending) return;
-    pending = true;
-    frame = requestAnimationFrame(apply);
-  };
-
   const onScroll = () => {
     // The document never scrolls; undo any pan of the layout viewport.
     if (window.scrollY !== 0) window.scrollTo(0, 0);
-    schedule();
+    apply();
   };
 
   const onGeometry = () => {
     vkHeight = vk ? Math.round(vk.boundingRect.height) : 0;
-    schedule();
+    apply();
   };
 
   if (vk) {
@@ -111,20 +109,19 @@ export function installViewport(root: HTMLElement): () => void {
     }
   }
   if (vv) {
-    vv.addEventListener("resize", schedule);
+    vv.addEventListener("resize", apply);
     vv.addEventListener("scroll", onScroll);
   } else {
-    window.addEventListener("resize", schedule);
+    window.addEventListener("resize", apply);
   }
   window.addEventListener("scroll", onScroll, { passive: true });
-  schedule();
+  apply();
 
   return () => {
-    if (pending && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
-    pending = false;
-    vv?.removeEventListener("resize", schedule);
+    active = false;
+    vv?.removeEventListener("resize", apply);
     vv?.removeEventListener("scroll", onScroll);
-    if (!vv) window.removeEventListener("resize", schedule);
+    if (!vv) window.removeEventListener("resize", apply);
     window.removeEventListener("scroll", onScroll);
     vk?.removeEventListener("geometrychange", onGeometry);
   };

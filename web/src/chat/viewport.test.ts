@@ -32,7 +32,7 @@ describe("installViewport", () => {
     vi.unstubAllGlobals();
   });
 
-  it("sets --vvh and --vv-top in one frame and tracks the keyboard", async () => {
+  it("sets --vvh and --vv-top in the frame of the resize and tracks the keyboard", async () => {
     const vv = new FakeVV();
     vi.stubGlobal("visualViewport", vv);
     const frames: FrameRequestCallback[] = [];
@@ -41,23 +41,24 @@ describe("installViewport", () => {
 
     const root = document.createElement("div");
     const off = installViewport(root);
-    frames.splice(0).forEach((f) => f(0));
     expect(root.style.getPropertyValue("--vvh")).toBe("844px");
 
+    // visualViewport resize/scroll fire in the rendering steps, before this
+    // frame's rAF callbacks and paint: apply right away, or the frame paints
+    // the composer under the keyboard (or above a phantom gap).
     vv.height = 400;
     vv.offsetTop = 30;
     vv.dispatchEvent(new Event("resize"));
     vv.dispatchEvent(new Event("scroll"));
-    expect(frames.length).toBe(1); // coalesced into one rAF
-    frames.splice(0).forEach((f) => f(0));
     expect(root.style.getPropertyValue("--vvh")).toBe("400px");
     expect(root.style.getPropertyValue("--vv-top")).toBe("30px");
     expect(root.dataset.kb).toBe("open");
     expect(keyboardHeight()).toBe(444);
+    expect(frames.length).toBe(0);
 
     off();
     vv.height = 844;
     vv.dispatchEvent(new Event("resize"));
-    expect(frames.length).toBe(0);
+    expect(root.style.getPropertyValue("--vvh")).toBe("400px");
   });
 });

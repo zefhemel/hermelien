@@ -4,7 +4,8 @@
 // dynamic import in main.tsx, so it never weighs on the first screen. It
 // records samples, labels each with the current scenario, and every 500 ms
 // POSTs them to the Go server's /debug/metrics (run with --qa) as
-//   { scenario, ua, standalone, samples: [{ k, t, v, ... }] }.
+//   { scenario, ua, standalone, build, samples: [{ k, t, v, ... }] }
+// (`build` is the build ID that recorded them).
 // GET /debug/metrics/summary turns them into pass/fail numbers per scenario.
 //
 // Sample kinds (`t` is performance.now() in ms):
@@ -116,7 +117,13 @@ export function startQA(opts: QAOptions): QAHandle {
         const res = await fetch(opts.endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ scenario: sc, ua: navigator.userAgent, standalone: standalone(), samples }),
+          body: JSON.stringify({
+            scenario: sc,
+            ua: navigator.userAgent,
+            standalone: standalone(),
+            build: __BUILD_ID__,
+            samples,
+          }),
           keepalive: true,
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);

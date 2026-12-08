@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "size": "node scripts/check-size.mjs",
+    "e2e": "playwright test",
     "icons": "node scripts/gen-icons.mjs"
   },
   "dependencies": {

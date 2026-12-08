@@ -180,6 +180,8 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
   /** Another tab activated a new worker; this page still runs the old build. */
   let needsReload = false;
   let applying = false;
+  /** The worker last told to SKIP_WAITING. */
+  let told: WorkerLike | null = null;
   let reloaded = false;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -218,6 +220,7 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
     const anchor = d.scrollAnchor();
     if (anchor != null) d.storage.setItem(ANCHOR_KEY, JSON.stringify(anchor));
     if (waiting && !needsReload) {
+      told = waiting;
       waiting.postMessage({ type: "SKIP_WAITING" });
       // Reload happens on controllerchange.
     } else {
@@ -240,6 +243,13 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
     // on a first visit the new worker activates on its own.
     if (reg?.waiting && d.container?.controller && reg.waiting !== waiting) {
       waiting = reg.waiting;
+      if (told && !reloaded) {
+        // Already applying, but a newer build replaced the worker we told to
+        // take over before it activated (rapid deploys): tell this one.
+        told = waiting;
+        waiting.postMessage({ type: "SKIP_WAITING" });
+        return;
+      }
       pending();
     }
   };

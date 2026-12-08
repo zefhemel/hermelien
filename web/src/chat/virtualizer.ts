@@ -163,6 +163,20 @@ export class Virtualizer {
     return { start, end, padTop: this.tops[start], padBottom: total - this.tops[end] };
   }
 
+  /**
+   * Scrolls so that item `index` sits `offsetFromViewportBottom` px below the
+   * viewport bottom (a position saved before an update reload). Ignored when
+   * the item does not exist.
+   */
+  setAnchor(index: number, offsetFromViewportBottom: number): void {
+    if (!Number.isInteger(index) || index < 0 || index >= this.measured.length) return;
+    if (!Number.isFinite(offsetFromViewportBottom)) return;
+    this.anchorIndex = index;
+    this.anchorOffset = offsetFromViewportBottom;
+    this.stickToBottom = false;
+    this.settle();
+  }
+
   anchor(): Anchor {
     return { index: this.anchorIndex, offsetFromViewportBottom: this.anchorOffset };
   }

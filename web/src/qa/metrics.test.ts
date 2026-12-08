@@ -4,7 +4,7 @@ import { startQA, type QAHandle } from "./metrics";
 
 interface Posted {
   url: string;
-  body: { scenario: string; ua: string; standalone: boolean; samples: { k: string; t: number; v: number }[] };
+  body: { scenario: string; ua: string; standalone: boolean; build: string; samples: { k: string; t: number; v: number }[] };
 }
 
 let fetchMock: Mock;
@@ -52,6 +52,7 @@ describe("startQA", () => {
     expect(p[0].body.scenario).toBe("boot");
     expect(p[0].body.standalone).toBe(true);
     expect(typeof p[0].body.ua).toBe("string");
+    expect(p[0].body.build).toBe(__BUILD_ID__); // which build recorded these samples
     expect(p[0].body.samples.map((s) => [s.k, s.v])).toEqual([
       ["gap", 0],
       ["scrollY", 3],

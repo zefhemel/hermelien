@@ -22,3 +22,10 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Playwright
+/test-results
+/playwright-report
+/e2e/.bin
+/e2e/.builds
+/e2e/.fixtures

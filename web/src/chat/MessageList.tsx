@@ -5,9 +5,10 @@
 // viewport change. Scrolling within one viewport of the top pages in older
 // history from /api/history.
 
-import { useCallback, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { isMessage, type Message } from "../protocol";
 import { messages, prependHistory } from "../store/chat";
+import { consumeRestoredAnchor, setUpdateHooks } from "../update";
 import { Message as MessageView } from "./Message";
 import { Virtualizer, type Range } from "./virtualizer";
 
@@ -17,6 +18,36 @@ const ESTIMATE_PX = 72;
 const RETRY_MS = 5000;
 const NEAR_TOP_ITEMS = 10;
 const EMPTY: Message[] = [];
+/** Performance mark set once, when the first messages are laid out (launch-to-paint tests). */
+export const FIRST_MESSAGES_MARK = "hermelien:first-messages";
+let firstMessagesMarked = false;
+
+/** A scroll position saved before an update reload (see update.ts). */
+export interface SavedAnchor {
+  agentId: string;
+  /** The message crossing the viewport bottom. */
+  id: string;
+  /** How far its bottom edge sits below the viewport bottom, px. */
+  offset: number;
+}
+
+function isSavedAnchor(v: unknown): v is SavedAnchor {
+  const a = v as SavedAnchor | null;
+  return !!a && typeof a.agentId === "string" && typeof a.id === "string" && typeof a.offset === "number";
+}
+
+/** The anchor saved before the reload that started this page, read once. */
+let restored: SavedAnchor | null | undefined;
+function takeRestoredAnchor(agentId: string): SavedAnchor | null {
+  if (restored === undefined) {
+    const a = consumeRestoredAnchor();
+    restored = isSavedAnchor(a) ? a : null;
+  }
+  if (!restored || restored.agentId !== agentId) return null;
+  const a = restored;
+  restored = null;
+  return a;
+}
 
 export type FetchHistory = (agentId: string, before: string, limit: number) => Promise<Message[]>;
 
@@ -51,6 +82,8 @@ interface ListState {
   hasMore: boolean;
   loading: boolean;
   retryAt: number;
+  /** A saved scroll position to restore once its message is in the list. */
+  pendingAnchor: SavedAnchor | null;
 }
 
 function newState(agentId: string): ListState {
@@ -64,6 +97,7 @@ function newState(agentId: string): ListState {
     hasMore: true,
     loading: false,
     retryAt: 0,
+    pendingAnchor: takeRestoredAnchor(agentId),
   };
 }
 
@@ -93,6 +127,21 @@ function syncCount(s: ListState, list: Message[]): void {
       else v.setMeasured(i, h);
     }
   });
+  // Restore the position saved before an update reload, once the cache is in.
+  const a = s.pendingAnchor;
+  if (a && list.length > 0) {
+    s.pendingAnchor = null;
+    const i = s.index.get(a.id);
+    if (i !== undefined) v.setAnchor(i, a.offset);
+  }
+}
+
+/** The list's scroll position for an update reload, or null at the bottom. */
+function savedAnchor(s: ListState): SavedAnchor | null {
+  if (s.v.stickToBottom) return null;
+  const a = s.v.anchor();
+  const m = s.synced[a.index];
+  return m ? { agentId: s.agentId, id: m.id, offset: a.offsetFromViewportBottom } : null;
 }
 
 /** Vertical padding of the scroller, which is outside the virtualizer's coordinates. */
@@ -117,6 +166,12 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
   syncCount(s, list);
   const r = s.v.range();
   s.rendered = r;
+
+  // Update reloads save the scroll position (update.ts) and restore it here.
+  useEffect(() => {
+    setUpdateHooks({ scrollAnchor: () => (stateRef.current ? savedAnchor(stateRef.current) : null) });
+    return () => setUpdateHooks({ scrollAnchor: () => null });
+  }, []);
 
   /**
    * Applies the virtualizer's scroll position. If the range moved, the DOM is
@@ -219,6 +274,11 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
       }
     }
     restore();
+    if (!firstMessagesMarked && seen.size > 0) {
+      firstMessagesMarked = true;
+      // Layout effects run before the browser paints this frame.
+      performance.mark?.(FIRST_MESSAGES_MARK);
+    }
     maybeLoadOlder();
   });
 

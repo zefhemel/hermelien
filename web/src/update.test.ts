@@ -217,6 +217,32 @@ describe("update machinery", () => {
     u.dispose();
   });
 
+  it("a newer worker replacing the one told to skip waiting gets it too (rapid deploys)", async () => {
+    const b = new FakeWorker();
+    container.reg.waiting = b;
+    const u = createUpdater(deps());
+    await u.start();
+    await flush();
+    expect(skipWaitingPosts(b)).toBe(1); // fresh launch: apply b
+
+    // Before b activates, deploy c: it installs and replaces b as waiting.
+    const c = new FakeWorker();
+    c.state = "installing";
+    container.reg.installing = c;
+    container.reg.dispatchEvent(new Event("updatefound"));
+    b.state = "redundant";
+    c.state = "installed";
+    container.reg.installing = null;
+    container.reg.waiting = c;
+    c.dispatchEvent(new Event("statechange"));
+    await flush();
+    expect(skipWaitingPosts(c)).toBe(1);
+
+    container.dispatchEvent(new Event("controllerchange"));
+    expect(reload).toHaveBeenCalledTimes(1);
+    u.dispose();
+  });
+
   it("saves draft and anchor before reload", async () => {
     vi.advanceTimersByTime(10_000);
     composer = { focused: false, text: "keep me" };

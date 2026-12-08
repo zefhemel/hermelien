@@ -4,9 +4,28 @@ import { installViewport } from "./chat/viewport";
 import { hydrate, liveText, replaceAgents } from "./store/chat";
 import { getAgents, getMeta, loadRecent, openDB, requestPersist, schedulePurge, setMeta, type DB } from "./store/db";
 import { connect, type Connection } from "./sync/connection";
-import { consumeRestoredDraft, setUpdateHooks, startUpdates } from "./update";
+import { consumeRestoredDraft, importWithRecovery, setUpdateHooks, startUpdates } from "./update";
 
-window.__hermelien = { build: __BUILD_ID__ };
+let qaStarted: Promise<void> | null = null;
+
+/**
+ * Loads the QA instrumentation (a separate chunk) and starts it. Through
+ * importWithRecovery: a chunk missing after a deploy reloads onto the new build.
+ */
+function startQA(): Promise<void> {
+  qaStarted ??= importWithRecovery(() => import("./qa/metrics")).then(({ startQA: start }) => {
+    start({
+      endpoint: "/debug/metrics",
+      scenario: () => new URLSearchParams(location.search).get("scenario") ?? "default",
+    });
+  });
+  qaStarted.catch(() => {
+    qaStarted = null;
+  });
+  return qaStarted;
+}
+
+window.__hermelien = { build: __BUILD_ID__, startQA };
 
 const DEFAULT_AGENT = "default";
 const DRAFT_SAVE_MS = 400;
@@ -81,14 +100,9 @@ async function boot(): Promise<void> {
 
   // QA builds (?qa=1, or built with VITE_QA=1) record viewport, scroll and
   // frame metrics for /debug/metrics. A separate chunk, loaded after the
-  // first render.
+  // first render; window.__hermelien.startQA() starts it later on demand.
   if (import.meta.env.VITE_QA === "1" || new URLSearchParams(location.search).get("qa") === "1") {
-    void import("./qa/metrics").then(({ startQA }) =>
-      startQA({
-        endpoint: "/debug/metrics",
-        scenario: () => new URLSearchParams(location.search).get("scenario") ?? "default",
-      }),
-    );
+    void startQA().catch(() => {});
   }
 
   // Service worker registration and update checks start after first paint.

@@ -9,7 +9,32 @@ pnpm test       # vitest
 pnpm build      # type-check + production build into dist/ (with sw.js and version.json)
 pnpm size       # fails if the first screen's JS is over 50 KB gzipped
 pnpm icons      # regenerate public/icons/*.png
+pnpm build && pnpm e2e   # Playwright end-to-end tests (needs Go; see below)
 ```
+
+## End-to-end tests
+
+`pnpm e2e` (`playwright test`) runs `e2e/*.spec.ts` in Chromium, WebKit and
+Firefox, plus an iPhone 15 profile (`mobile-webkit`) for `keyboard.spec.ts`.
+Build `dist/` first. `e2e/global-setup.ts` builds the Go server into
+`e2e/.bin/`, builds the app three more times as `e2e/.builds/{a,b,c}`
+(`VITE_BUILD_ID=a|b|c`) for the update tests, and writes a 20k-character
+streaming recording to `e2e/.fixtures/`. Every test starts its own server
+(`e2e/server.ts`) with the fake Hermes gateway, a fresh journal and a free
+port, so tests never share state.
+
+- `chat.spec.ts`: send and reply, optimistic bubble within one frame, Enter
+  and Shift+Enter.
+- `offline.spec.ts`: cached launch offline within 300 ms of
+  DOMContentLoaded, compose offline then send once on reconnect.
+- `update.spec.ts`: the app-update requirements (U1–U12). `e2e/deploy.ts`
+  "deploys" by atomically swapping a symlinked `live` directory between
+  builds.
+- `perf.spec.ts` (Chromium): no long task while scrolling 10,000 messages or
+  while streaming a 20k-character reply at 4× CPU throttle, warm launch to
+  cached chat under 300 ms. Read from `/debug/metrics/summary` (`--qa`).
+- `keyboard.spec.ts` (mobile WebKit): focus never scrolls the document, the
+  composer stays flush with the visual viewport bottom when it shrinks.
 
 ## Builds and updates
 
