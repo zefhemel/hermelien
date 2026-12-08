@@ -367,6 +367,12 @@ export function startQA(opts: QAOptions): QAHandle {
   let frameTop: number | null = null;
   /** window.scrollY as the frame's callbacks saw it. */
   let frameScrollY: number | null = null;
+  /** The list's size as the frame's callbacks saw it. */
+  let frameList: { w: number; h: number } | null = null;
+  const listSize = (): { w: number; h: number } | null => {
+    const list = document.querySelector<HTMLElement>("main.list");
+    return list ? { w: list.clientWidth, h: list.clientHeight } : null;
+  };
   const checkGap = () => {
     const composer = document.querySelector("[data-composer]");
     if (!composer) return;
@@ -414,6 +420,10 @@ export function startQA(opts: QAOptions): QAHandle {
       wasAtBottom = false;
       return;
     }
+    // The list resized after this frame's callbacks ran (a rotation lands
+    // between frames): the app's ResizeObserver restores the rows in the
+    // next frame, before it paints. Keep the anchor and check that frame.
+    if (frameList && (list.clientWidth !== frameList.w || list.clientHeight !== frameList.h)) return;
     const bottom = list.getBoundingClientRect().bottom;
     // Pinned: at the bottom, or following it (MessageList marks the list
     // data-pinned="1" while the virtualizer sticks to the bottom: a reply
@@ -537,6 +547,7 @@ export function startQA(opts: QAOptions): QAHandle {
       frameBottom = visibleBottom();
       frameTop = vv ? vv.offsetTop : null;
       frameScrollY = window.scrollY;
+      frameList = listSize();
       // Check what was painted: after this frame's ResizeObserver callbacks
       // and layout effects (which restore the list's scroll position), not
       // the half-done state an rAF callback sees mid-frame.

@@ -357,6 +357,48 @@ describe("startQA", () => {
     (window as { innerHeight: number }).innerHeight = 768;
   });
 
+  it("a list resize landing mid-frame is checked next frame, not counted as a painted jump (S21: rotation)", async () => {
+    const list = document.createElement("main");
+    list.className = "list";
+    list.dataset.pinned = "0"; // scrolled to the middle
+    const content = document.createElement("div");
+    content.className = "list-content";
+    const row = document.createElement("div");
+    row.dataset.id = "m1";
+    content.appendChild(row);
+    list.appendChild(content);
+    document.body.appendChild(list);
+    let listBottom = 800;
+    let rowBottom = 820;
+    Object.defineProperty(list, "scrollHeight", { value: 5000 });
+    Object.defineProperty(list, "clientHeight", { get: () => listBottom });
+    Object.defineProperty(list, "scrollTop", { value: 2000 });
+    list.getBoundingClientRect = () => ({ top: 0, bottom: listBottom }) as DOMRect;
+    row.getBoundingClientRect = () => ({ top: rowBottom - 600, bottom: rowBottom }) as DOMRect;
+
+    qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S21" });
+    await vi.advanceTimersByTimeAsync(50);
+    // Rotation: the list shrinks after this frame's callbacks ran; the app's
+    // ResizeObserver restores the row next frame, before that frame paints.
+    requestAnimationFrame(() => {
+      listBottom = 360;
+      requestAnimationFrame(() => {
+        rowBottom = 380;
+      });
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    await qa.flush();
+    const jumps = () => posted().flatMap((p) => p.body.samples.filter((x) => x.k === "jump").map((x) => x.v));
+    expect(jumps()).toEqual([]);
+
+    // An app that never restores leaves the row moved: caught the next frame.
+    listBottom = 600;
+    await vi.advanceTimersByTimeAsync(100);
+    await qa.flush();
+    expect(jumps()).toContain(-240);
+    list.remove();
+  });
+
   it("a document pan the root follows is a pan, not a visible scroll (S8: iOS animates a reveal on the emoji keyboard)", async () => {
     const vv = Object.assign(new EventTarget(), { height: 324, offsetTop: 0, width: 402 });
     vi.stubGlobal("visualViewport", vv);
