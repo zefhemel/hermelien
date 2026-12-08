@@ -28,7 +28,7 @@ jobs:
 
       - uses: pnpm/action-setup@v4
         with:
-          version: 12
+          package_json_file: web/package.json
 
       - uses: actions/setup-node@v4
         with:

@@ -8,3 +8,9 @@ qa/ios/results/**/*.mov
 # Recordings of your own Hermes (private); see the README in that folder
 internal/hermes/testdata/recordings/*.jsonl
 /dist/
+
+# Kept on disk, not published
+qa/
+docs/
+design/
+.superpowers/

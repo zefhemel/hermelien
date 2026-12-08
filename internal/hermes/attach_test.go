@@ -31,12 +31,12 @@ func TestParseAttach(t *testing.T) {
 
 func TestParseAttachRealShape(t *testing.T) {
 	// Shape observed from the local install (v0.23.6): extra fields, profile_id is the profile home path.
-	line := []byte(`{"client_code_sha":"a6d6","detail":null,"endpoint":{"api_origin":"http://127.0.0.1:52224","authority_epoch":1,"capabilities":["event-replay-v1"],"code_sha":"a6d6","instance_id":"5540","profile_id":"/Users/zef/.hermes","runtime_protocol":1,"supervisor":"launchd"},"protocol":"hermes-gateway-v1","protocols":["hermes-gateway-v1","hermes-gateway-ticket.T"],"reason_code":null,"state":"ready","ticket":"T","url":"ws://127.0.0.1:52224/api/ws"}` + "\n")
+	line := []byte(`{"client_code_sha":"a6d6","detail":null,"endpoint":{"api_origin":"http://127.0.0.1:52224","authority_epoch":1,"capabilities":["event-replay-v1"],"code_sha":"a6d6","instance_id":"5540","profile_id":"/Users/me/.hermes","runtime_protocol":1,"supervisor":"launchd"},"protocol":"hermes-gateway-v1","protocols":["hermes-gateway-v1","hermes-gateway-ticket.T"],"reason_code":null,"state":"ready","ticket":"T","url":"ws://127.0.0.1:52224/api/ws"}` + "\n")
 	got, err := ParseAttach(line)
 	if err != nil {
 		t.Fatalf("ParseAttach: %v", err)
 	}
-	if got.URL != "ws://127.0.0.1:52224/api/ws" || got.ProfileID != "/Users/zef/.hermes" || got.InstanceID != "5540" {
+	if got.URL != "ws://127.0.0.1:52224/api/ws" || got.ProfileID != "/Users/me/.hermes" || got.InstanceID != "5540" {
 		t.Fatalf("unexpected %+v", got)
 	}
 }
