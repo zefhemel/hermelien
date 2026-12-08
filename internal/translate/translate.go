@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"hermelien/internal/bounded"
 	"hermelien/internal/hermes"
 	"hermelien/internal/protocol"
 )
@@ -62,7 +63,12 @@ type Translator struct {
 
 	prompts *registry[string, *promptEntry] // by prompt id ("p:…")
 	inputs  *inputQueue                     // user messages from Hermes's queue
+	reports *reportQueue                    // scheduled job reports from Hermes's queue
 	tasks   *registry[string, *taskEntry]   // by task id ("t:…")
+
+	// unannounced: admission ids of turns a bare message.start opened that
+	// Hermes never listed as pending (see TakeUnannounced).
+	unannounced *bounded.FIFO[string, struct{}]
 }
 
 // New returns a translator for agentID.
@@ -73,8 +79,11 @@ func New(agentID string) *Translator {
 		turns:   newRegistry[string, *turn](finishedMemory),
 		prompts: newRegistry[string, *promptEntry](closedPromptMemory),
 		tasks:   newRegistry[string, *taskEntry](endedTaskMemory),
+
+		unannounced: bounded.New[string, struct{}](unannouncedMemory),
 	}
 	t.inputs = newInputQueue(agentID, func() time.Time { return t.now() })
+	t.reports = newReportQueue(agentID, func() time.Time { return t.now() })
 	return t
 }
 
@@ -88,7 +97,11 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 	defer t.mu.Unlock()
 	switch b := e.Body.(type) {
 	case hermes.MessageStart:
-		return t.start(e.AdmissionID), nil
+		adm := e.AdmissionID
+		if adm != "" && !t.turnKnown(adm) && !t.inputs.known(adm) && !t.reports.known(adm) {
+			t.unannounced.Put(adm, struct{}{})
+		}
+		return t.start(adm), nil
 
 	case hermes.WakeUp:
 		if e.AdmissionID == "" || t.turnKnown(e.AdmissionID) {
@@ -229,17 +242,21 @@ func (t *Translator) sessionInfo(p hermes.SessionInfo) []protocol.Event {
 	return events
 }
 
-// userPrompts follows Hermes's complete list of pending rows (see
-// inputQueue). running: the session runs a turn (unknown counts as busy).
+// userPrompts follows Hermes's complete list of pending rows: typed inputs
+// (see inputQueue) and scheduled job reports (see reportQueue). running: the
+// session runs a turn (unknown counts as busy).
 func (t *Translator) userPrompts(rows []hermes.PendingAdmission, running, gap bool) []protocol.Event {
 	events := t.inputs.listed(rows, !running && !t.turnsOpen(), gap)
-	return append(events, t.inputs.unlisted(gap)...)
+	events = append(events, t.inputs.unlisted(gap)...)
+	events = append(events, t.reports.listed(rows, gap)...)
+	return append(events, t.reports.unlisted(gap)...)
 }
 
-// sendInput: the turn of an admission starts, so its waiting message (if
-// any) is sent.
+// sendInput: the turn of an admission starts, so its waiting message or
+// report (if any) is sent, before the reply opens.
 func (t *Translator) sendInput(admissionID string) []protocol.Event {
-	return t.inputs.started(admissionID, t.now().UTC())
+	now := t.now().UTC()
+	return append(t.inputs.started(admissionID, now), t.reports.started(admissionID, now)...)
 }
 
 // AdmissionFor is the Hermes admission id of the user message messageID

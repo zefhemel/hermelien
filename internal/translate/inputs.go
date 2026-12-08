@@ -93,7 +93,8 @@ type input struct {
 // in the chat where it took effect: before the reply of the turn it starts
 // (whose message opens just after), after the reply it steered, after the
 // turn it waited behind. Automation turns (wake-ups after background work)
-// and other non-typed rows are not user messages, as in the transcript.
+// and other non-typed rows are not user messages, as in the transcript; a
+// scheduled job's report (an automation row) is followed by reportQueue.
 type inputQueue struct {
 	agentID string
 	now     func() time.Time
@@ -233,6 +234,13 @@ func (q *inputQueue) sentAt(msgID string) (time.Time, bool) {
 		return in.sentAt, true
 	}
 	return time.Time{}, false
+}
+
+// known reports whether admission adm is (or was) a typed input Hermes
+// listed as pending.
+func (q *inputQueue) known(adm string) bool {
+	_, ok := q.byAdmission[adm]
+	return ok
 }
 
 // admissionOf is the admission of the user message msgID, or "" if unknown.
