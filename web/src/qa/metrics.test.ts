@@ -396,6 +396,34 @@ describe("startQA", () => {
     else delete (window as { scrollY?: number }).scrollY;
   });
 
+  it("a visible area shorter than the composer is no room, not a gap (S12: iPhone landscape Safari with the keyboard)", async () => {
+    const vv = Object.assign(new EventTarget(), { height: 384, offsetTop: 0, width: 402 });
+    vi.stubGlobal("visualViewport", vv);
+    const composer = document.createElement("div");
+    composer.dataset.composer = "";
+    document.body.appendChild(composer);
+    let bottom = 384;
+    composer.getBoundingClientRect = () => ({ top: bottom - 59, bottom, height: 59 }) as DOMRect;
+
+    qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S12" });
+    await vi.advanceTimersByTimeAsync(50);
+    // Safari's toolbar, tab bar and accessory bar outgrow the layout
+    // viewport: visualViewport reports -32 px and nothing fits.
+    vv.height = -32;
+    bottom = 59;
+    await vi.advanceTimersByTimeAsync(100);
+    vv.height = 20;
+    await vi.advanceTimersByTimeAsync(100);
+    // Back in portrait.
+    vv.height = 384;
+    bottom = 384;
+    await vi.advanceTimersByTimeAsync(100);
+    await qa.flush();
+    const of = (k: string) => posted().flatMap((p) => p.body.samples.filter((x) => x.k === k).map((x) => x.v));
+    expect(Math.max(0, ...of("gap").map(Math.abs))).toBe(0);
+    expect(of("noroom")).toEqual([-32, 20]);
+  });
+
   it("labels samples with the scenario current when recorded", async () => {
     qa = startQA({ endpoint: "/debug/metrics", scenario: () => "default" });
     qa.record("gap", 1);

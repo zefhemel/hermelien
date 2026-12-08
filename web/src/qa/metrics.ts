@@ -19,6 +19,8 @@
 //             (switching to the taller emoji keyboard, S8): the root follows
 //             it every frame and the app scrolls back to 0.
 //   pan       raw window.scrollY when it changed (diagnostic, not summarized)
+//   noroom    the visible area is shorter than the composer (v = its height):
+//             no gap can be measured (diagnostic, not summarized)
 //   jump      the message list moved by more than 2 px without user input
 //             (v = px). Measured on screen, like the virtualizer's anchor:
 //             the row crossing the list's bottom edge keeps its offset from
@@ -33,7 +35,7 @@
 //   i2p       input-to-paint latency of a send (tap on the send button, or
 //             Enter in the composer): event time to the frame after it.
 
-export type SampleKind = "vv" | "gap" | "scrollY" | "jump" | "shift" | "longtask" | "frame" | "i2p" | "mv" | "dbg" | "pan";
+export type SampleKind = "vv" | "gap" | "scrollY" | "jump" | "shift" | "longtask" | "frame" | "i2p" | "mv" | "dbg" | "pan" | "noroom";
 
 export interface Sample {
   k: SampleKind;
@@ -339,6 +341,7 @@ export function startQA(opts: QAOptions): QAHandle {
   let lastScrollY = 0;
   let lastPan = 0;
   let lastGap: number | null = null;
+  let lastNoRoom: number | null = null;
   let anchor: { el: Element; off: number } | null = null;
   let wasAtBottom = false;
   let raf = 0;
@@ -366,7 +369,23 @@ export function startQA(opts: QAOptions): QAHandle {
     // Likewise a document pan: iOS reports a fixed element's rect relative to
     // the scrolled document, so it moves the composer's rect with it.
     if (frameScrollY !== null && window.scrollY !== frameScrollY) return;
-    const gap = round(visibleBottom() - composer.getBoundingClientRect().bottom);
+    const rect = composer.getBoundingClientRect();
+    // No room: Safari's bars and the keyboard leave a visible area shorter
+    // than the composer (iPhone landscape: visualViewport reports -32 or a
+    // few px). Nothing can sit on the keyboard then; the app keeps typing
+    // working blind and must recover when the room comes back (S12).
+    const room = vv ? vv.height : window.innerHeight;
+    if (room < rect.height) {
+      if (lastNoRoom !== round(room)) {
+        lastNoRoom = round(room);
+        record("noroom", lastNoRoom);
+        recordGeometry("noroom");
+      }
+      lastGap = null;
+      return;
+    }
+    lastNoRoom = null;
+    const gap = round(visibleBottom() - rect.bottom);
     if (lastGap === null || Math.abs(gap - lastGap) >= GAP_EPSILON_PX) {
       lastGap = gap;
       record("gap", gap);
