@@ -3,7 +3,8 @@
 // it ended) and how long it has taken. Tapping it opens the task sheet.
 
 import { useEffect, useState } from "preact/hooks";
-import { currentStep, isLiveTask, ms, stateClass } from "../model";
+import { currentStep, isLiveTask, stateClass } from "../model";
+import { timeOf } from "../time";
 import type { Step, Task, TaskState } from "../protocol";
 import { stepLabel } from "./activity";
 
@@ -41,9 +42,9 @@ export function taskLine(t: Task): string {
 
 /** "42s", "3m 5s", "1h 2m": since it started, until it ended (or now). */
 export function elapsedText(t: Pick<Task, "startedAt" | "endedAt">, now = Date.now()): string {
-  const start = ms(t.startedAt);
+  const start = timeOf(t.startedAt);
   if (!start) return "";
-  const s = Math.max(0, Math.floor(((ms(t.endedAt) || now) - start) / 1000));
+  const s = Math.max(0, Math.floor(((timeOf(t.endedAt) || now) - start) / 1000));
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ${s % 60}s`;

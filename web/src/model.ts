@@ -1,10 +1,8 @@
 // Shared readings of the protocol's types, so each rule is written once:
 // which tasks are live, which messages the chat hides, the step a task or a
-// reply is on, a state as a CSS class, and times as ms.
+// reply is on, and a state as a CSS class.
 
 import type { Message, Step, Task } from "./protocol";
-
-export { timeOf as ms } from "./time";
 
 /** Running, or waiting for the owner: not ended. */
 export const isLiveTask = (t: Pick<Task, "state">) => t.state === "running" || t.state === "needs_you";

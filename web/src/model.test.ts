@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { currentStep, isHiddenMessage, isLiveTask, isWaitingMessage, ms, stateClass } from "./model";
+import { currentStep, isHiddenMessage, isLiveTask, isWaitingMessage, stateClass } from "./model";
+import { timeOf } from "./time";
 import type { Message, Step } from "./protocol";
 
 const step = (id: string, state: Step["state"]): Step => ({ id, tool: "terminal", state });
@@ -36,7 +37,7 @@ describe("model", () => {
   it("makes a state a class and a time ms", () => {
     expect(stateClass("needs_you")).toBe("is-needs-you");
     expect(stateClass("answered_elsewhere")).toBe("is-answered-elsewhere");
-    expect(ms("2026-12-08T10:00:00.000Z")).toBe(Date.UTC(2026, 11, 8, 10));
-    expect(ms(undefined)).toBe(0);
+    expect(timeOf("2026-12-08T10:00:00.000Z")).toBe(Date.UTC(2026, 11, 8, 10));
+    expect(timeOf(undefined)).toBe(0);
   });
 });

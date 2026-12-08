@@ -5,7 +5,8 @@
 // in the chat; each task opens its sheet.
 
 import { useContext, useRef } from "preact/hooks";
-import { isLiveTask, ms } from "../model";
+import { isLiveTask } from "../model";
+import { timeOf } from "../time";
 import type { Prompt, Task } from "../protocol";
 import { connection, prompts, tasks } from "../store/chat";
 import { answerPrompt } from "../sync/actions";
@@ -39,8 +40,8 @@ export function ActivitySheet({ agentId, onClose, onOpenTask, onJump }: Activity
   const all = tasks(agentId).value;
   const running = all.filter(isLiveTask);
   const finished = all
-    .filter((t) => !isLiveTask(t) && now - ms(t.endedAt ?? t.startedAt) < FINISHED_MS)
-    .sort((a, b) => ms(b.endedAt ?? b.startedAt) - ms(a.endedAt ?? a.startedAt));
+    .filter((t) => !isLiveTask(t) && now - timeOf(t.endedAt ?? t.startedAt) < FINISHED_MS)
+    .sort((a, b) => timeOf(b.endedAt ?? b.startedAt) - timeOf(a.endedAt ?? a.startedAt));
 
   const taskList = (list: Task[]) => (
     <ul class="activity-items">
