@@ -1,18 +1,19 @@
-// Prompt cards load as their own chunk, so they stay out of the first-screen
-// budget: preloaded once the app is idle, or as soon as a card is in the chat.
-// Until then a card shows its title only.
+// Cards (prompts, tasks) and their sheets load as their own chunk (cards.ts),
+// so they stay out of the first-screen budget: preloaded once the app is
+// idle, or as soon as a card is in the chat. Until then a card shows its
+// title only.
 
 import { signal, type Signal } from "@preact/signals";
 import { importWithRecovery } from "../update";
 
-type CardModule = typeof import("./PromptCard");
+type CardModule = typeof import("./cards");
 
 export const cardModule: Signal<CardModule | null> = signal(null);
 
 let loading: Promise<void> | null = null;
 
 export function loadCards(): Promise<void> {
-  loading ??= importWithRecovery(() => import("./PromptCard")).then(
+  loading ??= importWithRecovery(() => import("./cards")).then(
     (m) => {
       cardModule.value = m;
     },

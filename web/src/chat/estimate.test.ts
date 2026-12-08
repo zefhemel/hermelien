@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message, Prompt } from "../protocol";
-import { Calibration, estimateHeight, estimatePromptHeight } from "./estimate";
+import { Calibration, estimateHeight, estimatePromptHeight, estimateTaskHeight } from "./estimate";
+import { task } from "./testTask";
 
 const m = (role: "user" | "agent", text: string): Message => ({
   id: "x",
@@ -92,5 +93,14 @@ describe("estimatePromptHeight", () => {
       questions: Array.from({ length: n }, (_, i) => ({ id: `q${i}`, text: "Which?", choices: ["a", "b", "c"], recommended: -1, multi: false })),
     });
     expect(estimatePromptHeight(q(2), 360)).toBeGreaterThan(estimatePromptHeight(q(1), 360) + 100);
+  });
+});
+
+describe("estimateTaskHeight", () => {
+  it("is the same while running and once ended", () => {
+    const h = estimateTaskHeight(task());
+    expect(h).toBeGreaterThan(50);
+    expect(h).toBeLessThan(90);
+    expect(estimateTaskHeight(task({ state: "done", summary: "A long summary ".repeat(20) }))).toBe(h);
   });
 });

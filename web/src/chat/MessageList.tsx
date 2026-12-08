@@ -22,20 +22,20 @@
 // snap instantly. Any user input cancels the follow. Sending pins the list back
 // to the bottom, and "jump to latest" appears when the user has scrolled away.
 //
-// Rows are messages and prompt cards (timeline.ts); a card is placed after the
-// message it belongs to and is measured like a message.
+// Rows are messages and prompt and task cards (timeline.ts); a card is placed
+// after the message it belongs to and is measured like a message.
 
 import { render } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { isMessage, type Message } from "../protocol";
-import { answerPrompt, awaitingReply, connection, messages, prependHistory, prompts, status } from "../store/chat";
+import { isMessage, type Message, type Task } from "../protocol";
+import { answerPrompt, awaitingReply, connection, messages, prependHistory, prompts, status, tasks } from "../store/chat";
 import { noteUnauthorized } from "../server";
 import { consumeRestoredAnchor, setUpdateHooks } from "../update";
-import { Calibration, estimateHeight, estimatePromptHeight } from "./estimate";
+import { Calibration, estimateHeight, estimatePromptHeight, estimateTaskHeight } from "./estimate";
 import { loadHeights, saveHeights } from "./heightCache";
 import { Message as MessageView, TYPING_ID_PREFIX } from "./Message";
 import { cardModule, loadCards } from "./lazyCards";
-import { buildTimeline, isPromptRow, type Item } from "./timeline";
+import { buildTimeline, isCardRow, isPromptRow, isTaskRow, type Item } from "./timeline";
 import { Virtualizer, type Range } from "./virtualizer";
 
 const PAGE = 50;
@@ -97,6 +97,9 @@ function takeRestoredAnchor(agentId: string): SavedAnchor | null {
   restored = null;
   return a;
 }
+/** Where "jump to chat" puts a card: this far below the list's top (clears the header). */
+const JUMP_TOP_PX = 120;
+
 /** How long the typing indicator holds on after the status goes quiet. */
 const TYPING_HOLD_MS = 60_000;
 
@@ -114,6 +117,10 @@ export const fetchHistory: FetchHistory = async (agentId, before, limit) => {
 
 export interface MessageListProps {
   agentId: string;
+  /** Opens a task card's sheet. */
+  onOpenTask?: (t: Task) => void;
+  /** Scrolls to a card (a prompt or task id); a new `n` jumps again. */
+  jumpTo?: { id: string; n: number };
   /** Overridable for tests. */
   loadHistory?: FetchHistory;
   /** Resends a failed user message ("Tap to retry"). */
@@ -199,7 +206,9 @@ function newState(agentId: string): ListState {
 
 function rawEstimate(s: ListState, m: Item): number {
   const w = s.width > 0 ? s.width : 360;
-  return isPromptRow(m) ? estimatePromptHeight(m.prompt, w) : estimateHeight(m, w);
+  if (isPromptRow(m)) return estimatePromptHeight(m.prompt, w);
+  if (isTaskRow(m)) return estimateTaskHeight(m.task);
+  return estimateHeight(m, w);
 }
 
 function estimateFor(s: ListState, i: number): number {
@@ -303,7 +312,28 @@ function typingRow(agentId: string, after: Message): Message {
   };
 }
 
-function Row({ m, onRetry }: { m: Item; onRetry?: (msg: Message) => void }) {
+const noOpen = () => {};
+
+function Row({ m, onRetry, onOpenTask }: { m: Item; onRetry?: (msg: Message) => void; onOpenTask?: (t: Task) => void }) {
+  if (isTaskRow(m)) {
+    const t = m.task;
+    const mod = cardModule.value;
+    if (!mod) void loadCards().catch(() => {});
+    const open = onOpenTask ? () => onOpenTask(t) : noOpen;
+    return (
+      <div class="row row-card" data-id={m.id}>
+        {mod ? (
+          <mod.TaskCard task={t} onOpen={open} />
+        ) : (
+          <button type="button" class="task-card" onClick={open}>
+            <span class="task-head">
+              <span class="task-title">{t.title}</span>
+            </span>
+          </button>
+        )}
+      </div>
+    );
+  }
   if (isPromptRow(m)) {
     const p = m.prompt;
     const mod = cardModule.value;
@@ -327,7 +357,7 @@ function Row({ m, onRetry }: { m: Item; onRetry?: (msg: Message) => void }) {
   );
 }
 
-export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: MessageListProps) {
+export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOpenTask, jumpTo }: MessageListProps) {
   const base = messages.value.get(agentId) ?? EMPTY;
   const last = base[base.length - 1];
   const waiting =
@@ -346,7 +376,8 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
     typingFor.current?.id === last.id &&
     (waiting || Date.now() - typingFor.current.since < TYPING_HOLD_MS);
   const cards = prompts(agentId).value;
-  const timeline = useMemo(() => buildTimeline(base, cards), [base, cards]);
+  const work = tasks(agentId).value;
+  const timeline = useMemo(() => buildTimeline(base, cards, work), [base, cards, work]);
   const list = useMemo<Item[]>(
     () => (showTyping ? [...timeline, typingRow(agentId, last)] : timeline),
     [timeline, showTyping, agentId, last],
@@ -807,6 +838,32 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
     maybeLoadOlder();
   };
 
+  // "Jump to chat" (Activity): bring a card into view just under the header,
+  // and flash it so the eye finds it.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!jumpTo || !el) return;
+    const cardId = (m: Item) => (isPromptRow(m) ? m.prompt.id : isTaskRow(m) ? m.task.id : "");
+    const i = s.synced.findIndex((m) => cardId(m) === jumpTo.id);
+    if (i < 0) return;
+    stopFollow(false);
+    if (s.dev !== 0) restore("snap");
+    s.v.setAnchor(i, s.v.heightOf(i) + JUMP_TOP_PX - el.clientHeight);
+    const isAway = !s.v.isAtBottom(AWAY_PX);
+    setAway(isAway);
+    if (!isAway) setUnread(false);
+    restore("snap");
+    const raf = requestAnimationFrame(() => {
+      const id = s.synced[i]?.id;
+      const row = id ? content.current?.querySelector<HTMLElement>(`:scope > [data-id="${CSS.escape(id)}"]`) : null;
+      if (!row) return;
+      row.classList.remove("is-flash");
+      void row.offsetWidth; // restart the animation
+      row.classList.add("is-flash");
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [jumpTo?.n]);
+
   const jumpToLatest = () => {
     setAway(false);
     setUnread(false);
@@ -822,7 +879,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
           <div class="list-pad" style={{ height: `${r.padTop}px` }} aria-hidden="true" />
           {list.slice(r.start, r.end).map((m) => (
             // Keyed by clientId so the optimistic bubble and the server's copy are one row.
-            <Row key={m.clientId || m.id} m={m} onRetry={onRetry} />
+            <Row key={m.clientId || m.id} m={m} onRetry={onRetry} onOpenTask={onOpenTask} />
           ))}
           <div class="list-pad" style={{ height: `${r.padBottom}px` }} aria-hidden="true" />
         </div>
@@ -858,7 +915,7 @@ function nextUnmeasured(s: ListState, n: number): Item[] {
       m.state !== "sending" &&
       !m.id.startsWith(TYPING_ID_PREFIX) &&
       // A card's placeholder isn't its height.
-      !(isPromptRow(m) && !cardModule.value)
+      !(isCardRow(m) && !cardModule.value)
     );
   };
   let up = s.rendered.start - 1;

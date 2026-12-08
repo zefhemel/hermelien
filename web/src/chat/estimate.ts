@@ -5,7 +5,7 @@
 // min(92%, 40rem) wide (user min(85%, 40rem)) with 8px/14px padding, 3px row padding, markdown blocks
 // with 0.6em gaps.
 
-import type { Message, Prompt } from "../protocol";
+import type { Message, Prompt, Task } from "../protocol";
 
 const LINE = 22.4; // 16px × 1.4
 const CODE_LINE = 20;
@@ -128,6 +128,15 @@ export function estimatePromptHeight(p: Prompt, listWidth: number): number {
     h += n > 0 ? n * (q.multi ? 40 : OPTION) + 40 : 64; // options + "Other…", or a text field
   }
   return h + BUTTON_ROW;
+}
+
+// Task cards (TaskCard.tsx, .task-* in index.html): one title line and one
+// status line, whatever the task's state, so a card keeps its height.
+const TASK_CARD = 10 * 2 + BORDER + 21 + 4 + 18;
+
+/** Estimated row height (px) of a task card. */
+export function estimateTaskHeight(_t: Task): number {
+  return ROW_PAD + TASK_CARD;
 }
 
 /**

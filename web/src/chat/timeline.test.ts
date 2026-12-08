@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message, Prompt } from "../protocol";
-import { buildTimeline, isPromptRow } from "./timeline";
+import { task } from "./testTask";
+import { buildTimeline, isPromptRow, isTaskRow } from "./timeline";
 
 const msg = (id: string, sec: number, role: "user" | "agent" = "agent"): Message => ({
   id,
@@ -23,7 +24,8 @@ const prompt = (id: string, sec: number, over: Partial<Prompt> = {}): Prompt => 
   answer: "",
   ...over,
 });
-const ids = (items: ReturnType<typeof buildTimeline>) => items.map((i) => (isPromptRow(i) ? i.prompt.id : i.id));
+const ids = (items: ReturnType<typeof buildTimeline>) =>
+  items.map((i) => (isPromptRow(i) ? i.prompt.id : isTaskRow(i) ? i.task.id : i.id));
 
 describe("buildTimeline", () => {
   it("puts a card after its message, else by time", () => {
@@ -51,5 +53,20 @@ describe("buildTimeline", () => {
   it("returns the message list itself when there are no cards", () => {
     const msgs = [msg("a1", 1)];
     expect(buildTimeline(msgs, [])).toBe(msgs);
+  });
+
+  it("places task cards like prompt cards, and leaves out checklist turns", () => {
+    const msgs = [msg("u1", 1, "user"), msg("a1", 2), msg("a2", 20)];
+    const at = (sec: number) => new Date(Date.UTC(2026, 11, 8, 10, 0, sec)).toISOString();
+    const items = buildTimeline(
+      msgs,
+      [prompt("p:1", 3, { messageId: "a1" })],
+      [
+        task({ id: "t:sub", messageId: "a1", startedAt: at(4) }),
+        task({ id: "t:proc", kind: "process", messageId: "", startedAt: at(25) }),
+        task({ id: "t:turn:x", kind: "turn", messageId: "a1", startedAt: at(5) }),
+      ],
+    );
+    expect(ids(items)).toEqual(["u1", "a1", "p:1", "t:sub", "a2", "t:proc"]);
   });
 });

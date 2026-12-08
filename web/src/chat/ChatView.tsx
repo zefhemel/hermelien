@@ -4,10 +4,11 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Message } from "../protocol";
-import { agents, connection, status } from "../store/chat";
+import { agents, connection, status, tasks } from "../store/chat";
 import { BotSheet } from "./BotSheet";
 import { Composer } from "./Composer";
 import { Header } from "./Header";
+import { cardModule, loadCards } from "./lazyCards";
 import { applyTint, lookOf, readLook, saveLook } from "./look";
 import { MessageList, type FetchHistory } from "./MessageList";
 import { UpdateNotice, useServerUpdate, type UpdateApi } from "./UpdateNotice";
@@ -41,6 +42,10 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
   const header = useRef<HTMLElement>(null);
   const [editing, setEditing] = useState(false);
   const update = useServerUpdate(connection.value, updateApi);
+  // The task whose sheet is open (by id, so the sheet follows its updates).
+  const [openTask, setOpenTask] = useState<string | null>(null);
+  const cards = cardModule.value;
+  const shownTask = openTask ? tasks(agentId).value.find((t) => t.id === openTask) : undefined;
 
   useEffect(() => {
     applyTint(look.color);
@@ -101,7 +106,15 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
       >
         <UpdateNotice update={update} connection={connection.value} />
       </Header>
-      <MessageList agentId={agentId} loadHistory={loadHistory} onRetry={onRetry} />
+      <MessageList
+        agentId={agentId}
+        loadHistory={loadHistory}
+        onRetry={onRetry}
+        onOpenTask={(t) => {
+          setOpenTask(t.id);
+          void loadCards().catch(() => {});
+        }}
+      />
       <Composer onSend={onSend} initialText={initialDraft} onDraft={onDraft} />
       {editing && (
         <BotSheet
@@ -112,6 +125,7 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
           onLogout={onLogout}
         />
       )}
+      {shownTask && cards && <cards.TaskSheet task={shownTask} onClose={() => setOpenTask(null)} />}
     </>
   );
 }
