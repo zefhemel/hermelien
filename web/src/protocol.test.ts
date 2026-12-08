@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   CLIENT_FRAME_TYPES,
   SERVER_FRAME_TYPES,
+  isMessage,
   isPrompt,
   isTask,
   parseClientFrame,
@@ -37,7 +38,7 @@ type Exact<T, K extends readonly PropertyKey[]> = [Exclude<keyof T, K[number]>] 
 const keys = <T,>() => <const K extends readonly (keyof T)[]>(k: K & Exact<T, K>) => k;
 type Fields<T> = { [P in keyof T]: unknown };
 const OPTIONAL: Record<string, readonly string[]> = {
-  message: ["clientId", "activity"],
+  message: ["clientId", "activity", "canSteer"],
   step: ["detail", "durationMs"],
   error: ["clientId"],
   prompt: ["expiresAt", "choices", "questions"],
@@ -50,7 +51,7 @@ const OPTIONAL: Record<string, readonly string[]> = {
 };
 const FIELDS: Record<string, readonly string[]> = {
   agent: keys<Agent>()(["id", "name", "title", "avatar", "color", "shape", "status", "unread"]),
-  message: keys<Message>()(["id", "agentId", "clientId", "role", "text", "state", "createdAt", "activity"]),
+  message: keys<Message>()(["id", "agentId", "clientId", "role", "text", "state", "createdAt", "activity", "canSteer"]),
   step: keys<Step>()(["id", "tool", "detail", "state", "durationMs"]),
   event: keys<Fields<Event>>()(["seq", "type", "agentId", "data"]),
   hello: keys<Extract<ClientFrame, { t: "hello" }>>()(["t", "cursor"]),
@@ -58,6 +59,7 @@ const FIELDS: Record<string, readonly string[]> = {
   history: keys<Extract<ClientFrame, { t: "history" }>>()(["t", "agentId", "before", "limit"]),
   answer: keys<Extract<ClientFrame, { t: "answer" }>>()(["t", "clientId", "promptId", "agentId", "choice", "answers"]),
   "task-action": keys<Extract<ClientFrame, { t: "task" }>>()(["t", "clientId", "taskId", "agentId", "action", "text"]),
+  queueAction: keys<Extract<ClientFrame, { t: "queueAction" }>>()(["t", "clientId", "agentId", "messageId", "action"]),
   questionAnswer: keys<QuestionAnswer>()(["questionId", "choices", "other", "skipped"]),
   prompt: keys<Prompt>()([
     "id",
@@ -185,6 +187,8 @@ function describeClient(f: ClientFrame): string {
       return `answer ${f.promptId} ${f.choice ?? ""} ${f.answers?.length ?? 0}`;
     case "task":
       return `task ${f.taskId} ${f.action}`;
+    case "queueAction":
+      return `queueAction ${f.messageId} ${f.action}`;
     case "ping":
       return "ping";
   }
@@ -308,6 +312,16 @@ describe("frame parsing", () => {
     }
   });
 
+  it("validates waiting messages", () => {
+    const waiting = { ...message, role: "user", state: "queued", canSteer: true };
+    for (const state of ["queued", "steering", "cancelled"]) {
+      expect(isMessage({ ...waiting, state }), state).toBe(true);
+    }
+    expect(isMessage({ ...waiting, canSteer: undefined })).toBe(true);
+    expect(isMessage({ ...waiting, canSteer: "yes" })).toBe(false);
+    expect(isMessage({ ...waiting, state: "waiting" })).toBe(false);
+  });
+
   it("validates tasks", () => {
     expect(isTask(task)).toBe(true);
     expect(isTask({ ...task, kind: "process", steps: undefined, endedAt: "2026-12-08T09:01:00Z" })).toBe(true);
@@ -344,6 +358,8 @@ describe("frame parsing", () => {
       { t: "live", agentId: "default", messageId: "m1", offset: 0, delta: "po" },
       { t: "ack", clientId: "c1", messageId: "m0" },
       { t: "ack", clientId: "c2", messageId: "", result: "already_resolved" },
+      { t: "ack", clientId: "c3", messageId: "", result: "done" },
+      { t: "ack", clientId: "c4", messageId: "", result: "unavailable" },
       {
         t: "events",
         cursor: 5,
@@ -382,6 +398,8 @@ describe("frame parsing", () => {
       },
       { t: "task", clientId: "c3", taskId: "t:1", agentId: "default", action: "stop" },
       { t: "task", clientId: "c4", taskId: "t:1", agentId: "default", action: "steer", text: "faster" },
+      { t: "queueAction", clientId: "c5", agentId: "default", messageId: "u:c1", action: "steer" },
+      { t: "queueAction", clientId: "c6", agentId: "default", messageId: "u:c1", action: "cancel" },
     ]) {
       expect(parseClientFrame(raw)?.t).toBe(raw.t);
     }
@@ -418,6 +436,9 @@ describe("frame parsing", () => {
       { t: "task", clientId: "c", taskId: "t", agentId: "a", action: "pause" },
       { t: "task", clientId: "c", taskId: "t", agentId: "a", action: "steer" },
       { t: "task", clientId: "c", agentId: "a", action: "stop" },
+      { t: "queueAction", clientId: "c", agentId: "a", messageId: "u:c", action: "stop" },
+      { t: "queueAction", clientId: "c", agentId: "a", action: "cancel" },
+      { t: "queueAction", agentId: "a", messageId: "u:c", action: "cancel" },
     ]) {
       expect(parseClientFrame(bad), JSON.stringify(bad)).toBeNull();
     }

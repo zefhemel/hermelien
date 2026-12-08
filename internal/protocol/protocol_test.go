@@ -81,7 +81,7 @@ func TestProtocolFixturesRoundTrip(t *testing.T) {
 		}
 	}
 
-	for _, ty := range []string{"hello", "send", "history", "answer", "task", "ping", "events", "snapshot", "live", "ack", "error", "pong"} {
+	for _, ty := range []string{"hello", "send", "history", "answer", "task", "queueAction", "ping", "events", "snapshot", "live", "ack", "error", "pong"} {
 		if !seen[ty] {
 			t.Errorf("fixtures.json has no %q frame", ty)
 		}
@@ -196,5 +196,38 @@ func TestPromptAndTaskEvents(t *testing.T) {
 	}
 	if got := v.(protocol.Task); !reflect.DeepEqual(got, tk) {
 		t.Errorf("decoded %+v, want %+v", got, tk)
+	}
+}
+
+func TestWaitingMessageStatesRoundTrip(t *testing.T) {
+	for _, st := range []string{protocol.StateQueued, protocol.StateSteering, protocol.StateCancelled} {
+		m := protocol.Message{
+			ID: "u:c", AgentID: "default", ClientID: "c", Role: protocol.RoleUser, Text: "later",
+			State: st, CreatedAt: time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC), CanSteer: st == protocol.StateQueued,
+		}
+		v, err := protocol.MessageUpserted(m).Decode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := v.(protocol.Message); !reflect.DeepEqual(got, m) {
+			t.Errorf("decoded %+v, want %+v", got, m)
+		}
+	}
+	f := protocol.QueueActionFrame{ClientID: "c1", AgentID: "default", MessageID: "u:c", Action: protocol.QueueActionCancel}
+	b, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsonEqual(t, []byte(`{"t":"queueAction","clientId":"c1","agentId":"default","messageId":"u:c","action":"cancel"}`), b)
+	v, err := protocol.DecodeClientFrame(b)
+	if err != nil || !reflect.DeepEqual(v, f) || protocol.FrameType(v) != "queueAction" {
+		t.Errorf("decoded %+v (%v)", v, err)
+	}
+	for _, r := range []string{protocol.ResultDone, protocol.ResultStarted, protocol.ResultGone, protocol.ResultUnavailable} {
+		b, _ := json.Marshal(protocol.AckFrame{ClientID: "c1", Result: r})
+		v, err := protocol.DecodeServerFrame(b)
+		if err != nil || v.(protocol.AckFrame).Result != r {
+			t.Errorf("ack %s: %+v %v", r, v, err)
+		}
 	}
 }

@@ -13,8 +13,9 @@
           "clientId": "88c8c9fca547a92c04c0d91c67a280cc",
           "role": "user",
           "text": "Run the shell command `date` and also search the web for one recent news item about sea otters. Then answer in two sentences.",
-          "state": "complete",
-          "createdAt": "2026-12-08T09:00:00Z"
+          "state": "queued",
+          "createdAt": "2026-12-08T09:00:00Z",
+          "canSteer": true
         }
       }
     ]
@@ -23,6 +24,20 @@
     "kind": "message.start",
     "cursor": "0c1f723a040445d4befb3011b5c354d9:3429",
     "events": [
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
+          "id": "u:88c8c9fca547a92c04c0d91c67a280cc",
+          "agentId": "default",
+          "clientId": "88c8c9fca547a92c04c0d91c67a280cc",
+          "role": "user",
+          "text": "Run the shell command `date` and also search the web for one recent news item about sea otters. Then answer in two sentences.",
+          "state": "complete",
+          "createdAt": "2026-12-08T09:00:00Z"
+        }
+      },
       {
         "seq": 0,
         "type": "message.upserted",

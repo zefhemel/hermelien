@@ -24,6 +24,14 @@ const (
 	StateStreaming = "streaming"
 	StateComplete  = "complete"
 	StateFailed    = "failed"
+
+	// Waiting messages (user messages only): sent while the agent was busy,
+	// held in Hermes's queue until the current reply ends. They are not chat
+	// bubbles until they become StateComplete (Hermes started them, or a
+	// steer handed them to the running reply).
+	StateQueued    = "queued"    // waiting its turn
+	StateSteering  = "steering"  // being handed to the running reply
+	StateCancelled = "cancelled" // removed from the queue before it ran
 )
 
 // Journaled event types.
@@ -59,11 +67,14 @@ type Message struct {
 	ClientID  string    `json:"clientId,omitempty"`
 	Role      string    `json:"role"`  // RoleUser | RoleAgent
 	Text      string    `json:"text"`  // markdown
-	State     string    `json:"state"` // StateStreaming | StateComplete | StateFailed
+	State     string    `json:"state"` // StateStreaming | StateComplete | StateFailed | StateQueued | StateSteering | StateCancelled
 	CreatedAt time.Time `json:"createdAt"`
 	// Activity is what the agent did while working on this reply (tool
 	// calls), in order. Agent messages only; absent when it did nothing.
 	Activity []Step `json:"activity,omitempty"`
+	// CanSteer: a waiting message (StateQueued) Hermes can hand to the
+	// running reply (QueueActionSteer).
+	CanSteer bool `json:"canSteer,omitempty"`
 }
 
 // Step states.
@@ -113,6 +124,14 @@ const (
 	ResultResolved        = "resolved"
 	ResultAlreadyResolved = "already_resolved"
 	ResultExpired         = "expired"
+)
+
+// Queue action results carried by AckFrame.Result for a queueAction frame.
+const (
+	ResultDone        = "done"        // Hermes did it
+	ResultStarted     = "started"     // the message already started running
+	ResultGone        = "gone"        // Hermes no longer has the message
+	ResultUnavailable = "unavailable" // Hermes cannot do it right now
 )
 
 // Prompt is something the agent is waiting on the owner for: an approval, a
@@ -332,6 +351,14 @@ type (
 		Action   string `json:"action"` // TaskActionStop | TaskActionSteer
 		Text     string `json:"text,omitempty"`
 	}
+	// QueueActionFrame steers or cancels a waiting message (MessageID, a
+	// user message in StateQueued).
+	QueueActionFrame struct {
+		ClientID  string `json:"clientId"`
+		AgentID   string `json:"agentId"`
+		MessageID string `json:"messageId"`
+		Action    string `json:"action"` // QueueActionSteer | QueueActionCancel
+	}
 	// PingFrame asks for a PongFrame: a client checks that its socket is
 	// still alive (a suspended phone tab can keep a dead one).
 	PingFrame struct{}
@@ -352,6 +379,12 @@ const (
 	TaskActionSteer = "steer"
 )
 
+// Queue actions.
+const (
+	QueueActionSteer  = "steer"  // hand the message to the running reply now
+	QueueActionCancel = "cancel" // remove it from the queue
+)
+
 // Server → client frames.
 type (
 	EventsFrame struct {
@@ -360,12 +393,14 @@ type (
 	}
 	SnapshotFrame struct{ Snapshot }
 	LiveFrame     struct{ Live }
-	// AckFrame acknowledges a send (MessageID set) or an answer (Result set,
-	// MessageID ""); task actions are acked with neither.
+	// AckFrame acknowledges a send (MessageID set), an answer or a queue
+	// action (Result set, MessageID ""); task actions are acked with neither.
 	AckFrame struct {
 		ClientID  string `json:"clientId"`
 		MessageID string `json:"messageId"`
-		Result    string `json:"result,omitempty"` // ResultResolved | ResultAlreadyResolved | ResultExpired
+		// Answers: ResultResolved | ResultAlreadyResolved | ResultExpired.
+		// Queue actions: ResultDone | ResultStarted | ResultGone | ResultUnavailable.
+		Result string `json:"result,omitempty"`
 	}
 	ErrorFrame struct {
 		ClientID string `json:"clientId,omitempty"`
@@ -415,6 +450,11 @@ func (f AnswerFrame) MarshalJSON() ([]byte, error) {
 func (f TaskActionFrame) MarshalJSON() ([]byte, error) {
 	type plain TaskActionFrame
 	return tagged("task", plain(f))
+}
+
+func (f QueueActionFrame) MarshalJSON() ([]byte, error) {
+	type plain QueueActionFrame
+	return tagged("queueAction", plain(f))
 }
 
 func (f PingFrame) MarshalJSON() ([]byte, error) { return []byte(`{"t":"ping"}`), nil }
@@ -471,6 +511,8 @@ func FrameType(v any) string {
 		return "answer"
 	case TaskActionFrame:
 		return "task"
+	case QueueActionFrame:
+		return "queueAction"
 	case PingFrame:
 		return "ping"
 	case PongFrame:
@@ -509,7 +551,8 @@ func decodeInto[T any](b []byte) (T, error) {
 }
 
 // DecodeClientFrame decodes a client → server frame into HelloFrame,
-// SendFrame, HistoryFrame, AnswerFrame, TaskActionFrame or PingFrame.
+// SendFrame, HistoryFrame, AnswerFrame, TaskActionFrame, QueueActionFrame or
+// PingFrame.
 func DecodeClientFrame(b []byte) (any, error) {
 	t, err := frameTag(b)
 	if err != nil {
@@ -526,6 +569,8 @@ func DecodeClientFrame(b []byte) (any, error) {
 		return decodeInto[AnswerFrame](b)
 	case "task":
 		return decodeInto[TaskActionFrame](b)
+	case "queueAction":
+		return decodeInto[QueueActionFrame](b)
 	case "ping":
 		return PingFrame{}, nil
 	}

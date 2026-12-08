@@ -259,9 +259,16 @@ func checkTurn(t *testing.T, events []protocol.Event, live []protocol.Live, want
 			t.Errorf("AgentID = %q", e.AgentID)
 		}
 	}
-	// The prompt (pending in session.info) is the user's message, once.
-	if users := len(messages(t, events)) - len(agentMessages(t, events)); users != 1 {
-		t.Errorf("want 1 user message (the prompt), got %d", users)
+	// The prompt (pending in session.info) is the user's message: queued
+	// for a moment, then sent once its turn starts.
+	var users []string
+	for _, m := range messages(t, events) {
+		if m.Role == protocol.RoleUser {
+			users = append(users, m.ID+" "+m.State)
+		}
+	}
+	if len(users) != 2 || users[0] != strings.Replace(users[1], " complete", " queued", 1) || !strings.HasSuffix(users[1], " complete") {
+		t.Errorf("user messages %q, want the prompt queued then complete", users)
 	}
 	msgs := agentMessages(t, events)
 	if len(msgs) != 2 {
@@ -472,8 +479,9 @@ func TestFromHistory(t *testing.T) {
 
 // A prompt typed into the Bot Chat from another client (Hermes Desktop, the
 // CLI) shows up as a user message: session.info lists it as pending, with its
-// text and input id, before its reply starts. Once only; automation turns
-// (wake-ups) are not user messages.
+// text and input id, before its reply starts: waiting while queued, sent once
+// started, then never again. Automation turns (wake-ups) are not user
+// messages.
 func TestTranslateOtherClientsPromptBecomesUserMessage(t *testing.T) {
 	tr := newTest()
 	info := func(running bool, pending string) hermes.Event {
@@ -489,11 +497,16 @@ func TestTranslateOtherClientsPromptBecomesUserMessage(t *testing.T) {
 	}
 	m := msgs[0]
 	if m.ID != UserMessageID("desk-1") || m.ClientID != "desk-1" || m.Role != protocol.RoleUser ||
-		m.Text != "What's the weather?" || m.State != protocol.StateComplete || !m.CreatedAt.Equal(fixedNow) {
+		m.Text != "What's the weather?" || m.State != protocol.StateQueued || !m.CreatedAt.Equal(fixedNow) {
 		t.Fatalf("user message %+v", m)
 	}
-	// Listed again (started): nothing new.
+	// Listed as started: it is sent.
 	started := strings.Replace(queued, `"queued"`, `"started"`, 1)
+	evs, _ = tr.Apply(info(true, started))
+	if msgs := messages(t, evs); len(msgs) != 1 || msgs[0].State != protocol.StateComplete {
+		t.Errorf("started produced %+v", msgs)
+	}
+	// Listed again: nothing new.
 	if evs, _ := tr.Apply(info(true, started)); len(messages(t, evs)) != 0 {
 		t.Errorf("repeat produced %v", evs)
 	}
@@ -531,4 +544,254 @@ func TestTranslateSettleAndAbandonOpenTurns(t *testing.T) {
 	if evs, live := tr.Apply(delta("E", "more", 0, 10)); len(evs) != 0 || len(live) != 0 {
 		t.Errorf("late delta: %v %v", evs, live)
 	}
+}
+
+// Waiting messages (Hermes's prompt queue). Rows as session.info lists them.
+
+func pendingInfo(running bool, rows ...string) hermes.Event {
+	return hermes.Event{AgentID: "default", Kind: "session.info", Payload: json.RawMessage(
+		fmt.Sprintf(`{"running":%v,"pending":[%s]}`, running, strings.Join(rows, ",")))}
+}
+
+func pendingRow(adm, input, status string, steering bool, controls, text string) string {
+	return fmt.Sprintf(`{"admission_id":%q,"input_id":%q,"status":%q,"steering":%v,"controls":[%s],"automation":false,"display_kind":null,"text":%q}`,
+		adm, input, status, steering, controls, text)
+}
+
+const runningRow = `{"admission_id":"R","input_id":"run-1","status":"started","steering":false,"controls":[],"automation":false,"display_kind":null,"text":"Run sleep 20"}`
+
+// userState returns the single user message among events, failing otherwise.
+func oneUserMessage(t *testing.T, events []protocol.Event) protocol.Message {
+	t.Helper()
+	var out []protocol.Message
+	for _, m := range messages(t, events) {
+		if m.Role == protocol.RoleUser {
+			out = append(out, m)
+		}
+	}
+	if len(out) != 1 {
+		t.Fatalf("want one user message, got %+v", out)
+	}
+	return out[0]
+}
+
+func TestPendingQueuedIsWaitingMessage(t *testing.T) {
+	tr := newTest()
+	tr.Apply(pendingInfo(true, runningRow))
+	info := pendingInfo(true, runningRow, pendingRow("X1", "x", "queued", false, `"steer","replace"`, "Actually, April"))
+	evs, _ := tr.Apply(info)
+	m := oneUserMessage(t, evs)
+	if m.ID != UserMessageID("x") || m.ClientID != "x" || m.State != protocol.StateQueued || !m.CanSteer ||
+		m.Text != "Actually, April" || !m.CreatedAt.Equal(fixedNow) {
+		t.Fatalf("waiting message %+v", m)
+	}
+	if got := tr.AdmissionFor(UserMessageID("x")); got != "X1" {
+		t.Errorf("AdmissionFor = %q, want X1", got)
+	}
+	if got := tr.AdmissionFor(UserMessageID("nope")); got != "" {
+		t.Errorf("AdmissionFor unknown = %q", got)
+	}
+	if evs, _ := tr.Apply(info); len(evs) != 0 {
+		t.Errorf("same list again produced %v", evs)
+	}
+	// Without steer in its controls (e.g. an attachment), it cannot be steered.
+	evs, _ = tr.Apply(pendingInfo(true, runningRow, pendingRow("X1", "x", "queued", false, `"replace"`, "Actually, April")))
+	if m := oneUserMessage(t, evs); m.State != protocol.StateQueued || m.CanSteer {
+		t.Errorf("without steer control %+v", m)
+	}
+}
+
+func TestQueuedStartsAsBubble(t *testing.T) {
+	tr := newTest()
+	tr.Apply(pendingInfo(true, runningRow))
+	tr.Apply(pendingInfo(true, runningRow, pendingRow("X1", "x", "queued", false, `"steer"`, "Actually, April")))
+	// The running turn ends, then the queued admission starts (the order of
+	// queue.jsonl).
+	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "R", Payload: json.RawMessage(`{"text":"done","outcome":"completed"}`)})
+	if evs, _ := tr.Apply(pendingInfo(false, pendingRow("X1", "x", "queued", false, `"steer"`, "Actually, April"))); len(evs) != 0 {
+		t.Errorf("still queued produced %v", evs)
+	}
+	evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "X1", Payload: json.RawMessage(`{}`)})
+	m := oneUserMessage(t, evs)
+	if m.ID != UserMessageID("x") || m.State != protocol.StateComplete || m.CanSteer || !m.CreatedAt.Equal(fixedNow) {
+		t.Fatalf("started message %+v", m)
+	}
+	if len(agentMessages(t, evs)) != 1 {
+		t.Errorf("the reply did not open: %v", evs)
+	}
+	if evs, _ := tr.Apply(pendingInfo(true, pendingRow("X1", "x", "started", false, ``, "Actually, April"))); len(evs) != 0 {
+		t.Errorf("started row again produced %v", evs)
+	}
+}
+
+func TestSteeringAndBack(t *testing.T) {
+	tr := newTest()
+	queued := pendingRow("X1", "x", "queued", false, `"steer"`, "Actually, April")
+	steering := pendingRow("X1", "x", "started", true, ``, "Actually, April")
+	tr.Apply(pendingInfo(true, runningRow, queued))
+	evs, _ := tr.Apply(pendingInfo(true, runningRow, steering))
+	if m := oneUserMessage(t, evs); m.State != protocol.StateSteering || m.CanSteer {
+		t.Fatalf("steering %+v", m)
+	}
+	// The turn never took it: back to the queue.
+	evs, _ = tr.Apply(pendingInfo(true, runningRow, queued))
+	if m := oneUserMessage(t, evs); m.State != protocol.StateQueued || !m.CanSteer {
+		t.Fatalf("back %+v", m)
+	}
+}
+
+func TestQueuedGoneWithoutStart(t *testing.T) {
+	tr := newTest()
+	tr.Apply(pendingInfo(true, runningRow,
+		pendingRow("X1", "x", "queued", false, `"steer"`, "one"),
+		pendingRow("Y1", "y", "queued", false, `"steer"`, "two")))
+	// y is cancelled: it leaves the list; Hermes then completes its admission
+	// as cancelled while the running turn goes on.
+	evs, _ := tr.Apply(pendingInfo(true, runningRow, pendingRow("X1", "x", "queued", false, `"steer"`, "one")))
+	if m := oneUserMessage(t, evs); m.ID != UserMessageID("y") || m.State != protocol.StateCancelled {
+		t.Fatalf("cancelled %+v", m)
+	}
+	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "Y1",
+		Payload: json.RawMessage(`{"admission_id":"Y1","text":"","content":"","outcome":"cancelled"}`)})
+	if len(evs) != 0 {
+		t.Errorf("cancelled admission's completion produced %v", evs)
+	}
+	// x is steered, then consumed: it leaves the list and becomes a bubble.
+	tr.Apply(pendingInfo(true, runningRow, pendingRow("X1", "x", "started", true, ``, "one")))
+	evs, _ = tr.Apply(pendingInfo(true, runningRow))
+	if m := oneUserMessage(t, evs); m.ID != UserMessageID("x") || m.State != protocol.StateComplete {
+		t.Fatalf("consumed steer %+v", m)
+	}
+	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "X1",
+		Payload: json.RawMessage(`{"admission_id":"X1","text":"","content":"","outcome":"steered"}`)})
+	if len(evs) != 0 {
+		t.Errorf("steered admission's completion produced %v", evs)
+	}
+}
+
+// A queue completion that arrives before the list drops the row settles it
+// too; neither opens a reply nor ends the running one.
+func TestQueueCompletionSettlesWaitingMessage(t *testing.T) {
+	tr := newTest()
+	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "R", Payload: json.RawMessage(`{}`)})
+	tr.Apply(pendingInfo(true, runningRow,
+		pendingRow("X1", "x", "queued", false, `"steer"`, "one"),
+		pendingRow("Y1", "y", "started", true, ``, "two")))
+	evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "X1",
+		Payload: json.RawMessage(`{"admission_id":"X1","text":"","content":"","outcome":"cancelled"}`)})
+	if m := oneUserMessage(t, evs); m.ID != UserMessageID("x") || m.State != protocol.StateCancelled {
+		t.Fatalf("cancelled %+v", m)
+	}
+	if len(agentMessages(t, evs)) != 0 || len(statuses(t, evs)) != 0 {
+		t.Errorf("cancel completion touched the reply: %v", evs)
+	}
+	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "Y1",
+		Payload: json.RawMessage(`{"admission_id":"Y1","text":"","content":"","outcome":"steered"}`)})
+	if m := oneUserMessage(t, evs); m.ID != UserMessageID("y") || m.State != protocol.StateComplete {
+		t.Fatalf("steered %+v", m)
+	}
+	if len(agentMessages(t, evs)) != 0 || len(statuses(t, evs)) != 0 {
+		t.Errorf("steer completion touched the reply: %v", evs)
+	}
+	if open := tr.OpenTurns(); len(open) != 1 || open[0].AdmissionID != "R" {
+		t.Errorf("open turns %+v, want the running one", open)
+	}
+	// An unknown admission's queue completion: nothing at all.
+	if evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "Z1",
+		Payload: json.RawMessage(`{"admission_id":"Z1","text":"","content":"","outcome":"cancelled"}`)}); len(evs) != 0 {
+		t.Errorf("unknown queue completion produced %v", evs)
+	}
+}
+
+func TestResumePendingRebuildsWaiting(t *testing.T) {
+	// session.resume's pending rows, as Hermes sends them (same shape as
+	// session.info's).
+	raw := `[` + runningRow + `,
+		{"admission_id":"X1","input_id":"x","text":"one","status":"queued","steering":false,"controls":["steer","replace"],"sequence":7,"outcome":null,"execution_generation":null,"authority_epoch":2,"ref":{},"client":{"kind":"desktop","name":"Hermes","version":"1"},"automation":false,"display_kind":null},
+		{"admission_id":"Y1","input_id":"y","text":"two","status":"queued","steering":false,"controls":["replace"],"sequence":8,"outcome":null,"execution_generation":null,"authority_epoch":2,"ref":{},"client":{"kind":"webapp","name":"hermelien","version":"0.0.1"},"automation":false,"display_kind":null},
+		{"admission_id":"W1","input_id":"w","text":"[process finished]","status":"queued","steering":false,"controls":[],"automation":true,"display_kind":"process_complete"}]`
+	var pending []hermes.PendingAdmission
+	if err := json.Unmarshal([]byte(raw), &pending); err != nil {
+		t.Fatal(err)
+	}
+	want := hermes.PendingAdmission{AdmissionID: "X1", InputID: "x", Text: "one", Status: "queued", Controls: []string{"steer", "replace"}}
+	if !reflect.DeepEqual(pending[1], want) || !pending[3].Automation || pending[3].DisplayKind != "process_complete" {
+		t.Fatalf("decoded pending %+v", pending)
+	}
+	resume := hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Running: true, Pending: pending}
+	tr := newTest()
+	evs, _ := tr.Apply(resume)
+	var got []string
+	for _, m := range messages(t, evs) {
+		got = append(got, fmt.Sprintf("%s %s %v", m.ID, m.State, m.CanSteer))
+	}
+	if want := []string{"u:run-1 complete false", "u:x queued true", "u:y queued false"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("rebuilt %q, want %q", got, want)
+	}
+	if got := tr.AdmissionFor(UserMessageID("y")); got != "Y1" {
+		t.Errorf("AdmissionFor = %q", got)
+	}
+	if evs, _ := tr.Apply(resume); len(evs) != 0 {
+		t.Errorf("replayed resume produced %v", evs)
+	}
+	// A later resume without them: gone while we looked away. After a gap
+	// we cannot tell whether they ran, so they show as sent.
+	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Gap: true})
+	got = nil
+	for _, m := range messages(t, evs) {
+		got = append(got, fmt.Sprintf("%s %s", m.ID, m.State))
+	}
+	if want := []string{"u:x complete", "u:y complete"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("after the gap %q, want %q", got, want)
+	}
+}
+
+// finalMessages is each message's last upsert, as "role text: state".
+func finalMessages(t *testing.T, events []protocol.Event) []string {
+	t.Helper()
+	last := map[string]protocol.Message{}
+	var order []string
+	for _, m := range messages(t, events) {
+		if _, ok := last[m.ID]; !ok {
+			order = append(order, m.ID)
+		}
+		last[m.ID] = m
+	}
+	var out []string
+	for _, id := range order {
+		m := last[id]
+		out = append(out, fmt.Sprintf("%s %q: %s", m.Role, m.Text, m.State))
+	}
+	return out
+}
+
+// queue.jsonl: a turn runs; "one" and "two" wait; "two" is cancelled; "one"
+// runs after the turn.
+func TestTranslateQueueGolden(t *testing.T) {
+	steps, events, _ := run(newTest(), recordedEvents(t, "queue.jsonl"))
+	want := []string{
+		`user "Use the terminal tool to run exactly ` + "`sleep 20`" + `, then reply with exactly: done": complete`,
+		`agent "done": complete`,
+		`user "Reply with exactly: one": complete`,
+		`user "Reply with exactly: two": cancelled`,
+		`agent "one": complete`,
+	}
+	if got := finalMessages(t, events); !reflect.DeepEqual(got, want) {
+		t.Errorf("messages\n got %q\nwant %q", got, want)
+	}
+	if got := statuses(t, events); got[len(got)-1] != StatusIdle {
+		t.Errorf("statuses %q", got)
+	}
+	checkGolden(t, "queue.json", steps)
+}
+
+// queue-steer.jsonl: a turn runs; a waiting message is steered into it.
+func TestTranslateQueueSteerGolden(t *testing.T) {
+	steps, events, _ := run(newTest(), recordedEvents(t, "queue-steer.jsonl"))
+	got := finalMessages(t, events)
+	if len(got) != 3 || !strings.HasPrefix(got[0], "user ") || got[1] != `agent "done\nsteered": complete` ||
+		!strings.HasPrefix(got[2], `user "When you reply`) || !strings.HasSuffix(got[2], ": complete") {
+		t.Errorf("messages %q", got)
+	}
+	checkGolden(t, "queue-steer.json", steps)
 }

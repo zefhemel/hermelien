@@ -22,6 +22,9 @@ type PendingAdmission struct {
 	// Controls lists what the row accepts, e.g. "steer".
 	Controls   []string `json:"controls"`
 	Automation bool     `json:"automation"`
+	// DisplayKind marks a row that is not a typed prompt (e.g.
+	// "process_complete"); "" for one.
+	DisplayKind string `json:"display_kind"`
 }
 
 // QueueResult is the outcome of cancelling or steering a waiting message.
