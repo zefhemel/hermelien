@@ -260,7 +260,8 @@ function QuestionForm({ prompt, online, pending, send, children }: QuestionFormP
                       disabled={disabled}
                       onClick={() => {
                         if (immediate) send(`pick:${c}`, { answers: [{ questionId: q.id, choices: [c] }] });
-                        else update(i, { picked: d.picked.includes(c) ? [] : [c] });
+                        // One string goes to Hermes: an option replaces typed text.
+                        else update(i, d.picked.includes(c) ? { picked: [] } : { picked: [c], other: "", otherOpen: false });
                       }}
                     >
                       {pending === `pick:${c}` && <Spinner />}
@@ -283,7 +284,11 @@ function QuestionForm({ prompt, online, pending, send, children }: QuestionFormP
                 placeholder={open ? "Your answer" : "Something else"}
                 value={d.other}
                 disabled={disabled}
-                onInput={(e) => update(i, { other: (e.currentTarget as HTMLTextAreaElement).value })}
+                onInput={(e) => {
+                  const other = (e.currentTarget as HTMLTextAreaElement).value;
+                  // Single choice: typed text replaces the picked option.
+                  update(i, q.multi || !other.trim() ? { other } : { other, picked: [] });
+                }}
               />
             )}
           </fieldset>

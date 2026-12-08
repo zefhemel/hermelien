@@ -188,10 +188,12 @@ export function connect(opts: ConnectOptions): Connection {
             sent.add(item.clientId);
           }
         }
-        // Answers and task actions the old socket may not have delivered.
+        // Answers and stops the old socket may not have delivered (steers
+        // were given up when it closed). Ones already sent here are skipped.
         for (const p of pending.values()) {
           if (ws !== s || !isOpen(s)) return;
-          sendFrame(s, p.frame);
+          if (sent.has(p.frame.clientId)) continue;
+          if (sendFrame(s, p.frame)) sent.add(p.frame.clientId);
         }
       });
     };
@@ -221,6 +223,7 @@ export function connect(opts: ConnectOptions): Connection {
       ws = null;
       if (closed) return;
       setState("offline");
+      giveUpSteers();
       scheduleRetry();
       if (!opened) opts.onRejected?.();
     };
@@ -304,6 +307,7 @@ export function connect(opts: ConnectOptions): Connection {
       } catch {
         // ignore
       }
+      giveUpSteers();
       scheduleRetry();
     }
   };
@@ -329,9 +333,21 @@ export function connect(opts: ConnectOptions): Connection {
 
   open();
 
+  /**
+   * Steers still waiting when the socket drops are given up rather than
+   * resent: unlike answers (and stops, which are harmless twice), the server
+   * doesn't dedupe them by clientId, so a resend could steer twice.
+   */
+  function giveUpSteers(): void {
+    for (const [id, p] of [...pending]) {
+      if (p.frame.t === "task" && p.frame.action === "steer") settle(id)?.reject(new Error(REQUEST_TIMEOUT_COPY));
+    }
+  }
+
   const request = (frame: AnswerFrame | TaskActionFrame): Promise<AckFrame> => {
     const s = ws;
     if (closed || !isOpen(s)) return Promise.reject(new Error(OFFLINE_COPY));
+    const sent = sentOnSocket;
     return new Promise<AckFrame>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (settle(frame.clientId)) reject(new Error(REQUEST_TIMEOUT_COPY));
@@ -340,7 +356,10 @@ export function connect(opts: ConnectOptions): Connection {
       if (!sendFrame(s, frame)) {
         settle(frame.clientId);
         reject(new Error(OFFLINE_COPY));
+        return;
       }
+      // The flush on open must not send it again on this socket.
+      sent.add(frame.clientId);
     });
   };
   setRequester(request);

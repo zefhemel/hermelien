@@ -447,4 +447,33 @@ describe("prompts and tasks", () => {
     s.serverSend({ t: "ack", clientId: f.clientId, messageId: "" });
     await expect(r).resolves.toBeUndefined();
   });
+
+  it("a request made while the socket opens is sent once", async () => {
+    start();
+    const s = last();
+    s.serverOpen();
+    // Before the hello and the flush have gone out.
+    const r = taskAction(task(), "steer", "once only");
+    await until(() => s.sent.some((f) => f.t === "hello"), "hello");
+    await tick(20);
+    expect(s.sent.filter((f) => f.t === "task")).toHaveLength(1);
+    const f = s.sent.find((x) => x.t === "task") as { clientId: string };
+    s.serverSend({ t: "ack", clientId: f.clientId, messageId: "" });
+    await expect(r).resolves.toBeUndefined();
+  });
+
+  it("a steer in flight when the socket drops is not resent", async () => {
+    const { s } = await online();
+    const r = taskAction(task(), "steer", "focus on the tests");
+    await until(() => s.sent.some((f) => f.t === "task"), "task sent");
+    s.serverDrop();
+    // The server doesn't dedupe task actions: resending could steer twice.
+    await expect(r).rejects.toThrow("Couldn't send that. Try again.");
+    await until(() => MockSocket.instances.length === 2, "reconnect");
+    const s2 = last();
+    s2.serverOpen();
+    await until(() => s2.sent.some((f) => f.t === "hello"), "hello");
+    await tick(20);
+    expect(s2.sent.filter((f) => f.t === "task")).toHaveLength(0);
+  });
 });

@@ -291,7 +291,10 @@ export function answerSummary(p: Prompt, a: { choice?: ApprovalChoice; answers?:
     .map((q) => {
       const x = byId.get(q.id);
       if (!x || x.skipped) return "skipped";
-      return [...(x.choices ?? []), ...(x.other?.trim() ? [x.other.trim()] : [])].join(", ");
+      const other = x.other?.trim() ?? "";
+      // A single-choice question with free text sends Hermes the text only.
+      if (!q.multi && other) return other;
+      return [...(x.choices ?? []), ...(other ? [other] : [])].join(", ");
     })
     .join("; ");
 }

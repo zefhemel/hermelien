@@ -146,6 +146,34 @@ describe("PromptCard", () => {
     });
   });
 
+  it("a single-choice question takes an option or free text, not both", () => {
+    const onAnswer = show(
+      question({
+        questions: [
+          { id: "q0", text: "Colour?", choices: ["red", "green"], recommended: -1, multi: false },
+          { id: "q1", text: "Size?", choices: ["S", "M"], recommended: -1, multi: false },
+        ],
+      }),
+    );
+    click(button("green"));
+    click(buttons().filter((b) => b.textContent?.trim() === "Other…")[0]);
+    const field = host.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => {
+      field.value = "teal";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    // Hermes gets one string for a single-choice question: the typed text wins.
+    expect(button("green")?.classList.contains("is-picked")).toBe(false);
+    click(button("S"));
+    click(button("Send"));
+    expect(onAnswer).toHaveBeenCalledWith({
+      answers: [
+        { questionId: "q0", other: "teal" },
+        { questionId: "q1", choices: ["S"] },
+      ],
+    });
+  });
+
   it("collapses after answering", () => {
     show(approval({ state: "answered", answer: "Allowed once" }));
     expect(buttons()).toHaveLength(0);
