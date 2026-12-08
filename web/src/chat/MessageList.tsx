@@ -35,7 +35,7 @@ import { Calibration, estimateHeight, estimatePromptHeight, estimateTaskHeight }
 import { loadHeights, saveHeights } from "./heightCache";
 import { Message as MessageView, TYPING_ID_PREFIX } from "./Message";
 import { cardModule, loadCards } from "./lazyCards";
-import { buildTimeline, isCardRow, isPromptRow, isTaskRow, type Item } from "./timeline";
+import { buildTimeline, calibrationKey, isCardRow, isPromptRow, isTaskRow, type Item } from "./timeline";
 import { Virtualizer, type Range } from "./virtualizer";
 
 const PAGE = 50;
@@ -213,7 +213,7 @@ function rawEstimate(s: ListState, m: Item): number {
 
 function estimateFor(s: ListState, i: number): number {
   const m = s.synced[i];
-  return m ? rawEstimate(s, m) * s.calib.factor(m.role) : 60;
+  return m ? rawEstimate(s, m) * s.calib.factor(calibrationKey(m)) : 60;
 }
 
 const sameRange = (a: Range, b: Range) =>
@@ -283,7 +283,7 @@ function recordHeight(s: ListState, id: string, h: number): void {
   const i = s.index.get(id);
   const m = i === undefined ? undefined : s.synced[i];
   if (m && !s.heights.has(id) && !id.startsWith(TYPING_ID_PREFIX) && m.state !== "streaming") {
-    if (s.calib.observe(m.role, rawEstimate(s, m), h)) s.v.estimatesChanged();
+    if (s.calib.observe(calibrationKey(m), rawEstimate(s, m), h)) s.v.estimatesChanged();
   }
   s.heights.set(id, h);
   if (i !== undefined) s.v.setMeasured(i, h);

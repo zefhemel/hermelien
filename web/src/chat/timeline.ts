@@ -54,6 +54,15 @@ function taskRow(t: Task): TaskRow {
   return { kind: "task", id: t.id, role: "card", state: "complete", createdAt: t.startedAt, task: t };
 }
 
+/**
+ * Which height calibration a row shares (estimate.ts Calibration): messages
+ * by role, prompt cards together, and task cards on their own, since their
+ * estimate is exact and must not be skewed by (or skew) the prompts'.
+ */
+export function calibrationKey(i: Item): string {
+  return isTaskRow(i) ? "task" : i.role;
+}
+
 const ms = (t: string) => {
   const v = Date.parse(t);
   return Number.isFinite(v) ? v : 0;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message, Prompt } from "../protocol";
 import { task } from "./testTask";
-import { buildTimeline, isPromptRow, isTaskRow } from "./timeline";
+import { buildTimeline, calibrationKey, isPromptRow, isTaskRow } from "./timeline";
 
 const msg = (id: string, sec: number, role: "user" | "agent" = "agent"): Message => ({
   id,
@@ -68,5 +68,25 @@ describe("buildTimeline", () => {
       ],
     );
     expect(ids(items)).toEqual(["u1", "a1", "p:1", "t:sub", "a2", "t:proc"]);
+  });
+});
+
+describe("calibrationKey", () => {
+  it("keeps task cards apart from prompt cards", () => {
+    const p: Prompt = {
+      id: "p:1",
+      agentId: "default",
+      kind: "approval",
+      state: "open",
+      createdAt: msg("a", 1).createdAt,
+      messageId: "a",
+      title: "Hermes wants to run a command",
+      detail: "",
+      cautious: false,
+      choices: ["once", "deny"],
+      answer: "",
+    };
+    const rows = buildTimeline([msg("a", 0), msg("u", 2, "user")], [p], [task({ messageId: "a" })]);
+    expect(rows.map(calibrationKey)).toEqual(["agent", "task", "card", "user"]);
   });
 });
