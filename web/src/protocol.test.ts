@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
@@ -6,14 +6,71 @@ import {
   SERVER_FRAME_TYPES,
   parseClientFrame,
   parseServerFrame,
+  type Agent,
   type ClientFrame,
+  type Event,
+  type Live,
+  type Message,
   type ServerFrame,
+  type Snapshot,
 } from "./protocol";
 
 const fixturesPath = fileURLToPath(
   new URL("../../internal/protocol/testdata/fixtures.json", import.meta.url),
 );
-const haveFixtures = existsSync(fixturesPath);
+
+// Field lists of the TS types. `Exact` makes each list fail to compile unless
+// it names every key of the type and nothing else, so the fixture key check
+// below compares the Go JSON output against the TS interfaces themselves.
+type Exact<T, K extends readonly PropertyKey[]> = [Exclude<keyof T, K[number]>] extends [never]
+  ? [Exclude<K[number], keyof T>] extends [never]
+    ? K
+    : never
+  : never;
+const keys = <T,>() => <const K extends readonly (keyof T)[]>(k: K & Exact<T, K>) => k;
+type Fields<T> = { [P in keyof T]: unknown };
+const OPTIONAL: Record<string, readonly string[]> = { message: ["clientId"], error: ["clientId"] };
+const FIELDS: Record<string, readonly string[]> = {
+  agent: keys<Agent>()(["id", "name", "title", "avatar", "status", "unread"]),
+  message: keys<Message>()(["id", "agentId", "clientId", "role", "text", "state", "createdAt"]),
+  event: keys<Fields<Event>>()(["seq", "type", "agentId", "data"]),
+  hello: keys<Extract<ClientFrame, { t: "hello" }>>()(["t", "cursor"]),
+  send: keys<Extract<ClientFrame, { t: "send" }>>()(["t", "clientId", "agentId", "text"]),
+  history: keys<Extract<ClientFrame, { t: "history" }>>()(["t", "agentId", "before", "limit"]),
+  events: keys<Extract<ServerFrame, { t: "events" }>>()(["t", "events", "cursor"]),
+  snapshot: keys<Snapshot & { t: "snapshot" }>()(["t", "cursor", "agents", "messages"]),
+  live: keys<Live & { t: "live" }>()(["t", "agentId", "messageId", "offset", "delta"]),
+  ack: keys<Extract<ServerFrame, { t: "ack" }>>()(["t", "clientId", "messageId"]),
+  error: keys<Extract<ServerFrame, { t: "error" }>>()(["t", "clientId", "message"]),
+};
+
+/** Asserts obj has exactly the TS fields of `kind` (optional ones may be absent). */
+function expectFields(kind: string, obj: Record<string, unknown>) {
+  const want = FIELDS[kind];
+  const optional = OPTIONAL[kind] ?? [];
+  const got = Object.keys(obj);
+  for (const k of got) expect(want, `${kind} has field "${k}" unknown to TS: ${JSON.stringify(obj)}`).toContain(k);
+  for (const k of want) {
+    if (!optional.includes(k)) expect(got, `${kind} lacks field "${k}": ${JSON.stringify(obj)}`).toContain(k);
+  }
+}
+
+/** Checks the frame and every nested entity against the TS field lists. */
+function expectExactShape(raw: Record<string, unknown>) {
+  const t = raw.t as string;
+  expectFields(t, raw);
+  const msgs = (raw.messages as Record<string, unknown>[] | undefined) ?? [];
+  const agents = (raw.agents as Record<string, unknown>[] | undefined) ?? [];
+  for (const e of (raw.events as Record<string, unknown>[] | undefined) ?? []) {
+    expectFields("event", e);
+    const data = e.data as Record<string, unknown>;
+    if (e.type === "agent.upserted") agents.push(data);
+    else if (e.type === "message.upserted") msgs.push(data);
+    else if (e.type === "agent.status") expect(Object.keys(data)).toEqual(["status"]);
+  }
+  for (const a of agents) expectFields("agent", a);
+  for (const m of msgs) expectFields("message", m);
+}
 
 /** Collects every object carrying a string `t` from the fixture file, whatever its outer shape. */
 function framesIn(node: unknown, out: Record<string, unknown>[] = []): Record<string, unknown>[] {
@@ -55,13 +112,14 @@ function describeClient(f: ClientFrame): string {
 }
 
 describe("protocol fixtures", () => {
-  it.skipIf(!haveFixtures)("parses every Go fixture", () => {
+  it("parses every Go fixture", () => {
     const frames = framesIn(JSON.parse(readFileSync(fixturesPath, "utf8")));
     expect(frames.length).toBeGreaterThan(0);
     const seen = new Set<string>();
     for (const raw of frames) {
       const t = raw.t as string;
       seen.add(t);
+      expectExactShape(raw);
       if ((SERVER_FRAME_TYPES as readonly string[]).includes(t)) {
         const f = parseServerFrame(raw);
         expect(f, `server frame ${t}: ${JSON.stringify(raw)}`).not.toBeNull();
@@ -78,13 +136,6 @@ describe("protocol fixtures", () => {
       expect(seen.has(t), `fixtures.json is missing a "${t}" frame`).toBe(true);
     }
   });
-
-  if (!haveFixtures) {
-    it.skip(
-      "parses every Go fixture: SKIPPED, internal/protocol/testdata/fixtures.json does not exist yet (written by Task 4)",
-      () => {},
-    );
-  }
 });
 
 describe("frame parsing", () => {
