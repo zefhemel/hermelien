@@ -50,6 +50,17 @@ function editableFocused(): boolean {
 
 let kbHeight = 0;
 let vkHeight = 0;
+let vvStale = false;
+
+/** Whether the app is ignoring a stale keyboard-sized visualViewport (see installViewport). */
+export function visualViewportStale(): boolean {
+  return vvStale;
+}
+
+/** Tests only. */
+export function setViewportStaleForTest(stale: boolean): void {
+  vvStale = stale;
+}
 
 /** Current software keyboard height in CSS px (0 when closed). */
 export function keyboardHeight(): number {
@@ -99,7 +110,8 @@ export function installViewport(root: HTMLElement): () => void {
 
   const apply = () => {
     if (!active) return;
-    const stale = resumed && vv && !editableFocused() && ((vv as { scale?: number }).scale ?? 1) === 1;
+    const stale = !!vv && resumed && !editableFocused() && ((vv as { scale?: number }).scale ?? 1) === 1;
+    vvStale = stale;
     const v = vv && !stale
       ? computeViewportVars(vv, layoutHeight())
       : { vvh: vv ? layoutHeight() : window.innerHeight, top: 0, keyboard: 0 };

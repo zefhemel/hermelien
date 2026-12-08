@@ -38,6 +38,8 @@
 //   i2p       input-to-paint latency of a send (tap on the send button, or
 //             Enter in the composer): event time to the frame after it.
 
+import { visualViewportStale } from "../chat/viewport";
+
 export type SampleKind = "vv" | "gap" | "scrollY" | "jump" | "shift" | "longtask" | "frame" | "i2p" | "mv" | "dbg" | "pan" | "noroom";
 
 export interface Sample {
@@ -360,8 +362,11 @@ export function startQA(opts: QAOptions): QAHandle {
   let wasAtBottom = false;
   let raf = 0;
 
+  // While the app ignores a stale keyboard-sized visualViewport (iOS 27
+  // standalone after a resume, S7), the visible area is the layout viewport.
+  const useVV = () => !!vv && !visualViewportStale();
   const visibleBottom = (): number => {
-    let bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+    let bottom = useVV() ? vv!.offsetTop + vv!.height : window.innerHeight;
     const vk = (navigator as Navigator & { virtualKeyboard?: VirtualKeyboardLike }).virtualKeyboard;
     if (vk?.overlaysContent && vk.boundingRect.height > 0) bottom = Math.min(bottom, vk.boundingRect.top);
     return bottom;
@@ -394,7 +399,7 @@ export function startQA(opts: QAOptions): QAHandle {
     // than the composer (iPhone landscape: visualViewport reports -32 or a
     // few px). Nothing can sit on the keyboard then; the app keeps typing
     // working blind and must recover when the room comes back (S12).
-    const room = vv ? vv.height : window.innerHeight;
+    const room = useVV() ? vv!.height : window.innerHeight;
     if (room < rect.height) {
       if (lastNoRoom !== round(room)) {
         lastNoRoom = round(room);

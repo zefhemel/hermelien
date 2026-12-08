@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { setViewportStaleForTest } from "../chat/viewport";
 import { startQA, type QAHandle } from "./metrics";
 
 interface Posted {
@@ -548,6 +549,27 @@ describe("startQA", () => {
     const of = (k: string) => posted().flatMap((p) => p.body.samples.filter((x) => x.k === k).map((x) => x.v));
     expect(Math.max(0, ...of("gap").map(Math.abs))).toBe(0);
     expect(of("noroom")).toEqual([-32, 20]);
+  });
+
+  it("measures against the layout viewport while the app ignores a stale visualViewport (S7: iOS 27 standalone resume)", async () => {
+    const vv = Object.assign(new EventTarget(), { height: 392, offsetTop: 0, width: 402 });
+    vi.stubGlobal("visualViewport", vv);
+    Object.defineProperty(window, "innerHeight", { value: 812, configurable: true, writable: true });
+    const composer = document.createElement("div");
+    composer.dataset.composer = "";
+    document.body.appendChild(composer);
+    composer.getBoundingClientRect = () => ({ top: 753, bottom: 812, height: 59 }) as DOMRect;
+    setViewportStaleForTest(true);
+    try {
+      qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S7" });
+      await vi.advanceTimersByTimeAsync(100);
+      await qa.flush();
+      const gaps = posted().flatMap((p) => p.body.samples.filter((x) => x.k === "gap").map((x) => x.v));
+      expect(Math.max(0, ...gaps.map(Math.abs))).toBe(0);
+    } finally {
+      setViewportStaleForTest(false);
+      (window as { innerHeight: number }).innerHeight = 768;
+    }
   });
 
   it("a document pan landing mid-frame that the root follows next frame is not a scroll (S6: resume with the keyboard up)", async () => {
