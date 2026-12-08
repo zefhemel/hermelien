@@ -671,9 +671,12 @@ func (a *Agent) transcriptPage(ctx context.Context, c *Conn, sid, cursor string,
 }
 
 // bubble converts a transcript row to a chat message; tool rows, compaction
-// markers and assistant rows without text (tool calls) are not bubbles.
+// markers, assistant rows without text (tool calls) and the user rows Hermes
+// writes for automation turns (wake-ups after background work, which live
+// show only their reply) are not bubbles.
 func (r transcriptRow) bubble() (RawMessage, bool) {
-	if (r.Role != "user" && r.Role != "assistant") || (r.RowKind != "" && r.RowKind != "message") {
+	if (r.Role != "user" && r.Role != "assistant") || (r.RowKind != "" && r.RowKind != "message") ||
+		(r.Role == "user" && r.DisplayKind != "") {
 		return RawMessage{}, false
 	}
 	var text string

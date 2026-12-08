@@ -150,11 +150,14 @@ type transcriptResult struct {
 }
 
 type transcriptRow struct {
-	Role            string          `json:"role"`
-	Text            json.RawMessage `json:"text"` // string or null
-	Timestamp       float64         `json:"timestamp"`
-	RowID           json.RawMessage `json:"row_id"` // number or null
-	RowKind         string          `json:"row_kind"`
+	Role      string          `json:"role"`
+	Text      json.RawMessage `json:"text"` // string or null
+	Timestamp float64         `json:"timestamp"`
+	RowID     json.RawMessage `json:"row_id"` // number or null
+	RowKind   string          `json:"row_kind"`
+	// DisplayKind marks an automation turn's user row (e.g.
+	// "async_delegation_complete", "process_complete"): Hermes wrote it.
+	DisplayKind     string `json:"display_kind"`
 	DisplayMetadata *struct {
 		SubmissionID string `json:"submission_id"`
 	} `json:"display_metadata"`

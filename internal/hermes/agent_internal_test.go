@@ -2,6 +2,7 @@ package hermes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -51,5 +52,24 @@ func TestAgentBackoffDoublesToCap(t *testing.T) {
 	}
 	if got[1] != 500*time.Millisecond || got[2] != time.Second || got[9] != 30*time.Second {
 		t.Errorf("backoff sequence = %v", got)
+	}
+}
+
+// A user row of an automation turn (Hermes's wake-up after background work,
+// marked by display_kind) is not something the owner wrote: it is not a
+// bubble. Live, such a turn shows only its reply.
+func TestWakeUpRowIsNotABubble(t *testing.T) {
+	var wake, own transcriptRow
+	if err := json.Unmarshal([]byte(`{"display_kind":"async_delegation_complete","display_metadata":{"display_text":"Subagent Task Interrupted: Run it"},"role":"user","row_id":479,"row_kind":"message","text":"[ASYNC DELEGATION BATCH COMPLETE — deleg_98d5d553] [INTERNAL NOTIFICATION]","timestamp":1796737115.75}`), &wake); err != nil {
+		t.Fatal(err)
+	}
+	if m, ok := wake.bubble(); ok {
+		t.Errorf("wake-up row became a bubble: %+v", m)
+	}
+	if err := json.Unmarshal([]byte(`{"display_metadata":{"submission_id":"s1"},"role":"user","row_id":481,"row_kind":"message","text":"Hi","timestamp":1796737690.95}`), &own); err != nil {
+		t.Fatal(err)
+	}
+	if m, ok := own.bubble(); !ok || m.Text != "Hi" || m.SubmissionID != "s1" {
+		t.Errorf("own row = %+v %v", m, ok)
 	}
 }
