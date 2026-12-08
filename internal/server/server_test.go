@@ -424,6 +424,7 @@ type stubPort struct {
 	submit  func(key string) error // nil: succeed
 	hang    bool                   // Submit waits for its context to end
 	submits atomic.Int32
+	queued  atomic.Bool // Submit's receipt says queued
 }
 
 func newStubPort(n int, base time.Time) *stubPort {
@@ -447,10 +448,11 @@ func (p *stubPort) Submit(ctx context.Context, _ string, key string) (hermes.Sub
 		<-ctx.Done()
 		return hermes.SubmitResult{}, ctx.Err()
 	}
+	res := hermes.SubmitResult{AdmissionID: "adm-" + key, Queued: p.queued.Load()}
 	if p.submit != nil {
-		return hermes.SubmitResult{}, p.submit(key)
+		return res, p.submit(key)
 	}
-	return hermes.SubmitResult{}, nil
+	return res, nil
 }
 func (p *stubPort) Events() <-chan hermes.Event { return p.events }
 func (p *stubPort) Answer(context.Context, hermes.Answer) (hermes.AnswerResult, error) {
@@ -468,7 +470,13 @@ func (p *stubPort) Processes(context.Context) ([]hermes.Process, error) {
 }
 func (p *stubPort) StopProcess(context.Context, string) error { return hermes.ErrNotConnected }
 func (p *stubPort) StopTurn(context.Context, int64) error     { return hermes.ErrNotConnected }
-func (p *stubPort) BotChatID() string                         { return "stub" }
+func (p *stubPort) CancelQueued(context.Context, string) (hermes.QueueResult, error) {
+	return "", hermes.ErrNotConnected
+}
+func (p *stubPort) SteerQueued(context.Context, string) (hermes.QueueResult, error) {
+	return "", hermes.ErrNotConnected
+}
+func (p *stubPort) BotChatID() string { return "stub" }
 func (p *stubPort) History(_ context.Context, before string, limit int) ([]hermes.RawMessage, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -958,7 +966,8 @@ func TestOtherClientsPromptIsJournaledOnce(t *testing.T) {
 			Payload: json.RawMessage(`{"running":false,"pending":[` + pending + `]}`)}
 	}
 	port.events <- info(`{"admission_id":"A1","input_id":"own-1","status":"queued","automation":false,"text":"mine"}`)
-	port.events <- info(`{"admission_id":"A2","input_id":"desk-1","status":"queued","automation":false,"text":"from desktop"}`)
+	port.events <- info(`{"admission_id":"A1","input_id":"own-1","status":"started","automation":false,"text":"mine"},` +
+		`{"admission_id":"A2","input_id":"desk-1","status":"queued","automation":false,"text":"from desktop"}`)
 	// Listed as queued while idle, it shows once Hermes starts it.
 	port.events <- hermes.Event{AgentID: "default", Kind: "message.start", Cursor: "e:start-A2", AdmissionID: "A2", Payload: json.RawMessage(`{}`)}
 	c.until(func(f any) bool {
@@ -1140,5 +1149,173 @@ func TestGapKeepsKnownTurnsAndFillsMissingReplies(t *testing.T) {
 	}
 	if got := strings.Join(ids, " "); got != "r:1 r:2 u:c-live a:x u:c-gap r:7" {
 		t.Fatalf("journal %s", got)
+	}
+}
+
+// upsertsOf lists every journaled upsert of message id, oldest first.
+func upsertsOf(t *testing.T, j *journal.Journal, id string) []protocol.Message {
+	t.Helper()
+	evs, _, err := j.Since(0, 1_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []protocol.Message
+	for _, ev := range evs {
+		if v, err := ev.Decode(); err == nil {
+			if m, ok := v.(protocol.Message); ok && m.ID == id {
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
+
+// waitUpserts polls until message id has n journaled upserts and returns them.
+func (e *env) waitUpserts(id string, n int) []protocol.Message {
+	e.t.Helper()
+	for {
+		got := upsertsOf(e.t, e.j, id)
+		if len(got) >= n {
+			return got
+		}
+		if e.ctx.Err() != nil {
+			e.t.Fatalf("timed out waiting for %d upserts of %s: %+v", n, id, got)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func states(ms []protocol.Message) []string {
+	out := make([]string, len(ms))
+	for i, m := range ms {
+		out[i] = m.State
+		if m.CanSteer {
+			out[i] += "+steer"
+		}
+	}
+	return out
+}
+
+// busy starts a turn (admission T1), so the agent's status is no longer idle.
+func (e *env) busy(fa *fakeAgent) {
+	e.t.Helper()
+	e.feed(fa, hev("message.start", "T1", 1, `{}`))
+	for e.srv.hub.status("default") == "" {
+		if e.ctx.Err() != nil {
+			e.t.Fatal("the agent never became busy")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// sessionInfo is a session.info event listing pending rows.
+func sessionInfo(running bool, rows ...string) hermes.Event {
+	return hermes.Event{Kind: "session.info",
+		Payload: json.RawMessage(`{"running":` + strconv.FormatBool(running) + `,"pending":[` + strings.Join(rows, ",") + `]}`)}
+}
+
+func pendingRow(adm, input, status, text string, controls ...string) string {
+	c, _ := json.Marshal(controls)
+	if controls == nil {
+		c = []byte("[]")
+	}
+	return `{"admission_id":"` + adm + `","input_id":"` + input + `","status":"` + status +
+		`","automation":false,"text":"` + text + `","controls":` + string(c) + `}`
+}
+
+// A send while the bot is busy waits in Hermes's queue: it is journaled
+// queued. If Hermes's receipt says it started after all, it is complete. A
+// send while idle is complete at once, even though Hermes's receipt says
+// "queued" for it too.
+func TestSendWhileBusyIsQueued(t *testing.T) {
+	fa := newFakeAgent()
+	fa.queued.Store(true)
+	e := newActionEnv(t, fa, Config{}, nil)
+	c := e.synced()
+
+	c.send(protocol.SendFrame{ClientID: "idle1", AgentID: "default", Text: "now"})
+	c.ack("idle1")
+	for fa.submits.Load() < 1 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := states(upsertsOf(t, e.j, "u:idle1")); !reflect.DeepEqual(got, []string{"complete"}) {
+		t.Fatalf("idle send: %q", got)
+	}
+
+	e.busy(fa)
+	c.send(protocol.SendFrame{ClientID: "q1", AgentID: "default", Text: "later"})
+	c.ack("q1")
+	for fa.submits.Load() < 2 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := states(upsertsOf(t, e.j, "u:q1")); !reflect.DeepEqual(got, []string{"queued"}) {
+		t.Fatalf("busy send: %q", got)
+	}
+
+	// Hermes says it started: complete.
+	fa.queued.Store(false)
+	c.send(protocol.SendFrame{ClientID: "q2", AgentID: "default", Text: "racing"})
+	c.ack("q2")
+	got := e.waitUpserts("u:q2", 2)
+	if s := states(got); !reflect.DeepEqual(s, []string{"queued", "complete"}) {
+		t.Fatalf("busy send that started: %q", s)
+	}
+	if got[1].Text != "racing" || !got[1].CreatedAt.Equal(got[0].CreatedAt) {
+		t.Fatalf("complete upsert changed the message: %+v vs %+v", got[1], got[0])
+	}
+}
+
+// The translator's state changes for Hermelien's own sends and for other
+// clients' prompts are journaled; only upserts identical to the journaled
+// message are dropped. The journaled text and time stay.
+func TestOwnQueuedStateChangesReachClients(t *testing.T) {
+	fa := newFakeAgent()
+	fa.queued.Store(true)
+	e := newActionEnv(t, fa, Config{}, nil)
+	c := e.synced()
+	e.busy(fa)
+	c.send(protocol.SendFrame{ClientID: "q1", AgentID: "default", Text: "later"})
+	c.ack("q1")
+	first := e.waitUpserts("u:q1", 1)[0]
+
+	started := `{"admission_id":"T1","input_id":"x","status":"started","automation":true,"text":"t"}`
+	// Listed as queued without steer: the same as journaled, dropped.
+	e.feed(fa, sessionInfo(true, started, pendingRow("A1", "q1", "queued", "later")))
+	// Now it can be steered: journaled.
+	e.feed(fa, sessionInfo(true, started, pendingRow("A1", "q1", "queued", "later", "steer")))
+	// A prompt typed in Hermes Desktop waits too.
+	e.feed(fa, sessionInfo(true, started, pendingRow("A1", "q1", "queued", "later", "steer"),
+		pendingRow("A2", "desk-1", "queued", "from desktop", "steer")))
+	e.waitUpserts("u:desk-1", 1)
+	got := upsertsOf(t, e.j, "u:q1")
+	if s := states(got); !reflect.DeepEqual(s, []string{"queued", "queued+steer"}) {
+		t.Fatalf("own send: %q", s)
+	}
+	if got[1].Text != "later" || !got[1].CreatedAt.Equal(first.CreatedAt) || got[1].ClientID != "q1" {
+		t.Fatalf("upsert changed the message: %+v vs %+v", got[1], first)
+	}
+
+	// The running turn completes, both start in turn.
+	e.feed(fa, hev("message.complete", "T1", 1, `{"text":"done","status":"complete"}`))
+	e.feed(fa, hev("message.start", "A1", 2, `{}`))
+	got = e.waitUpserts("u:q1", 3)
+	if s := states(got); !reflect.DeepEqual(s, []string{"queued", "queued+steer", "complete"}) {
+		t.Fatalf("own send started: %q", s)
+	}
+	e.feed(fa, hev("message.complete", "A1", 2, `{"text":"ok","status":"complete"}`))
+	e.feed(fa, hev("message.start", "A2", 3, `{}`))
+	if s := states(e.waitUpserts("u:desk-1", 2)); !reflect.DeepEqual(s, []string{"queued+steer", "complete"}) {
+		t.Fatalf("desktop prompt: %q", s)
+	}
+	// Seen again as started: nothing new.
+	e.feed(fa, sessionInfo(true, pendingRow("A2", "desk-1", "started", "from desktop")))
+	e.feed(fa, hev("message.complete", "A2", 3, `{"text":"ok","status":"complete"}`))
+	e.waitJournal("idle", func(journaled) bool { return e.srv.hub.status("default") == "" })
+	if n := len(upsertsOf(t, e.j, "u:q1")); n != 3 {
+		t.Errorf("own send: %d upserts", n)
+	}
+	if n := len(upsertsOf(t, e.j, "u:desk-1")); n != 2 {
+		t.Errorf("desktop prompt: %d upserts", n)
 	}
 }

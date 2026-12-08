@@ -50,6 +50,10 @@ type AgentPort interface {
 	Processes(ctx context.Context) ([]hermes.Process, error)
 	StopProcess(ctx context.Context, id string) error
 	StopTurn(ctx context.Context, generation int64) error
+
+	// Waiting messages in Hermes's queue (actions.go).
+	CancelQueued(ctx context.Context, admissionID string) (hermes.QueueResult, error)
+	SteerQueued(ctx context.Context, admissionID string) (hermes.QueueResult, error)
 }
 
 // Config configures a Server.
@@ -321,7 +325,7 @@ func (s *Server) pump(ctx context.Context, agentID string, port AgentPort) {
 		}
 		rt.mu.Lock()
 		evs, live := rt.tr.Apply(ev)
-		evs = s.dropKnownUserMessages(evs)
+		evs = s.mergeUserMessages(evs)
 		if len(evs) > 0 {
 			if _, err := s.hub.append(evs...); err != nil {
 				s.log.Error("journal append failed", "agent", agentID, "err", err)
@@ -501,18 +505,23 @@ func (s *Server) reconcile(ctx context.Context, agentID string, port AgentPort, 
 	}
 }
 
-// dropKnownUserMessages drops user messages already journaled: the
-// translator reports every prompt Hermes lists as pending, Hermelien's own
-// sends too, which were journaled (under the same id) before they were
-// submitted.
-func (s *Server) dropKnownUserMessages(evs []protocol.Event) []protocol.Event {
+// mergeUserMessages passes on the translator's user message upserts that
+// change what is journaled (see hub.mergeUser). The translator reports every
+// prompt Hermes lists as pending, Hermelien's own sends too, which were
+// journaled (under the same id) before they were submitted: their state
+// changes (queued, steering, started, cancelled) are journaled, repeats are
+// not.
+func (s *Server) mergeUserMessages(evs []protocol.Event) []protocol.Event {
 	out := evs[:0]
 	for _, e := range evs {
 		if e.Type == protocol.TypeMessageUpserted {
 			if v, err := e.Decode(); err == nil {
-				if m, ok := v.(protocol.Message); ok && m.Role == protocol.RoleUser &&
-					(s.hub.hasMessage(m.ID) || (m.ClientID != "" && s.hub.journaledAs(m.ClientID) != "")) {
-					continue
+				if m, ok := v.(protocol.Message); ok && m.Role == protocol.RoleUser {
+					merged, keep := s.hub.mergeUser(m)
+					if !keep {
+						continue
+					}
+					e = protocol.MessageUpserted(merged)
 				}
 			}
 		}

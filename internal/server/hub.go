@@ -42,6 +42,9 @@ type hub struct {
 	agentMsgs map[string]int
 	// sends tracks user sends by clientId (idempotency).
 	sends map[string]*sendState
+	// users is every journaled user message as last journaled, by id: a
+	// translator upsert of one is journaled only if it changes its state.
+	users map[string]protocol.Message
 	// statuses is each agent's latest journaled status line.
 	statuses map[string]string
 	// agentTexts holds a hash of every finished agent reply's text, per
@@ -81,6 +84,7 @@ func newHub(j *journal.Journal, log *slog.Logger) *hub {
 		msgTimes:  map[string]time.Time{},
 		agentMsgs: map[string]int{},
 		sends:     map[string]*sendState{},
+		users:     map[string]protocol.Message{},
 		statuses:  map[string]string{},
 
 		agentTexts: map[string]map[uint64]bool{},
@@ -152,6 +156,9 @@ func (h *hub) indexMessage(m protocol.Message, at time.Time) {
 		if at.After(h.lastDone[m.AgentID]) {
 			h.lastDone[m.AgentID] = at
 		}
+	}
+	if m.Role == protocol.RoleUser {
+		h.users[m.ID] = m
 	}
 	if m.Role == protocol.RoleUser && m.ClientID != "" {
 		st := h.sends[m.ClientID]
@@ -314,6 +321,40 @@ func (h *hub) messageTime(id string) (time.Time, bool) {
 func (h *hub) hasMessage(id string) bool {
 	_, ok := h.messageTime(id)
 	return ok
+}
+
+// userMessage is the user message id as last journaled.
+func (h *hub) userMessage(id string) (protocol.Message, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	m, ok := h.users[id]
+	return m, ok
+}
+
+// mergeUser decides what of a translator upsert of user message m is
+// journaled. A message the journal lacks is journaled as is. One journaled
+// under another id (a transcript copy), one journaled cancelled (cancelled
+// here: final, whatever Hermes reports after), or one whose state and
+// steerability are unchanged is dropped. Otherwise the journaled message
+// takes the new state and steerability, keeping its text and time.
+func (h *hub) mergeUser(m protocol.Message) (protocol.Message, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if m.ClientID != "" {
+		if st := h.sends[m.ClientID]; st != nil && st.messageID != m.ID {
+			return m, false
+		}
+	}
+	j, ok := h.users[m.ID]
+	if !ok {
+		_, known := h.msgTimes[m.ID]
+		return m, !known
+	}
+	if j.State == protocol.StateCancelled || (j.State == m.State && j.CanSteer == m.CanSteer) {
+		return m, false
+	}
+	j.State, j.CanSteer = m.State, m.CanSteer
+	return j, true
 }
 
 // journaledAs returns the id of the user message journaled for clientID

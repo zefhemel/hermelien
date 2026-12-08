@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -30,6 +31,7 @@ type fakeAgent struct {
 	stopErr   error // StopSubagent's error
 	subagents func() ([]hermes.Subagent, error)
 	processes func() ([]hermes.Process, error)
+	queueRes  hermes.QueueResult // CancelQueued's and SteerQueued's answer ("": done)
 }
 
 func newFakeAgent() *fakeAgent {
@@ -104,6 +106,25 @@ func (f *fakeAgent) StopProcess(_ context.Context, id string) error {
 func (f *fakeAgent) StopTurn(_ context.Context, gen int64) error {
 	f.record(fmt.Sprintf("stop turn %d", gen))
 	return nil
+}
+
+func (f *fakeAgent) CancelQueued(_ context.Context, admissionID string) (hermes.QueueResult, error) {
+	f.record("cancel " + admissionID)
+	return f.queueResult(), nil
+}
+
+func (f *fakeAgent) SteerQueued(_ context.Context, admissionID string) (hermes.QueueResult, error) {
+	f.record("steer " + admissionID)
+	return f.queueResult(), nil
+}
+
+func (f *fakeAgent) queueResult() hermes.QueueResult {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.queueRes == "" {
+		return hermes.QueueDone
+	}
+	return f.queueRes
 }
 
 func (f *fakeAgent) answerCalls() []hermes.Answer {
@@ -782,3 +803,150 @@ func TestTaskActionOnEndedOrUnsteerableTask(t *testing.T) {
 }
 
 func (e *env) rt() *agentRT { return e.srv.rt["default"] }
+
+// queuedEnv has the bot busy and Hermelien's send q1 waiting in Hermes's
+// queue as admission A1 (steerable).
+func queuedEnv(t *testing.T) (*env, *fakeAgent, *client) {
+	t.Helper()
+	fa := newFakeAgent()
+	fa.queued.Store(true)
+	e := newActionEnv(t, fa, Config{}, nil)
+	c := e.synced()
+	e.busy(fa)
+	c.send(protocol.SendFrame{ClientID: "q1", AgentID: "default", Text: "later"})
+	c.ack("q1")
+	started := `{"admission_id":"T1","input_id":"x","status":"started","automation":true,"text":"t"}`
+	e.feed(fa, sessionInfo(true, started, pendingRow("A1", "q1", "queued", "later", "steer")))
+	e.waitUpserts("u:q1", 2)
+	return e, fa, c
+}
+
+func queueAction(clientID, messageID, action string) protocol.QueueActionFrame {
+	return protocol.QueueActionFrame{ClientID: clientID, AgentID: "default", MessageID: messageID, Action: action}
+}
+
+func TestQueueActionCancel(t *testing.T) {
+	e, fa, c := queuedEnv(t)
+	c.send(queueAction("x1", "u:q1", protocol.QueueActionCancel))
+	if a := c.ack("x1"); a.Result != protocol.ResultDone {
+		t.Fatalf("ack %+v", a)
+	}
+	// Journaled before the ack, without waiting for Hermes's events.
+	got := upsertsOf(t, e.j, "u:q1")
+	if s := states(got); !reflect.DeepEqual(s, []string{"queued", "queued+steer", "cancelled"}) {
+		t.Fatalf("states %q", s)
+	}
+	if last := got[len(got)-1]; last.Text != "later" || !last.CreatedAt.Equal(got[0].CreatedAt) {
+		t.Fatalf("cancel changed the message: %+v", last)
+	}
+	if calls := fa.actionCalls(); !reflect.DeepEqual(calls, []string{"cancel A1"}) {
+		t.Fatalf("calls %q", calls)
+	}
+	// Hermes's own news of it changes nothing.
+	e.feed(fa, hev("message.complete", "A1", 0, `{"outcome":"cancelled"}`))
+	e.feed(fa, sessionInfo(true, `{"admission_id":"T1","input_id":"x","status":"started","automation":true,"text":"t"}`))
+	e.feed(fa, hev("message.complete", "T1", 1, `{"text":"done","status":"complete"}`))
+	e.waitJournal("idle", func(journaled) bool { return e.srv.hub.status("default") == "" })
+	if n := len(upsertsOf(t, e.j, "u:q1")); n != 3 {
+		t.Errorf("%d upserts after Hermes's news", n)
+	}
+}
+
+func TestQueueActionSteer(t *testing.T) {
+	e, fa, c := queuedEnv(t)
+	c.send(queueAction("x1", "u:q1", protocol.QueueActionSteer))
+	if a := c.ack("x1"); a.Result != protocol.ResultDone {
+		t.Fatalf("ack %+v", a)
+	}
+	if s := states(upsertsOf(t, e.j, "u:q1")); !reflect.DeepEqual(s, []string{"queued", "queued+steer", "steering"}) {
+		t.Fatalf("states %q", s)
+	}
+	if calls := fa.actionCalls(); !reflect.DeepEqual(calls, []string{"steer A1"}) {
+		t.Fatalf("calls %q", calls)
+	}
+	// Hermes lists it steering, then the turn takes it.
+	started := `{"admission_id":"T1","input_id":"x","status":"started","automation":true,"text":"t"}`
+	e.feed(fa, sessionInfo(true, started, `{"admission_id":"A1","input_id":"q1","status":"queued","steering":true,"automation":false,"text":"later"}`))
+	e.feed(fa, sessionInfo(true, started))
+	got := e.waitUpserts("u:q1", 4)
+	if s := states(got); !reflect.DeepEqual(s, []string{"queued", "queued+steer", "steering", "complete"}) {
+		t.Fatalf("states %q", s)
+	}
+}
+
+func TestQueueActionRefusals(t *testing.T) {
+	e, fa, c := queuedEnv(t)
+	for i, tc := range []struct {
+		res    hermes.QueueResult
+		result string
+		err    string
+	}{
+		{hermes.QueueStarted, protocol.ResultStarted, "It already started."},
+		{hermes.QueueGone, protocol.ResultGone, ""},
+		{hermes.QueueUnavailable, protocol.ResultUnavailable, "It can't take that right now."},
+	} {
+		fa.mu.Lock()
+		fa.queueRes = tc.res
+		fa.mu.Unlock()
+		id := fmt.Sprintf("r%d", i)
+		c.send(queueAction(id, "u:q1", protocol.QueueActionSteer))
+		if a := c.ack(id); a.Result != tc.result {
+			t.Fatalf("%s: ack %+v", tc.res, a)
+		}
+		if tc.err != "" {
+			if x := c.errorFrame(id); x.Message != tc.err {
+				t.Fatalf("%s: error %+v", tc.res, x)
+			}
+		} else {
+			c.quiet(100*time.Millisecond, errorOf(id))
+		}
+	}
+	// Refusals leave the message as it was.
+	if s := states(upsertsOf(t, e.j, "u:q1")); !reflect.DeepEqual(s, []string{"queued", "queued+steer"}) {
+		t.Fatalf("states %q", s)
+	}
+	n := len(fa.actionCalls())
+
+	// Unknown, or not waiting: Hermes is not asked.
+	c.send(queueAction("u1", "u:nope", protocol.QueueActionCancel))
+	c.errorFrame("u1")
+	c.send(queueAction("u2", "a:A1", protocol.QueueActionCancel))
+	c.errorFrame("u2")
+	e.feed(fa, hev("message.complete", "T1", 1, `{"text":"done","status":"complete"}`))
+	e.feed(fa, hev("message.start", "A1", 2, `{}`))
+	e.waitUpserts("u:q1", 3)
+	c.send(queueAction("u3", "u:q1", protocol.QueueActionCancel))
+	if x := c.errorFrame("u3"); x.Message != "It already started." {
+		t.Errorf("started message: %+v", x)
+	}
+	if got := fa.actionCalls(); len(got) != n {
+		t.Fatalf("hermes asked: %q", got[n:])
+	}
+}
+
+func TestQueueActionIdempotent(t *testing.T) {
+	e, fa, c := queuedEnv(t)
+	// Twice at once (a repeat while in flight is told the outcome once),
+	// then again once it is done.
+	c.send(queueAction("x1", "u:q1", protocol.QueueActionCancel))
+	c.send(queueAction("x1", "u:q1", protocol.QueueActionCancel))
+	if a := c.ack("x1"); a.Result != protocol.ResultDone {
+		t.Fatalf("ack %+v", a)
+	}
+	c.send(queueAction("x1", "u:q1", protocol.QueueActionCancel))
+	if a := c.ack("x1"); a.Result != protocol.ResultDone {
+		t.Fatalf("ack %+v", a)
+	}
+	// A later repeat (another connection) too.
+	c2 := e.synced()
+	c2.send(queueAction("x1", "u:q1", protocol.QueueActionCancel))
+	if a := c2.ack("x1"); a.Result != protocol.ResultDone {
+		t.Fatalf("repeat ack %+v", a)
+	}
+	if calls := fa.actionCalls(); !reflect.DeepEqual(calls, []string{"cancel A1"}) {
+		t.Fatalf("calls %q", calls)
+	}
+	if n := len(upsertsOf(t, e.j, "u:q1")); n != 3 {
+		t.Errorf("%d upserts", n)
+	}
+}

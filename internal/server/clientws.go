@@ -90,6 +90,8 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 			s.handleAnswer(sess, f)
 		case protocol.TaskActionFrame:
 			s.handleTaskAction(sess, f)
+		case protocol.QueueActionFrame:
+			s.handleQueueAction(sess, f)
 		case protocol.PingFrame:
 			// The client checks that this socket is alive (it can't see
 			// WebSocket-level pings).
@@ -190,6 +192,8 @@ func (s *session) pingLoop(ctx context.Context, cancel context.CancelFunc) {
 }
 
 // handleSend journals the user message, acks it, then submits it to Hermes.
+// Sent while the bot is busy, it is journaled queued: it waits in Hermes's
+// queue (unless Hermes's receipt says it started after all: complete).
 // A clientId is handled once: a repeat only gets its ack again, unless the
 // first attempt failed, in which case it is retried (Hermes itself admits a
 // submission_id once, so a retry never creates a second turn).
@@ -215,8 +219,14 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 		CreatedAt: st.createdAt,
 	}
 	port := s.agents[f.AgentID]
-	if port == nil {
+	switch {
+	case port == nil:
 		msg.State = protocol.StateFailed
+	case s.hub.status(f.AgentID) != translate.StatusIdle:
+		// The bot is busy: the message waits in Hermes's queue. (Hermes's
+		// receipt can't tell: it says "queued" for an idle send too.) The
+		// translator follows it from Hermes's pending list from here on.
+		msg.State = protocol.StateQueued
 	}
 	if _, err := s.hub.append(protocol.MessageUpserted(msg)); err != nil {
 		s.log.Error("journal user message", "err", err)
@@ -236,8 +246,11 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 		defer s.wg.Done()
 		ctx, cancel := context.WithTimeout(s.ctx, submitTimeout)
 		defer cancel()
-		_, err := port.Submit(ctx, f.Text, f.ClientID)
+		res, err := port.Submit(ctx, f.Text, f.ClientID)
 		if err == nil {
+			if msg.State == protocol.StateQueued && !res.Queued {
+				s.leaveQueue(f.AgentID, msgID, protocol.StateComplete)
+			}
 			s.hub.finishSend(f.ClientID, sendDone)
 			return
 		}
