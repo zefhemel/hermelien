@@ -16,7 +16,7 @@ import { useAction } from "./useAction";
 export interface UpNextTrayProps {
   agentId: string;
   online: boolean;
-  /** Steers or deletes; rejects with a message fit to show. Defaults to the store's. */
+  /** Steers or deletes; rejects with a SyncError (shown through errorCopy). Defaults to the connection's (sync/actions' queueAction). */
   onAction?: (m: Message, action: QueueAction) => Promise<void>;
 }
 

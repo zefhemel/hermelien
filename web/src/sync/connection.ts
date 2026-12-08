@@ -310,6 +310,10 @@ export function createConnection(opts: ConnectOptions): Connection {
           receive(data);
         },
         onClose: (opened) => {
+          // Only the current socket gets here: a socket is replaced only
+          // after it closed (here) or was closed by dropSocket(), and a closed
+          // SyncSocket is disposed and calls no handler again. So this never
+          // clears a newer socket.
           socket = null;
           setState("offline");
           giveUpSteers();
@@ -501,10 +505,12 @@ export function createConnection(opts: ConnectOptions): Connection {
       const timer = setTimeout(() => {
         if (settle(frame.clientId)) reject(new SyncError("timeout"));
       }, REQUEST_TIMEOUT_MS);
-      // An ack with no (or an unknown) result: resolved / done.
+      // An ack with no result: resolved / done. An answer ack with a result
+      // that isn't an answer's counts as already resolved (shown as answered
+      // elsewhere, as an unknown result always was); a queue ack's, as done.
       const result = (r: AckFrame["result"]) =>
         frame.t === "answer"
-          ? ANSWER_RESULTS.find((x) => x === r) ?? "resolved"
+          ? ANSWER_RESULTS.find((x) => x === r) ?? (r ? "already_resolved" : "resolved")
           : frame.t === "queueAction"
             ? QUEUE_RESULTS.find((x) => x === r) ?? "done"
             : undefined;

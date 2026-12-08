@@ -17,7 +17,7 @@ export interface TaskSheetProps {
   onClose: () => void;
   /** Defaults to the sync connection being online. */
   online?: boolean;
-  /** Sends a stop or steer; rejects with a message fit to show. Defaults to the store's. */
+  /** Sends a stop or steer; rejects with a SyncError (shown through errorCopy). Defaults to the connection's (sync/actions' taskAction). */
   onAction?: (t: Task, action: TaskAction, text?: string) => Promise<void>;
 }
 

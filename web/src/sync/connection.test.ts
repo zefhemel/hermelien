@@ -461,6 +461,20 @@ describe("prompts and tasks", () => {
     expect(prompts("default").value[0].state).toBe("open");
   });
 
+  it("an answer ack with no result is resolved; one with a result not for answers shows as answered elsewhere", async () => {
+    const { s } = await online();
+    const bare = answerPrompt(conn!, prompt(), { choice: "once" });
+    await until(() => s.sent.some((f) => f.t === "answer"), "answer sent");
+    const f1 = s.sent.find((x) => x.t === "answer") as { clientId: string };
+    s.serverSend({ t: "ack", clientId: f1.clientId, messageId: "" });
+    await expect(bare).resolves.toBe("resolved");
+    const odd = answerPrompt(conn!, prompt(), { choice: "once" });
+    await until(() => s.sent.filter((f) => f.t === "answer").length === 2, "second answer sent");
+    const f2 = s.sent.filter((x) => x.t === "answer")[1] as { clientId: string };
+    s.serverSend({ t: "ack", clientId: f2.clientId, messageId: "", result: "done" });
+    await expect(odd).resolves.toBe("already_resolved");
+  });
+
   it("answers fail at once while offline", async () => {
     start();
     expect(await copyOf(answerPrompt(conn!, prompt(), { choice: "once" }))).toBe("You're offline");
