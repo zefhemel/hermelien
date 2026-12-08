@@ -343,9 +343,15 @@ export function startQA(opts: QAOptions): QAHandle {
     return bottom;
   };
 
+  /** The visible bottom as the frame's callbacks saw it. */
+  let frameBottom: number | null = null;
   const checkGap = () => {
     const composer = document.querySelector("[data-composer]");
     if (!composer) return;
+    // The viewport changed after this frame's callbacks ran (iOS updates
+    // visualViewport asynchronously): nobody could follow it in this frame,
+    // so check what the next frame paints.
+    if (frameBottom !== null && Math.abs(visibleBottom() - frameBottom) >= GAP_EPSILON_PX) return;
     const gap = round(visibleBottom() - composer.getBoundingClientRect().bottom);
     if (lastGap === null || Math.abs(gap - lastGap) >= GAP_EPSILON_PX) {
       lastGap = gap;
@@ -450,6 +456,7 @@ export function startQA(opts: QAOptions): QAHandle {
     if (document.visibilityState === "visible") {
       if (lastFrame > 0 && ts - lastFrame > FRAME_GAP_MS) record("frame", ts - lastFrame);
       lastFrame = ts;
+      frameBottom = visibleBottom();
       // Check what was painted: after this frame's ResizeObserver callbacks
       // and layout effects (which restore the list's scroll position), not
       // the half-done state an rAF callback sees mid-frame.

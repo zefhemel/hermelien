@@ -284,6 +284,37 @@ describe("startQA", () => {
     expect(jumps).toEqual([]);
   });
 
+  it("a viewport change landing mid-frame is checked next frame, not counted as a painted gap (S6)", async () => {
+    const composer = document.createElement("div");
+    composer.dataset.composer = "";
+    document.body.appendChild(composer);
+    let composerBottom = 700;
+    composer.getBoundingClientRect = () => ({ top: composerBottom - 60, bottom: composerBottom }) as DOMRect;
+    Object.defineProperty(window, "innerHeight", { value: 700, configurable: true, writable: true });
+
+    qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S6" });
+    await vi.advanceTimersByTimeAsync(50);
+    // The keyboard closes: the viewport grows after this frame's callbacks
+    // ran (the app sees it next frame and follows).
+    requestAnimationFrame(() => {
+      (window as { innerHeight: number }).innerHeight = 1000;
+      requestAnimationFrame(() => {
+        composerBottom = 1000;
+      });
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    const gaps = () => posted().flatMap((p) => p.body.samples.filter((x) => x.k === "gap").map((x) => x.v));
+    await qa.flush();
+    expect(gaps()).not.toContain(300);
+
+    // An app that never follows leaves a real gap, caught the next frame.
+    (window as { innerHeight: number }).innerHeight = 1200;
+    await vi.advanceTimersByTimeAsync(100);
+    await qa.flush();
+    expect(gaps()).toContain(200);
+    (window as { innerHeight: number }).innerHeight = 768;
+  });
+
   it("labels samples with the scenario current when recorded", async () => {
     qa = startQA({ endpoint: "/debug/metrics", scenario: () => "default" });
     qa.record("gap", 1);
