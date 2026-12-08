@@ -54,6 +54,7 @@ import (
 	"github.com/coder/websocket"
 
 	"hermelien/internal/hermes"
+	"hermelien/internal/jsonrpc"
 )
 
 const (
@@ -90,14 +91,6 @@ type recLine struct {
 	TMs   int64           `json:"t_ms"`
 	Conn  int             `json:"conn"`
 	Frame json.RawMessage `json:"frame"`
-}
-
-type rpcFrame struct {
-	ID     json.RawMessage `json:"id"`
-	Method string          `json:"method"`
-	Params json.RawMessage `json:"params"`
-	Result json.RawMessage `json:"result"`
-	Error  json.RawMessage `json:"error"`
 }
 
 // step is one recorded client frame (a request, or the answer to a server
@@ -170,7 +163,7 @@ func (s *Server) load(path string) error {
 		if l.Conn == 0 {
 			l.Conn = 1
 		}
-		var fr rpcFrame
+		var fr jsonrpc.Envelope
 		if err := json.Unmarshal(l.Frame, &fr); err != nil {
 			return fmt.Errorf("fakegw: %s:%d: frame: %w", path, n, err)
 		}
@@ -183,14 +176,14 @@ func (s *Server) load(path string) error {
 		}
 		switch l.Dir {
 		case "out":
-			id := idKey(fr.ID)
+			id := jsonrpc.IDKey(fr.ID)
 			cur.steps = append(cur.steps, step{method: fr.Method, id: id, t: l.TMs, submission: submissionID(fr.Params)})
 			if fr.Method != "" {
 				pendingMethod[l.Conn][id] = fr.Method
 			}
 		case "in":
 			if fr.Method == "" && len(fr.ID) > 0 {
-				id := idKey(fr.ID)
+				id := jsonrpc.IDKey(fr.ID)
 				if m, ok := pendingMethod[l.Conn][id]; ok {
 					if _, seen := s.fallback[m]; !seen {
 						s.fallback[m] = l.Frame
@@ -339,7 +332,7 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 	c := &conn{ws: ws, ctx: ctx, speed: speed}
 	// Requests are read on their own goroutine so a drop is noticed even
 	// while frames are being paced out.
-	reqs := make(chan rpcFrame)
+	reqs := make(chan jsonrpc.Envelope)
 	go func() {
 		defer cancel()
 		for {
@@ -347,11 +340,11 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return
 			}
-			var fr rpcFrame
+			var fr jsonrpc.Envelope
 			if json.Unmarshal(data, &fr) != nil {
 				continue
 			}
-			isAnswer := fr.Method == "" && len(fr.ID) > 0 && string(fr.ID) != "null"
+			isAnswer := fr.IsResponse()
 			if fr.Method == "" && !isAnswer {
 				continue
 			}
@@ -379,7 +372,7 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 	pos := 0
 	for {
-		var req rpcFrame
+		var req jsonrpc.Envelope
 		select {
 		case req = <-reqs:
 		case <-ctx.Done():
@@ -388,7 +381,7 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 		if req.Method == "" {
 			// An answer to a server request: never replied to. It advances
 			// the script only when it is the recorded answer due next.
-			if pos < len(sc.steps) && sc.steps[pos].method == "" && sc.steps[pos].id == idKey(req.ID) {
+			if pos < len(sc.steps) && sc.steps[pos].method == "" && sc.steps[pos].id == jsonrpc.IDKey(req.ID) {
 				st := sc.steps[pos]
 				pos++
 				if !c.send(st.t, st.after, "", nil) {
@@ -414,12 +407,12 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) fallbackFrame(req rpcFrame) []byte {
+func (s *Server) fallbackFrame(req jsonrpc.Envelope) []byte {
 	if req.Method == "gateway.ping" {
 		return mustJSON(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]bool{"ok": true}})
 	}
 	if rec, ok := s.fallback[req.Method]; ok {
-		return withID(rec, req.ID)
+		return jsonrpc.WithID(rec, req.ID)
 	}
 	return mustJSON(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{
 		"code":    -32601,
@@ -460,9 +453,9 @@ func (c *conn) send(base int64, frames []recLine, recID string, callerID json.Ra
 		prev = l.TMs
 		out := []byte(l.Frame)
 		if recID != "" {
-			var fr rpcFrame
-			if json.Unmarshal(l.Frame, &fr) == nil && fr.Method == "" && len(fr.ID) > 0 && idKey(fr.ID) == recID {
-				out = withID(l.Frame, callerID)
+			var fr jsonrpc.Envelope
+			if json.Unmarshal(l.Frame, &fr) == nil && fr.Method == "" && len(fr.ID) > 0 && jsonrpc.IDKey(fr.ID) == recID {
+				out = jsonrpc.WithID(l.Frame, callerID)
 			}
 		}
 		for _, r := range c.subst {
@@ -479,36 +472,10 @@ func (c *conn) write(b []byte) bool {
 	return c.ws.Write(c.ctx, websocket.MessageText, b) == nil
 }
 
-// withID returns frame with its "id" replaced.
-func withID(frame json.RawMessage, id json.RawMessage) []byte {
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(frame, &m); err != nil {
-		return frame
-	}
-	if len(id) == 0 {
-		id = json.RawMessage("null")
-	}
-	m["id"] = id
-	return mustJSON(m)
-}
-
 func mustJSON(v any) []byte {
 	b, err := json.Marshal(v)
 	if err != nil {
 		panic(err)
 	}
 	return b
-}
-
-// idKey normalizes a JSON id (number or string) for comparison.
-func idKey(id json.RawMessage) string {
-	var n json.Number
-	if err := json.Unmarshal(id, &n); err == nil {
-		return "n:" + n.String()
-	}
-	var s string
-	if err := json.Unmarshal(id, &s); err == nil {
-		return "s:" + s
-	}
-	return string(id)
 }

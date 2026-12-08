@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 )
 
@@ -33,15 +32,16 @@ func newTranscriptPager() transcriptPager {
 // first: the latest with before == "", otherwise those older than the
 // message with ID before. A remembered cursor that Hermes reset is dropped
 // and the page sought again.
-func (p transcriptPager) history(ctx context.Context, c *Conn, sid, before string, limit int) ([]RawMessage, error) {
-	msgs, err := p.page(ctx, c, sid, before, limit, true)
+func (p transcriptPager) history(ctx context.Context, s *Session, before string, limit int) ([]RawMessage, error) {
+	msgs, err := p.page(ctx, s, before, limit, true)
 	if errors.Is(err, errCursorReset) {
-		msgs, err = p.page(ctx, c, sid, before, limit, false)
+		msgs, err = p.page(ctx, s, before, limit, false)
 	}
 	return msgs, err
 }
 
-func (p transcriptPager) page(ctx context.Context, c *Conn, sid, before string, limit int, useCache bool) ([]RawMessage, error) {
+func (p transcriptPager) page(ctx context.Context, s *Session, before string, limit int, useCache bool) ([]RawMessage, error) {
+	sid := s.ID
 	var out []RawMessage // oldest first
 	cursor := ""
 	if before != "" {
@@ -58,7 +58,7 @@ func (p transcriptPager) page(ctx context.Context, c *Conn, sid, before string, 
 			// latest page to the message.
 			found := false
 			for i := 0; i < historySeekPages && !found; i++ {
-				msgs, next, err := transcriptPage(ctx, c, sid, cursor, transcriptMaxLimit)
+				msgs, next, err := transcriptPage(ctx, s, cursor, transcriptMaxLimit)
 				if err != nil {
 					return nil, err
 				}
@@ -88,7 +88,7 @@ func (p transcriptPager) page(ctx context.Context, c *Conn, sid, before string, 
 	}
 	for i := 0; len(out) < limit && i < historyMaxPages; i++ {
 		want := min(limit-len(out), transcriptMaxLimit)
-		msgs, next, err := transcriptPage(ctx, c, sid, cursor, want)
+		msgs, next, err := transcriptPage(ctx, s, cursor, want)
 		if err != nil {
 			return nil, err
 		}
@@ -107,35 +107,15 @@ func (p transcriptPager) page(ctx context.Context, c *Conn, sid, before string, 
 // transcriptPage fetches one session.transcript page (order "latest", so the
 // cursor walks back in time) and returns its chat bubbles oldest first and
 // the cursor of the next older page ("" at the start of the transcript).
-func transcriptPage(ctx context.Context, c *Conn, sid, cursor string, limit int) ([]RawMessage, string, error) {
-	var res transcriptResult
-	var raw struct {
-		Reset bool `json:"reset"`
+func transcriptPage(ctx context.Context, s *Session, cursor string, limit int) ([]RawMessage, string, error) {
+	page, err := s.Transcript(ctx, TranscriptQuery{Order: "latest", Limit: limit, Cursor: cursor})
+	if err != nil {
+		return nil, "", err
 	}
-	var body json.RawMessage
-	if err := c.Call(ctx, "session.transcript", transcriptParams{
-		SessionID: sid, Order: "latest", Limit: limit, Cursor: cursor,
-	}, &body); err != nil {
-		return nil, "", fmt.Errorf("session.transcript: %w", err)
-	}
-	if err := json.Unmarshal(body, &res); err != nil {
-		return nil, "", fmt.Errorf("decode session.transcript: %w", err)
-	}
-	_ = json.Unmarshal(body, &raw)
-	if cursor != "" && raw.Reset {
+	if cursor != "" && page.Reset {
 		return nil, "", errCursorReset
 	}
-	var msgs []RawMessage
-	for _, r := range res.Rows {
-		if m, ok := r.bubble(); ok {
-			msgs = append(msgs, m)
-		}
-	}
-	next := res.NextCursor
-	if len(res.Rows) == 0 {
-		next = ""
-	}
-	return msgs, next, nil
+	return page.Messages, page.Next, nil
 }
 
 // bubble converts a transcript row to a chat message; tool rows, compaction

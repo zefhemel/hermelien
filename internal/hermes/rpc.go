@@ -10,6 +10,8 @@ import (
 	"sync"
 
 	"github.com/coder/websocket"
+
+	"hermelien/internal/jsonrpc"
 )
 
 // Frame is one inbound JSON-RPC frame that is not a response to our own call:
@@ -240,14 +242,6 @@ func (c *Conn) write(ctx context.Context, v any) error {
 	return nil
 }
 
-type envelope struct {
-	ID     json.RawMessage `json:"id"`
-	Method string          `json:"method"`
-	Params json.RawMessage `json:"params"`
-	Result json.RawMessage `json:"result"`
-	Error  *wireError      `json:"error"`
-}
-
 func (c *Conn) readLoop(ctx context.Context) {
 	var readErr error
 	defer func() {
@@ -271,26 +265,31 @@ func (c *Conn) readLoop(ctx context.Context) {
 		if c.recorder != nil {
 			c.recorder("in", raw)
 		}
-		var env envelope
+		var env jsonrpc.Envelope
 		if err := json.Unmarshal(data, &env); err != nil {
 			continue // not JSON-RPC; ignore
 		}
-		hasID := len(env.ID) > 0 && string(env.ID) != "null"
+		var werr *wireError
+		if len(env.Error) > 0 && string(env.Error) != "null" {
+			if json.Unmarshal(env.Error, &werr) != nil {
+				continue // not a JSON-RPC error object; ignore
+			}
+		}
 		switch {
-		case env.Method == "" && hasID:
+		case env.IsResponse():
 			c.mu.Lock()
-			ch := c.pending[idKey(env.ID)]
+			ch := c.pending[jsonrpc.IDKey(env.ID)]
 			c.mu.Unlock()
 			if ch != nil {
-				if env.Error != nil {
-					ch <- response{err: env.Error}
+				if werr != nil {
+					ch <- response{err: werr}
 				} else {
 					ch <- response{result: env.Result}
 				}
 			}
 		case env.Method != "":
 			f := Frame{Method: env.Method, Params: env.Params, Raw: raw}
-			if hasID {
+			if env.HasID() {
 				f.ID = env.ID // a server→client request
 			}
 			c.in.push(f)
@@ -304,19 +303,6 @@ func sessionIDOf(params json.RawMessage) string {
 	}
 	_ = json.Unmarshal(params, &p)
 	return p.SessionID
-}
-
-// idKey normalizes a JSON id (number or string) to a map key.
-func idKey(id json.RawMessage) string {
-	var n json.Number
-	if err := json.Unmarshal(id, &n); err == nil {
-		return n.String()
-	}
-	var s string
-	if err := json.Unmarshal(id, &s); err == nil {
-		return s
-	}
-	return string(id)
 }
 
 // queue is an unbounded FIFO feeding a channel, so a slow consumer never

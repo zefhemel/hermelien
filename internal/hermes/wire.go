@@ -134,6 +134,8 @@ type promptSubmitParams struct {
 	// Queued asks Hermes to wait for a running turn instead of applying the
 	// profile's busy-input mode; an idle session runs it at once.
 	Queued bool `json:"queued,omitempty"`
+	// ClarifyBatch asks for clarify questions as one batch server request.
+	ClarifyBatch bool `json:"clarify_batch,omitempty"`
 }
 
 type promptSubmitResult struct {
@@ -149,14 +151,15 @@ type queueControlParams struct {
 
 type transcriptParams struct {
 	SessionID string `json:"session_id"`
-	Order     string `json:"order"`
-	Limit     int    `json:"limit"`
+	Order     string `json:"order,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
 	Cursor    string `json:"cursor,omitempty"`
 }
 
 type transcriptResult struct {
 	Rows       []transcriptRow `json:"rows"`
 	NextCursor string          `json:"next_cursor"`
+	Reset      bool            `json:"reset"`
 }
 
 type transcriptRow struct {

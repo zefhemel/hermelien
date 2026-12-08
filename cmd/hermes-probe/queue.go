@@ -33,25 +33,13 @@ const (
 	queueIdlePrompt  = "Reply with exactly: idle"
 )
 
-// submitReceipt is prompt.submit's admission receipt.
-type submitReceipt struct {
-	AdmissionID string `json:"admission_id"`
-	Status      string `json:"status"`
-}
-
-// submit sends prompt.submit and logs the raw receipt.
-func (p *probe) submit(ctx context.Context, s *session, text string, queued bool) (submitReceipt, error) {
-	params := map[string]any{"session_id": s.id, "text": text, "submission_id": newID()}
-	if queued {
-		params["queued"] = true
-	}
-	out, err := p.call(ctx, s.c, "prompt.submit", params)
+// submit sends prompt.submit and logs the receipt.
+func (s *session) submit(ctx context.Context, text string, queued bool) (hermes.SubmitResult, error) {
+	r, err := s.Submit(ctx, hermes.Submission{Text: text, SubmissionID: newID(), Queued: queued})
 	if err != nil {
-		return submitReceipt{}, fmt.Errorf("prompt.submit %q: %w", text, err)
+		return r, fmt.Errorf("%q: %w", text, err)
 	}
-	log.Printf("prompt.submit queued=%v %q: %s", queued, text, out)
-	var r submitReceipt
-	_ = json.Unmarshal(out, &r)
+	log.Printf("prompt.submit queued=%v %q: admission=%s queued=%v", queued, text, r.AdmissionID, r.Queued)
 	return r, nil
 }
 
@@ -60,55 +48,40 @@ func (p *probe) submit(ctx context.Context, s *session, text string, queued bool
 type queueWatch struct {
 	s         *session
 	completes map[string]string // admission_id → outcome ("" for a normal reply)
-	pending   []pendingRow
+	pending   []hermes.PendingAdmission
 	toolStart bool
-}
-
-type pendingRow struct {
-	AdmissionID string   `json:"admission_id"`
-	Status      string   `json:"status"`
-	Steering    bool     `json:"steering"`
-	Controls    []string `json:"controls"`
-	Text        string   `json:"text"`
 }
 
 func newQueueWatch(s *session) *queueWatch {
 	return &queueWatch{s: s, completes: map[string]string{}}
 }
 
-// see records one notification and logs the queue-relevant ones.
+// see records one notification and logs the queue-relevant ones (message
+// completions with Hermes's own words, which the typed event normalises).
 func (w *queueWatch) see(f hermes.Frame) {
-	if eventOf(f).SessionID != w.s.id {
+	e, ok := w.s.see(f)
+	if !ok {
 		return
 	}
-	if eventOf(f).Seq > w.s.lastSeq {
-		w.s.lastSeq = eventOf(f).Seq
-	}
-	switch eventOf(f).Type {
-	case "tool.start":
-		w.toolStart = true
-	case "session.info":
-		var pl struct {
-			Pending *[]pendingRow `json:"pending"`
-			Running *bool         `json:"running"`
+	fe := eventOf(f)
+	switch b := e.Body.(type) {
+	case hermes.ToolCall:
+		w.toolStart = w.toolStart || !b.Done
+	case hermes.SessionInfo:
+		if b.Pending != nil {
+			w.pending = *b.Pending
+			log.Printf("session.info seq=%d running=%v pending=%s", fe.Seq, deref(b.Running), mustJSON(w.pending))
 		}
-		_ = json.Unmarshal(eventOf(f).Payload, &pl)
-		if pl.Pending != nil {
-			w.pending = *pl.Pending
-			log.Printf("session.info seq=%d running=%v pending=%s", eventOf(f).Seq, deref(pl.Running), mustJSON(w.pending))
-		}
-	case "message.start":
-		log.Printf("message.start seq=%d admission=%s payload=%.300s", eventOf(f).Seq, admissionOf(f), eventOf(f).Payload)
-	case "message.complete":
+	case hermes.MessageStart, hermes.WakeUp:
+		log.Printf("message.start seq=%d admission=%s payload=%.300s", fe.Seq, e.AdmissionID, fe.Payload)
+	case hermes.MessageComplete:
 		var pl struct {
-			Text    any    `json:"text"`
 			Outcome string `json:"outcome"`
 			Status  string `json:"status"`
 		}
-		_ = json.Unmarshal(eventOf(f).Payload, &pl)
-		a := admissionOf(f)
-		w.completes[a] = pl.Outcome
-		log.Printf("message.complete seq=%d admission=%s outcome=%q status=%q text=%.120q", eventOf(f).Seq, a, pl.Outcome, pl.Status, fmt.Sprint(pl.Text))
+		_ = json.Unmarshal(fe.Payload, &pl)
+		w.completes[e.AdmissionID] = pl.Outcome
+		log.Printf("message.complete seq=%d admission=%s outcome=%q status=%q text=%.120q", fe.Seq, e.AdmissionID, pl.Outcome, pl.Status, b.Text)
 	}
 }
 
@@ -131,12 +104,12 @@ func (w *queueWatch) until(ctx context.Context, d time.Duration, cond func() boo
 	defer deadline.Stop()
 	for !cond() {
 		select {
-		case f, ok := <-w.s.c.Inbound():
+		case f, ok := <-w.s.Conn().Inbound():
 			if !ok {
 				return false, fmt.Errorf("connection closed")
 			}
 			if f.IsRequest() {
-				log.Printf("server request %s %s: not answered", f.Method, f.ID)
+				logRequest(f)
 				continue
 			}
 			w.see(f)
@@ -160,8 +133,8 @@ func (w *queueWatch) listed(admission, status string) bool {
 
 // startSlowTurn submits the slow turn and waits until its sleep runs, so a
 // steer has an agent to go to.
-func (p *probe) startSlowTurn(ctx context.Context, w *queueWatch) (submitReceipt, error) {
-	slow, err := p.submit(ctx, w.s, queueSlowPrompt, false)
+func (w *queueWatch) startSlowTurn(ctx context.Context) (hermes.SubmitResult, error) {
+	slow, err := w.s.submit(ctx, queueSlowPrompt, false)
 	if err != nil {
 		return slow, err
 	}
@@ -177,89 +150,96 @@ func (p *probe) startSlowTurn(ctx context.Context, w *queueWatch) (submitReceipt
 
 // queue: slow turn, two queued sends, cancel the second, run out.
 func (p *probe) queue(ctx context.Context) error {
-	c, s, err := p.openM2(ctx)
+	s, err := p.openM2(ctx)
 	if err != nil {
 		return err
 	}
+	if err := queueAndCancel(ctx, s); err != nil {
+		s.close()
+		return err
+	}
+	s.close()
+	return p.idleQueued(ctx)
+}
+
+func queueAndCancel(ctx context.Context, s *session) error {
 	w := newQueueWatch(s)
-	slow, err := p.startSlowTurn(ctx, w)
+	slow, err := w.startSlowTurn(ctx)
 	if err != nil {
-		c.Close()
 		return err
 	}
-	one, err := p.submit(ctx, s, queueOnePrompt, true)
+	one, err := s.submit(ctx, queueOnePrompt, true)
 	if err != nil {
-		c.Close()
 		return err
 	}
-	two, err := p.submit(ctx, s, queueTwoPrompt, true)
+	two, err := s.submit(ctx, queueTwoPrompt, true)
 	if err != nil {
-		c.Close()
 		return err
 	}
 	if ok, err := w.until(ctx, 10*time.Second, func() bool { return w.listed(two.AdmissionID, "queued") }); err != nil {
-		c.Close()
 		return err
 	} else if !ok {
 		log.Printf("no session.info listed the second queued send within 10 s")
 	}
-	out, err := p.call(ctx, c, "prompt.cancel", map[string]any{"session_id": s.id, "admission_id": two.AdmissionID})
-	log.Printf("prompt.cancel %s: %s %v", two.AdmissionID, out, err)
+	res, err := s.CancelQueued(ctx, two.AdmissionID)
+	log.Printf("prompt.cancel %s: %s %v", two.AdmissionID, res, err)
 	done := func() bool {
 		_, a := w.completes[slow.AdmissionID]
 		_, b := w.completes[one.AdmissionID]
 		return a && b
 	}
 	if ok, err := w.until(ctx, 3*time.Minute, done); err != nil {
-		c.Close()
 		return err
 	} else if !ok {
 		log.Printf("the slow turn and the first queued send did not both complete")
 	}
 	_, _ = w.until(ctx, 3*time.Second, func() bool { return false })
-	c.Close()
-	return p.idleQueued(ctx)
+	return nil
 }
 
 // queueSteer: slow turn, one queued send, steer it into the running turn.
 func (p *probe) queueSteer(ctx context.Context) error {
-	c, s, err := p.openM2(ctx)
+	s, err := p.openM2(ctx)
 	if err != nil {
 		return err
 	}
+	if err := queueAndSteer(ctx, s); err != nil {
+		s.close()
+		return err
+	}
+	s.close()
+	return p.sideTranscript(ctx)
+}
+
+func queueAndSteer(ctx context.Context, s *session) error {
 	w := newQueueWatch(s)
-	slow, err := p.startSlowTurn(ctx, w)
+	slow, err := w.startSlowTurn(ctx)
 	if err != nil {
-		c.Close()
 		return err
 	}
-	q, err := p.submit(ctx, s, queueSteerPrompt, true)
+	q, err := s.submit(ctx, queueSteerPrompt, true)
 	if err != nil {
-		c.Close()
 		return err
 	}
 	if ok, err := w.until(ctx, 10*time.Second, func() bool { return w.listed(q.AdmissionID, "queued") }); err != nil {
-		c.Close()
 		return err
 	} else if !ok {
 		log.Printf("no session.info listed the queued send within 10 s")
 	}
-	out, err := p.call(ctx, c, "prompt.steer_queued", map[string]any{"session_id": s.id, "admission_id": q.AdmissionID})
-	log.Printf("prompt.steer_queued %s: %s %v", q.AdmissionID, out, err)
+	res, err := s.SteerQueued(ctx, q.AdmissionID)
+	log.Printf("prompt.steer_queued %s: %s %v", q.AdmissionID, res, err)
 	done := func() bool {
 		_, a := w.completes[slow.AdmissionID]
 		_, b := w.completes[q.AdmissionID]
 		return a && b
 	}
 	if ok, err := w.until(ctx, 3*time.Minute, done); err != nil {
-		c.Close()
 		return err
 	} else if !ok {
 		log.Printf("the slow turn and the steered admission did not both complete: %v", w.completes)
 	}
 	_, _ = w.until(ctx, 3*time.Second, func() bool { return false })
-	c.Close()
-	return p.sideTranscript(ctx)
+	return nil
 }
 
 // idleQueued (unrecorded): a queued send while the Bot Chat is idle, to learn
@@ -267,14 +247,14 @@ func (p *probe) queueSteer(ctx context.Context) error {
 func (p *probe) idleQueued(ctx context.Context) error {
 	p.unrecorded = true
 	defer func() { p.unrecorded = false }()
-	c, s, err := p.openM2(ctx)
+	s, err := p.openM2(ctx)
 	if err != nil {
 		return err
 	}
-	defer c.Close()
+	defer s.close()
 	w := newQueueWatch(s)
 	start := time.Now()
-	r, err := p.submit(ctx, s, queueIdlePrompt, true)
+	r, err := s.submit(ctx, queueIdlePrompt, true)
 	if err != nil {
 		return err
 	}
@@ -289,19 +269,21 @@ func (p *probe) idleQueued(ctx context.Context) error {
 	return nil
 }
 
-// sideTranscript (unrecorded): the latest transcript rows after a steer.
+// sideTranscript (unrecorded): the latest transcript bubbles after a steer.
 func (p *probe) sideTranscript(ctx context.Context) error {
 	p.unrecorded = true
 	defer func() { p.unrecorded = false }()
-	c, s, err := p.openM2(ctx)
+	s, err := p.openM2(ctx)
 	if err != nil {
 		return err
 	}
-	defer c.Close()
-	out, err := p.call(ctx, c, "session.transcript", map[string]any{"session_id": s.id, "order": "latest", "limit": 6})
+	defer s.close()
+	page, err := s.Transcript(ctx, hermes.TranscriptQuery{Order: "latest", Limit: 6})
 	if err != nil {
-		return fmt.Errorf("session.transcript: %w", err)
+		return err
 	}
-	log.Printf("session.transcript latest 6: %s", redact(out))
+	for _, m := range page.Messages {
+		log.Printf("session.transcript latest: %s %s %.160q", m.ID, m.Role, m.Text)
+	}
 	return nil
 }

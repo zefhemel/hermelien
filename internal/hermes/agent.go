@@ -127,7 +127,7 @@ func (a *Agent) stream(ctx context.Context, c *Conn) {
 		}
 		if a.pos.fillDue(ev, time.Now()) {
 			// A hole in the live stream: fill it from the replay ring first.
-			if err := a.replay(ctx, c, true); err != nil && ctx.Err() == nil {
+			if err := a.replay(ctx, sessionOn(c, a.BotChatID()), true); err != nil && ctx.Err() == nil {
 				a.log.Warn("hermes replay to fill a gap failed", "err", err)
 			}
 		}
@@ -135,136 +135,82 @@ func (a *Agent) stream(ctx context.Context, c *Conn) {
 	}
 }
 
-// setup announces the client, finds or creates the Bot Chat, replays what
-// was missed and opens (resumes) the Bot Chat on c.
+// agentClient is how the Agent announces itself.
+var agentClient = ClientInfo{Name: "hermelien", Version: "0.1.0", Kind: "webapp", ServerRequests: true}
+
+// setup opens (resumes) the Bot Chat on c (OpenSession). On a reconnect it
+// first replays what was missed: the authority treats events.since followed
+// by resume as a reconnect.
 func (a *Agent) setup(ctx context.Context, c *Conn) error {
-	if err := c.Call(ctx, "client.capabilities", clientCapabilitiesParams{
-		ServerRequests: true,
-		Client:         clientInfo{Name: "hermelien", Version: "0.1.0", Kind: "webapp"},
-	}, nil); err != nil {
-		if asRPCError(err) == nil {
-			return fmt.Errorf("client.capabilities: %w", err)
+	s, snap, err := OpenSession(ctx, c, agentClient, BeforeResume(func(ctx context.Context, s *Session) error {
+		if prev := a.link.setBotChat(s.ID); prev != "" && prev != s.ID {
+			// A different session: its sequence numbers are unrelated to ours.
+			a.resync(ctx, "", 0)
 		}
-		a.log.Warn("hermes client.capabilities refused", "err", err)
-	}
-
-	id, err := ensureBotChat(ctx, c)
-	if err != nil {
-		return err
-	}
-	if prev := a.link.setBotChat(id); prev != "" && prev != id {
-		// A different session: its sequence numbers are unrelated to ours.
-		a.resync(ctx, "", 0)
-	}
-
-	// Replay before resuming: the authority treats events.since followed by
-	// resume as a reconnect.
-	if epoch, _ := a.pos.since(); epoch != "" {
-		if err := a.replay(ctx, c, false); err != nil {
+		if epoch, _ := a.pos.since(); epoch == "" {
+			return nil
+		}
+		if err := a.replay(ctx, s, false); err != nil {
 			if asRPCError(err) == nil {
 				return err
 			}
 			a.log.Warn("hermes replay refused", "err", err)
 			a.resync(ctx, "", 0)
 		}
+		return nil
+	}))
+	if err != nil {
+		return err
+	}
+	if s.CapabilitiesRefused != nil {
+		a.log.Warn("hermes client.capabilities refused", "err", s.CapabilitiesRefused)
 	}
 
-	var res sessionResumeResult
-	if err := c.Call(ctx, "session.resume", sessionResumeParams{SessionID: id, OmitMessages: true}, &res); err != nil {
-		return fmt.Errorf("session.resume: %w", err)
-	}
-	switch resync, replay := a.pos.resumed(res.ReplayEpoch, res.LastSequence); {
+	switch resync, replay := a.pos.resumed(s.Epoch, s.LastSeq); {
 	case resync:
-		a.resync(ctx, res.ReplayEpoch, res.LastSequence)
+		a.resync(ctx, s.Epoch, s.LastSeq)
 	case replay:
 		// Events landed between events.since and resume; we are subscribed
 		// now, so a second replay closes the window (live duplicates are
 		// dropped by cursor).
-		if err := a.replay(ctx, c, false); err != nil {
+		if err := a.replay(ctx, s, false); err != nil {
 			return err
 		}
 	}
 
 	// What is open now, after the replay: the resume snapshot is
 	// authoritative.
-	open := res.openPrompts(id)
-	for _, p := range open {
+	for _, p := range snap.Prompts {
 		a.asked.remember(p)
 	}
-	var pending []PendingAdmission
-	for _, p := range res.Pending {
-		if p.AdmissionID != "" {
-			pending = append(pending, p)
-		}
-	}
-	a.emit(ctx, Event{
-		AgentID: a.id, Generation: jsonInt(res.ExecutionGeneration),
-		Body: ResumeSnapshot{Prompts: open, Gap: a.pos.takeGap(), Running: res.Running, Pending: pending},
-	})
+	snap.Gap = a.pos.takeGap()
+	a.emit(ctx, Event{AgentID: a.id, Generation: s.Generation, Body: snap})
 	return nil
-}
-
-// ensureBotChat finds the session titled exactly "Bot Chat" (hidden, so
-// include_hidden) and creates it only when the lookup succeeded and found
-// none: a failed lookup never mints a second Bot Chat.
-func ensureBotChat(ctx context.Context, c *Conn) (string, error) {
-	var list sessionListResult
-	if err := c.Call(ctx, "session.list", sessionListParams{Title: botChatTitle, IncludeHidden: true}, &list); err != nil {
-		return "", fmt.Errorf("session.list: %w", err)
-	}
-	for _, s := range list.Sessions {
-		if s.Title != botChatTitle {
-			continue
-		}
-		for _, id := range []string{s.ResolvedID, s.SessionID, s.ID} {
-			if id != "" {
-				return id, nil // resolved_id is the compression-lineage tip
-			}
-		}
-	}
-	// session.create resolves the title first under a lock, so concurrent
-	// creators (Hermes Desktop) converge on one Bot Chat. source "gui" gives
-	// the session the desktop platform hint (rich output).
-	var res sessionCreateResult
-	if err := c.Call(ctx, "session.create", sessionCreateParams{
-		Title: botChatTitle, Hidden: true, FollowProfileConfig: true, Source: botChatSource,
-	}, &res); err != nil {
-		return "", fmt.Errorf("session.create: %w", err)
-	}
-	if res.StoredSessionID != "" {
-		return res.StoredSessionID, nil
-	}
-	if res.SessionID != "" {
-		return res.SessionID, nil
-	}
-	return "", errors.New("session.create returned no session id")
 }
 
 // replay delivers the Bot Chat's events after our cursor via
 // session.events.since. A gap fill (no resume follows) also reports the
 // open server requests it lists; on (re)connect the resume reports them.
-func (a *Agent) replay(ctx context.Context, c *Conn, gapFill bool) error {
+func (a *Agent) replay(ctx context.Context, s *Session, gapFill bool) error {
 	for i := 0; i < 1000; i++ {
-		var res eventsSinceResult
 		epoch, seq := a.pos.since()
-		if err := c.Call(ctx, "session.events.since", eventsSinceParams{
-			SessionID: a.BotChatID(), LastSeen: seq, ReplayEpoch: epoch,
-		}, &res); err != nil {
-			return fmt.Errorf("session.events.since: %w", err)
+		page, err := s.EventsSince(ctx, epoch, seq)
+		if err != nil {
+			return err
 		}
-		if ep := res.epoch(); a.pos.stale(res.SnapshotRequired, ep) {
-			a.resync(ctx, ep, res.latest())
+		if a.pos.stale(page.SnapshotRequired, page.Epoch) {
+			a.resync(ctx, page.Epoch, page.Latest)
 			return nil
 		}
 		progressed := false
-		for _, ev := range res.Events {
+		for _, ev := range page.events {
 			if a.deliver(ctx, ev) {
 				progressed = true
 			}
 		}
 		if gapFill {
-			for _, or := range res.OpenRequests {
-				if sid := sessionIDOf(or.Params); (sid != "" && sid != a.BotChatID()) || a.asked.wasCancelled(or.ID) {
+			for _, or := range page.openRequests {
+				if sid := sessionIDOf(or.Params); (sid != "" && sid != s.ID) || a.asked.wasCancelled(or.ID) {
 					continue
 				}
 				if p, ok := promptFromRequest(or.ID, or.Method, or.Params); ok {
@@ -274,7 +220,7 @@ func (a *Agent) replay(ctx context.Context, c *Conn, gapFill bool) error {
 			}
 			gapFill = false // once per gap
 		}
-		if !res.Truncated || !progressed {
+		if !page.Truncated || !progressed {
 			return nil
 		}
 	}
@@ -361,13 +307,12 @@ func (a *Agent) Submit(ctx context.Context, text string, idempotencyKey string) 
 	if idempotencyKey == "" {
 		return SubmitResult{}, errors.New("hermes submit: idempotency key required")
 	}
-	res, err := sessionCall[promptSubmitResult](ctx, a, retryNewConn, "prompt.submit", func(sid string) promptSubmitParams {
-		return promptSubmitParams{SessionID: sid, Text: text, SubmissionID: idempotencyKey, Queued: true}
-	})
+	sub := Submission{Text: text, SubmissionID: idempotencyKey, Queued: true}
+	res, err := sessionCall[promptSubmitResult](ctx, a, retryNewConn, "prompt.submit", sub.params)
 	if err != nil {
 		return SubmitResult{}, err
 	}
-	return SubmitResult{AdmissionID: res.AdmissionID, Queued: res.Status == "queued"}, nil
+	return res.receipt(), nil
 }
 
 // History returns up to limit Bot Chat messages, oldest first. With before ==
@@ -382,5 +327,5 @@ func (a *Agent) History(ctx context.Context, before string, limit int) ([]RawMes
 	if err != nil {
 		return nil, fmt.Errorf("hermes history: %w", err)
 	}
-	return a.pager.history(ctx, c, sid, before, limit)
+	return a.pager.history(ctx, sessionOn(c, sid), before, limit)
 }

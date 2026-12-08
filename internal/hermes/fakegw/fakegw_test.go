@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"hermelien/internal/hermes"
+	"hermelien/internal/jsonrpc"
 
 	"hermelien/internal/rectest"
 )
@@ -315,7 +316,7 @@ func TestReplaysServerRequestAndAcceptsResponse(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("no server request replayed")
 	}
-	if req.Method != "clarify" || idKey(req.ID) != "s:srq-0123456789ab" || sessionID(req) != "s1" {
+	if req.Method != "clarify" || jsonrpc.IDKey(req.ID) != "srq-0123456789ab" || sessionID(req) != "s1" {
 		t.Fatalf("server request = %s %s %s", req.Method, req.ID, sessionID(req))
 	}
 
@@ -345,7 +346,7 @@ func TestReplaysServerRequestAndAcceptsResponse(t *testing.T) {
 	}
 
 	resps := s.Responses()
-	if len(resps) != 2 || idKey(resps[1].ID) != "s:srq-0123456789ab" || !strings.Contains(string(resps[1].Raw), `"red"`) {
+	if len(resps) != 2 || jsonrpc.IDKey(resps[1].ID) != "srq-0123456789ab" || !strings.Contains(string(resps[1].Raw), `"red"`) {
 		t.Fatalf("Responses() = %+v", resps)
 	}
 	for _, r := range s.Requests() {

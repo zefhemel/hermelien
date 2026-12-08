@@ -231,18 +231,26 @@ type probe struct {
 	unrecorded bool
 }
 
-// session is the Bot Chat as seen on one connection. On the session-authority
+// session is the Bot Chat as seen on one connection, opened with the
+// Agent's own handshake (hermes.OpenSession). On the session-authority
 // /api/ws path the session_id used for every session-scoped call is the
 // STORED id; there is no separate runtime id.
 type session struct {
-	c           *hermes.Conn
-	id          string
-	lastSeq     int64  // highest event seq seen (or resume's last_sequence)
-	replayEpoch string // per-session replay epoch (from resume / events)
-	running     bool   // session.resume reported a running turn
+	*hermes.Session
+	lastSeq int64 // highest event seq seen (or resume's last_sequence)
+	running bool  // the last resume reported a running turn
 }
 
-// connect attaches and dials, waits for gateway.ready, and announces the client.
+// client is how the probe announces itself: like Hermelien for the M2
+// scripts, as a plain probe otherwise.
+func (p *probe) client() hermes.ClientInfo {
+	if p.m2 {
+		return hermes.ClientInfo{Name: "hermelien", Version: "0.0.1", Kind: "webapp", ServerRequests: true}
+	}
+	return hermes.ClientInfo{Name: "hermelien-probe", Version: "0.0.1", Kind: "mobile"}
+}
+
+// connect attaches and dials, and waits for gateway.ready.
 func (p *probe) connect(ctx context.Context) (*hermes.Conn, error) {
 	ar, err := hermes.Attach(ctx, p.hermesBin, p.profile, hermes.AttachRecover)
 	if err != nil {
@@ -260,32 +268,55 @@ func (p *probe) connect(ctx context.Context) (*hermes.Conn, error) {
 	select {
 	case f := <-c.Inbound():
 		if eventOf(f).Type != "gateway.ready" {
+			c.Close()
 			return nil, fmt.Errorf("first frame was %s/%s, want gateway.ready", f.Method, eventOf(f).Type)
 		}
 	case <-ctx.Done():
+		c.Close()
 		return nil, ctx.Err()
-	}
-	caps := map[string]any{
-		"server_requests": false,
-		"client":          map[string]any{"name": "hermelien-probe", "version": "0.0.1", "kind": "mobile"},
-	}
-	if p.m2 {
-		caps = map[string]any{
-			"server_requests": true,
-			"client":          map[string]any{"name": "hermelien", "version": "0.0.1", "kind": "webapp"},
-		}
-	}
-	if err := c.Call(ctx, "client.capabilities", caps, nil); err != nil {
-		log.Printf("client.capabilities: %v (continuing)", err)
 	}
 	return c, nil
 }
 
+// open connects and opens the Bot Chat the way the Agent does (it is
+// created when there is none). opts run between finding and resuming it.
+func (p *probe) open(ctx context.Context, opts ...hermes.SessionOption) (*session, error) {
+	c, err := p.connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s, snap, err := hermes.OpenSession(ctx, c, p.client(), opts...)
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	if s.CapabilitiesRefused != nil {
+		log.Printf("%v (continuing)", s.CapabilitiesRefused)
+	}
+	return &session{Session: s, lastSeq: s.LastSeq, running: snap.Running}, nil
+}
+
+func (s *session) close() { s.Conn().Close() }
+
+// call makes a probe-only call (one the library does not make) and returns
+// its raw result.
 func (p *probe) call(ctx context.Context, c *hermes.Conn, method string, params any) (json.RawMessage, error) {
 	var out json.RawMessage
 	err := c.Call(ctx, method, params, &out)
 	return out, err
 }
+
+// Params of probe-only calls.
+type (
+	sessionParams struct {
+		SessionID string `json:"session_id"`
+	}
+	sessionListParams struct {
+		Limit         int    `json:"limit,omitempty"`
+		Title         string `json:"title,omitempty"`
+		IncludeHidden bool   `json:"include_hidden,omitempty"`
+	}
+)
 
 func (p *probe) describe(ctx context.Context) error {
 	c, err := p.connect(ctx)
@@ -293,6 +324,9 @@ func (p *probe) describe(ctx context.Context) error {
 		return err
 	}
 	defer c.Close()
+	if err := hermes.Announce(ctx, c, p.client()); err != nil {
+		log.Printf("%v (continuing)", err)
+	}
 	// runtime.describe is named in the plan; record whatever the gateway answers (error or result).
 	for _, m := range []struct {
 		method string
@@ -301,8 +335,8 @@ func (p *probe) describe(ctx context.Context) error {
 		{"runtime.describe", nil},
 		{"gateway.capabilities", nil},
 		{"profiles.list", nil},
-		{"session.list", map[string]any{"limit": 20}},
-		{"session.list", map[string]any{"title": botChatTitle, "include_hidden": true}},
+		{"session.list", sessionListParams{Limit: 20}},
+		{"session.list", sessionListParams{Title: botChatTitle, IncludeHidden: true}},
 	} {
 		if _, err := p.call(ctx, c, m.method, m.params); err != nil {
 			log.Printf("%s: %v", m.method, err)
@@ -311,98 +345,45 @@ func (p *probe) describe(ctx context.Context) error {
 	return nil
 }
 
-// ensureBotChat finds the session titled exactly "Bot Chat" (session.list
-// {title, include_hidden}) and resumes it. When there is none it creates it the
-// way Hermes Desktop does, except that session.title is not served on the
-// authority path: session.create takes the title itself. source "gui" is the
-// creation label that maps to the "desktop" platform hint (rich output).
-func (p *probe) ensureBotChat(ctx context.Context, c *hermes.Conn) (*session, error) {
-	id, err := findBotChat(ctx, c)
-	if err != nil {
-		return nil, err
+// see takes f into account when it is an event of s's session: it tracks
+// the highest seq and returns the decoded event.
+func (s *session) see(f hermes.Frame) (hermes.Event, bool) {
+	fe := eventOf(f)
+	if fe.SessionID != s.ID {
+		return hermes.Event{}, false
 	}
-	if id == "" {
-		var res struct {
-			SessionID       string `json:"session_id"`
-			StoredSessionID string `json:"stored_session_id"`
-		}
-		if err := c.Call(ctx, "session.create", map[string]any{
-			"title": botChatTitle, "hidden": true, "follow_profile_config": true, "source": "gui",
-		}, &res); err != nil {
-			return nil, fmt.Errorf("session.create: %w", err)
-		}
-		id = res.StoredSessionID
-		if id == "" {
-			id = res.SessionID
-		}
+	if fe.Seq > s.lastSeq {
+		s.lastSeq = fe.Seq
 	}
-	return resume(ctx, c, id)
-}
-
-func findBotChat(ctx context.Context, c *hermes.Conn) (string, error) {
-	var list struct {
-		Sessions []struct {
-			ID         string `json:"id"`
-			ResolvedID string `json:"resolved_id"`
-			Title      string `json:"title"`
-		} `json:"sessions"`
-	}
-	if err := c.Call(ctx, "session.list", map[string]any{"title": botChatTitle, "include_hidden": true}, &list); err != nil {
-		return "", fmt.Errorf("session.list: %w", err)
-	}
-	for _, row := range list.Sessions {
-		if row.Title != botChatTitle {
-			continue
-		}
-		if row.ResolvedID != "" {
-			return row.ResolvedID, nil // compression-lineage tip
-		}
-		return row.ID, nil
-	}
-	return "", nil
-}
-
-func resume(ctx context.Context, c *hermes.Conn, id string) (*session, error) {
-	var res struct {
-		SessionID    string `json:"session_id"`
-		LastSequence int64  `json:"last_sequence"`
-		ReplayEpoch  string `json:"replay_epoch"`
-		Running      bool   `json:"running"`
-	}
-	if err := c.Call(ctx, "session.resume", map[string]any{"session_id": id, "omit_messages": true}, &res); err != nil {
-		return nil, fmt.Errorf("session.resume: %w", err)
-	}
-	if res.SessionID != "" {
-		id = res.SessionID
-	}
-	return &session{c: c, id: id, lastSeq: res.LastSequence, replayEpoch: res.ReplayEpoch, running: res.Running}, nil
+	return hermes.DecodeEvent(f.Params), true
 }
 
 // submitAndWait submits text and drains notifications until message.complete for the session.
 func (p *probe) submitAndWait(ctx context.Context, s *session, text string) (string, error) {
 	// submission_id is REQUIRED on the session-authority /api/ws path; it is the idempotency key.
-	if _, err := p.call(ctx, s.c, "prompt.submit", map[string]any{"session_id": s.id, "text": text, "submission_id": newID()}); err != nil {
-		return "", fmt.Errorf("prompt.submit: %w", err)
+	if _, err := s.Submit(ctx, hermes.Submission{Text: text, SubmissionID: newID()}); err != nil {
+		return "", err
 	}
-	return p.waitComplete(ctx, s)
+	return s.waitComplete(ctx)
 }
 
-func (p *probe) waitComplete(ctx context.Context, s *session) (string, error) {
+// waitComplete reads until the session's next message.complete and returns
+// its text. Server requests are logged, never answered.
+func (s *session) waitComplete(ctx context.Context) (string, error) {
 	for {
 		select {
-		case f, ok := <-s.c.Inbound():
+		case f, ok := <-s.Conn().Inbound():
 			if !ok {
 				return "", errors.New("connection closed before message.complete")
 			}
-			if eventOf(f).SessionID == s.id && eventOf(f).Seq > s.lastSeq {
-				s.lastSeq = eventOf(f).Seq
+			if f.IsRequest() {
+				logRequest(f)
+				continue
 			}
-			if eventOf(f).Type == "message.complete" && eventOf(f).SessionID == s.id {
-				var pl struct {
-					Text any `json:"text"`
+			if e, ok := s.see(f); ok {
+				if c, ok := e.Body.(hermes.MessageComplete); ok {
+					return c.Text, nil
 				}
-				_ = json.Unmarshal(eventOf(f).Payload, &pl)
-				return fmt.Sprint(pl.Text), nil
 			}
 		case <-ctx.Done():
 			return "", ctx.Err()
@@ -411,15 +392,11 @@ func (p *probe) waitComplete(ctx context.Context, s *session) (string, error) {
 }
 
 func (p *probe) prompt(ctx context.Context, text string) error {
-	c, err := p.connect(ctx)
+	s, err := p.open(ctx)
 	if err != nil {
 		return err
 	}
-	defer c.Close()
-	s, err := p.ensureBotChat(ctx, c)
-	if err != nil {
-		return err
-	}
+	defer s.close()
 	reply, err := p.submitAndWait(ctx, s, text)
 	if err != nil {
 		return err
@@ -430,36 +407,30 @@ func (p *probe) prompt(ctx context.Context, text string) error {
 	if p.tail > 0 {
 		tail = p.tail
 	}
-	drain(ctx, c, tail, nil)
+	s.drain(ctx, tail)
 	return nil
 }
 
 func (p *probe) history(ctx context.Context) error {
-	c, err := p.connect(ctx)
+	s, err := p.open(ctx)
 	if err != nil {
 		return err
 	}
-	defer c.Close()
-	s, err := p.ensureBotChat(ctx, c)
-	if err != nil {
-		return err
-	}
-	if _, err := p.call(ctx, c, "session.history", map[string]any{"session_id": s.id}); err != nil {
+	defer s.close()
+	if _, err := p.call(ctx, s.Conn(), "session.history", sessionParams{SessionID: s.ID}); err != nil {
 		log.Printf("session.history: %v", err)
 	}
 	// session.transcript reads a stored conversation without attaching; it pages with
 	// {limit, cursor, order: "oldest"|"latest"} and answers next_cursor.
-	if _, err := p.call(ctx, c, "session.transcript", map[string]any{"session_id": s.id}); err != nil {
-		log.Printf("session.transcript: %v", err)
+	if _, err := s.Transcript(ctx, hermes.TranscriptQuery{}); err != nil {
+		log.Printf("%v", err)
 	}
-	var page struct {
-		NextCursor string `json:"next_cursor"`
-	}
-	if err := c.Call(ctx, "session.transcript", map[string]any{"session_id": s.id, "order": "latest", "limit": 10}, &page); err != nil {
-		log.Printf("session.transcript latest: %v", err)
-	} else if page.NextCursor != "" {
-		if _, err := p.call(ctx, c, "session.transcript", map[string]any{"session_id": s.id, "order": "latest", "limit": 10, "cursor": page.NextCursor}); err != nil {
-			log.Printf("session.transcript latest page 2: %v", err)
+	page, err := s.Transcript(ctx, hermes.TranscriptQuery{Order: "latest", Limit: 10})
+	if err != nil {
+		log.Printf("latest: %v", err)
+	} else if page.Next != "" {
+		if _, err := s.Transcript(ctx, hermes.TranscriptQuery{Order: "latest", Limit: 10, Cursor: page.Next}); err != nil {
+			log.Printf("latest page 2: %v", err)
 		}
 	}
 	return nil
@@ -468,103 +439,75 @@ func (p *probe) history(ctx context.Context) error {
 // dupe: submit a prompt, then re-submit the SAME submission_id on a fresh
 // connection after it completed, to observe admission idempotency.
 func (p *probe) dupe(ctx context.Context) error {
-	id := newID()
-	text := "Reply with exactly: once"
+	sub := hermes.Submission{Text: "Reply with exactly: once", SubmissionID: newID()}
 	for i := 0; i < 2; i++ {
-		c, err := p.connect(ctx)
+		s, err := p.open(ctx)
 		if err != nil {
 			return err
 		}
-		s, err := p.ensureBotChat(ctx, c)
-		if err != nil {
-			return err
-		}
-		var res struct {
-			AdmissionID string `json:"admission_id"`
-			Status      string `json:"status"`
-		}
-		err = c.Call(ctx, "prompt.submit", map[string]any{"session_id": s.id, "text": text, "submission_id": id}, &res)
-		log.Printf("submit #%d: admission=%s status=%s err=%v", i+1, res.AdmissionID, res.Status, err)
+		res, err := s.Submit(ctx, sub)
+		log.Printf("submit #%d: admission=%s queued=%v err=%v", i+1, res.AdmissionID, res.Queued, err)
 		if i == 0 && err == nil {
-			if _, err := p.waitComplete(ctx, s); err != nil {
+			if _, err := s.waitComplete(ctx); err != nil {
+				s.close()
 				return err
 			}
 		}
-		drain(ctx, c, 3*time.Second, nil)
-		c.Close()
+		s.drain(ctx, 3*time.Second)
+		s.close()
 	}
 	return nil
 }
 
 // since: resume the Bot Chat and replay its event ring from -last-seen (default 0; inspection only, no prompt).
 func (p *probe) since(ctx context.Context) error {
-	c, err := p.connect(ctx)
+	s, err := p.open(ctx)
 	if err != nil {
 		return err
 	}
-	defer c.Close()
-	s, err := p.ensureBotChat(ctx, c)
-	if err != nil {
-		return err
-	}
-	_, err = p.call(ctx, c, "session.events.since", map[string]any{"session_id": s.id, "last_seen": p.lastSeen, "replay_epoch": s.replayEpoch})
-	drain(ctx, c, 1000*time.Millisecond, nil)
+	defer s.close()
+	_, err = s.EventsSince(ctx, s.Epoch, p.lastSeen)
+	s.drain(ctx, 1000*time.Millisecond)
 	return err
 }
 
 // replay: conn 1 resumes the Bot Chat and notes (replay_epoch, last_sequence),
 // then disconnects; conn 2 prompts; conn 3 asks session.events.since from the
-// noted watermark before resuming (the reconnect order Hermes expects).
+// noted watermark before resuming (the reconnect order the Agent uses).
 func (p *probe) replay(ctx context.Context) error {
-	c1, err := p.connect(ctx)
+	s1, err := p.open(ctx)
 	if err != nil {
 		return err
 	}
-	s1, err := p.ensureBotChat(ctx, c1)
-	if err != nil {
-		return err
-	}
-	drain(ctx, c1, 300*time.Millisecond, s1) // pick up any seq that arrived after resume
-	lastSeen, epoch := s1.lastSeq, s1.replayEpoch
-	c1.Close()
+	s1.drain(ctx, 300*time.Millisecond) // pick up any seq that arrived after resume
+	lastSeen, epoch := s1.lastSeq, s1.Epoch
+	s1.close()
 
-	c2, err := p.connect(ctx)
-	if err != nil {
-		return err
-	}
-	s2, err := p.ensureBotChat(ctx, c2)
+	s2, err := p.open(ctx)
 	if err != nil {
 		return err
 	}
 	if _, err := p.submitAndWait(ctx, s2, "Reply with exactly: replay"); err != nil {
+		s2.close()
 		return err
 	}
-	drain(ctx, c2, 500*time.Millisecond, nil)
-	c2.Close()
+	s2.drain(ctx, 500*time.Millisecond)
+	s2.close()
 
-	c3, err := p.connect(ctx)
+	s3, err := p.open(ctx, hermes.BeforeResume(func(ctx context.Context, s *hermes.Session) error {
+		page, err := s.EventsSince(ctx, epoch, lastSeen)
+		if err != nil {
+			return err
+		}
+		log.Printf("events.since(%d): count=%d latest=%d truncated=%v snapshot_required=%v",
+			lastSeen, len(page.Events()), page.Latest, page.Truncated, page.SnapshotRequired)
+		return nil
+	}))
 	if err != nil {
 		return err
 	}
-	defer c3.Close()
-	id, err := findBotChat(ctx, c3)
-	if err != nil {
-		return err
-	}
-	var res struct {
-		Count            int   `json:"count"`
-		LatestSeq        int64 `json:"latest_seq"`
-		Truncated        bool  `json:"truncated"`
-		SnapshotRequired bool  `json:"snapshot_required"`
-	}
-	if err := c3.Call(ctx, "session.events.since", map[string]any{"session_id": id, "last_seen": lastSeen, "replay_epoch": epoch}, &res); err != nil {
-		return fmt.Errorf("session.events.since: %w", err)
-	}
-	log.Printf("events.since(%d): count=%d latest=%d truncated=%v snapshot_required=%v", lastSeen, res.Count, res.LatestSeq, res.Truncated, res.SnapshotRequired)
-	if _, err := resume(ctx, c3, id); err != nil {
-		return err
-	}
-	drain(ctx, c3, 500*time.Millisecond, nil)
+	defer s3.close()
+	s3.drain(ctx, 500*time.Millisecond)
 	return nil
 }
 
@@ -574,19 +517,27 @@ func newID() string {
 	return hex.EncodeToString(b[:])
 }
 
-// drain consumes notifications for d, tracking the highest seq for s (if non-nil).
-func drain(ctx context.Context, c *hermes.Conn, d time.Duration, s *session) {
+// logRequest notes a server→client request the probe does not answer.
+func logRequest(f hermes.Frame) {
+	log.Printf("server request %s %s: not answered", f.Method, f.ID)
+}
+
+// drain consumes notifications for d, tracking the session's highest seq.
+// Server requests are logged, never answered.
+func (s *session) drain(ctx context.Context, d time.Duration) {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	for {
 		select {
-		case f, ok := <-c.Inbound():
+		case f, ok := <-s.Conn().Inbound():
 			if !ok {
 				return
 			}
-			if s != nil && eventOf(f).SessionID == s.id && eventOf(f).Seq > s.lastSeq {
-				s.lastSeq = eventOf(f).Seq
+			if f.IsRequest() {
+				logRequest(f)
+				continue
 			}
+			s.see(f)
 		case <-t.C:
 			return
 		case <-ctx.Done():

@@ -169,42 +169,29 @@ func (a *Agent) Answer(ctx context.Context, ans Answer) (AnswerResult, error) {
 		return "", fmt.Errorf("hermes answer: unknown prompt kind %q", ans.Kind)
 	}
 
+	c, sid, err := a.link.conn(ctx, noWait, nil)
 	switch ans.Kind {
-	case PromptApproval:
-		res, err := sessionCall[promptResponseResult](ctx, a, noWait, "approval.respond", func(sid string) approvalRespondParams {
-			return approvalRespondParams{SessionID: sid, ExecutionGeneration: ans.Generation, PromptID: ans.PromptID, Choice: ans.Choice}
-		})
-		return controlResult("approval.respond", res, err)
-	case PromptClarify:
-		qa := ans.Answers[0]
-		res, err := sessionCall[promptResponseResult](ctx, a, noWait, "clarify.respond", func(sid string) clarifyRespondParams {
-			return clarifyRespondParams{
-				SessionID: sid, ExecutionGeneration: ans.Generation, PromptID: ans.PromptID,
-				Answer: EncodeClarifyAnswer(qa, a.asked.isMulti(ans.PromptID, qa)),
-			}
-		})
-		return controlResult("clarify.respond", res, err)
+	case PromptApproval, PromptClarify:
+		p := OpenPrompt{ID: ans.PromptID, Kind: ans.Kind, Generation: ans.Generation}
+		value, method := ans.Choice, "approval.respond"
+		if ans.Kind == PromptClarify {
+			qa := ans.Answers[0]
+			value, method = EncodeClarifyAnswer(qa, a.asked.isMulti(ans.PromptID, qa)), "clarify.respond"
+		}
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", method, err)
+		}
+		return sessionOn(c, sid).Respond(ctx, p, value)
 	default: // PromptClarifyBatch
-		// Every question is locked on the same connection; clarify.lock
-		// names the request, not the session.
-		c, _, err := a.link.conn(ctx, noWait, nil)
+		// Every question is locked on the same connection.
 		if err != nil {
 			return "", fmt.Errorf("clarify.lock: %w", err)
 		}
+		s := sessionOn(c, sid)
 		for _, qa := range ans.Answers {
-			var res clarifyLockResult
-			if err := c.Call(ctx, "clarify.lock", clarifyLockParams{
-				RequestID: ans.PromptID, QuestionID: qa.QID,
-				Answer: EncodeClarifyAnswer(qa, a.asked.isMulti(batchKey(ans.PromptID, qa.QID), qa)),
-			}, &res); err != nil {
-				return "", fmt.Errorf("clarify.lock: %w", err)
-			}
-			switch res.Status {
-			case "ok":
-			case "expired":
-				return AnswerExpired, nil
-			default:
-				return "", fmt.Errorf("clarify.lock: unexpected status %q", res.Status)
+			res, err := s.Lock(ctx, ans.PromptID, qa.QID, EncodeClarifyAnswer(qa, a.asked.isMulti(batchKey(ans.PromptID, qa.QID), qa)))
+			if err != nil || res == AnswerExpired {
+				return res, err
 			}
 		}
 		return AnswerResolved, nil
