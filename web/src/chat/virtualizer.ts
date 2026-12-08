@@ -176,6 +176,13 @@ export class Virtualizer {
     return Math.max(0, Math.min(max, st));
   }
 
+  /** Pins the list to the bottom again (the user sent a message, or tapped "jump to latest"). */
+  pinToBottom(): void {
+    this.stickToBottom = true;
+    this.anchorIndex = -1;
+    this.settle();
+  }
+
   isAtBottom(thresholdPx = STICK_THRESHOLD_PX): boolean {
     return this.scrollTop + this.viewport >= this.totalHeight() - thresholdPx;
   }

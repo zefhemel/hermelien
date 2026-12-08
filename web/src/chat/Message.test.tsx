@@ -27,6 +27,10 @@ function flushFrames() {
   act(() => fs.forEach((f) => f(0)));
 }
 
+function flushAllFrames() {
+  for (let n = 0; n < 1000 && frames.length > 0; n++) flushFrames();
+}
+
 beforeEach(() => {
   resetChat();
   host = document.createElement("div");
@@ -56,7 +60,7 @@ describe("Message", () => {
     expect(b.textContent).toBe("**a**\nb");
   });
 
-  it("re-renders streaming text at most once per frame", () => {
+  it("schedules at most one frame for a burst of deltas, then reveals it all", () => {
     const m = msg({ state: "streaming", text: "" });
     upsert(m);
     act(() => render(<Message msg={m} />, host));
@@ -66,23 +70,53 @@ describe("Message", () => {
       applyLive({ agentId: "default", messageId: "a1", offset: 11, delta: "ld**" });
     });
     expect(frames).toHaveLength(1);
-    expect(host.querySelector(".bubble")!.textContent!.trim()).toBe("");
-    flushFrames();
+    flushAllFrames();
     expect(host.querySelector(".bubble strong")?.textContent).toBe("world");
     expect(host.querySelector(".bubble")!.textContent!.trim()).toBe("Hello world");
     expect(liveText.get("a1")!.value).toBe("Hello **world**");
   });
 
-  it("shows the final text once streaming completes", () => {
+  it("reveals a burst over several frames, not in one", () => {
+    const m = msg({ state: "streaming", text: "" });
+    upsert(m);
+    act(() => render(<Message msg={m} />, host));
+    act(() => applyLive({ agentId: "default", messageId: "a1", offset: 0, delta: "word ".repeat(60) }));
+    flushFrames();
+    const after1 = host.querySelector(".bubble")!.textContent!.trim().length;
+    expect(after1).toBeGreaterThan(0);
+    expect(after1).toBeLessThan(300);
+    flushAllFrames();
+    expect(host.querySelector(".bubble")!.textContent!.trim().length).toBe(299);
+  });
+
+  it("shows typing dots while a reply has no text yet", () => {
+    const m = msg({ state: "streaming", text: "" });
+    upsert(m);
+    act(() => render(<Message msg={m} />, host));
+    expect(host.querySelector(".typing")).not.toBeNull();
+    act(() => applyLive({ agentId: "default", messageId: "a1", offset: 0, delta: "Hi" }));
+    flushAllFrames();
+    expect(host.querySelector(".typing")).toBeNull();
+    expect(host.querySelector(".bubble")!.textContent!.trim()).toBe("Hi");
+  });
+
+  it("keeps revealing after completion and ends on the final text", () => {
     const m = msg({ state: "streaming", text: "" });
     upsert(m);
     act(() => render(<Message msg={m} />, host));
     act(() => applyLive({ agentId: "default", messageId: "a1", offset: 0, delta: "par" }));
     const done = msg({ text: "partial done" });
     act(() => render(<Message msg={done} />, host));
+    flushAllFrames();
     expect(host.querySelector(".bubble")!.textContent!.trim()).toBe("partial done");
     flushFrames(); // a stale frame must not bring the live text back
     expect(host.querySelector(".bubble")!.textContent!.trim()).toBe("partial done");
+  });
+
+  it("shows history in full at once", () => {
+    act(() => render(<Message msg={msg({ text: "an old reply" })} />, host));
+    expect(host.querySelector(".bubble")!.textContent!.trim()).toBe("an old reply");
+    expect(frames).toHaveLength(0);
   });
 
   it("shows tap to retry for a failed user message", () => {

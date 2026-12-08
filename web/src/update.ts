@@ -191,7 +191,10 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
 
   const isSafeIdle = () => {
     const c = d.composer();
-    return !c.focused && c.text.trim() === "" && !d.streaming() && d.now() - lastActivity >= IDLE_MS;
+    // On desktop the composer is autofocused, so focus alone doesn't mean
+    // "typing"; on touch devices it means the keyboard is up.
+    const busyFocus = c.focused && !finePointer();
+    return !busyFocus && c.text.trim() === "" && !d.streaming() && d.now() - lastActivity >= IDLE_MS;
   };
   const isFreshLaunch = () => !interacted && d.now() < FRESH_LAUNCH_MS;
 
@@ -379,4 +382,9 @@ export function importWithRecovery<T>(load: () => Promise<T>): Promise<T> {
     (current ?? createUpdater()).onChunkError(err);
     throw err;
   });
+}
+
+/** Mouse/trackpad primary pointer: the composer is autofocused there. */
+function finePointer(): boolean {
+  return typeof matchMedia === "function" && matchMedia("(hover: hover) and (pointer: fine)").matches;
 }

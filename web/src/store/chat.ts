@@ -16,6 +16,33 @@ export const status: Signal<Map<string, string>> = signal(new Map());
 
 export const agents: Signal<Map<string, Agent>> = signal(new Map());
 
+/**
+ * Agents we're waiting on for a reply, with the time the user sent. Set when
+ * this device sends; cleared when the agent's reply starts or after a timeout.
+ * Drives the typing indicator before Hermes has said anything.
+ */
+export const awaitingReply: Signal<Map<string, number>> = signal(new Map());
+export const AWAIT_TIMEOUT_MS = 90_000;
+
+/** Ids of messages that should animate in when first shown (sent from here). */
+export const freshIds: Set<string> = new Set();
+
+export function markAwaiting(agentId: string, now = Date.now()): void {
+  const next = new Map(awaitingReply.value);
+  next.set(agentId, now);
+  awaitingReply.value = next;
+  setTimeout(() => {
+    if (awaitingReply.value.get(agentId) === now) clearAwaiting(agentId);
+  }, AWAIT_TIMEOUT_MS);
+}
+
+export function clearAwaiting(agentId: string): void {
+  if (!awaitingReply.value.has(agentId)) return;
+  const next = new Map(awaitingReply.value);
+  next.delete(agentId);
+  awaitingReply.value = next;
+}
+
 export type ConnectionState = "connecting" | "online" | "offline";
 /** Sync connection state, for the "will send when online" hint. */
 export const connection: Signal<ConnectionState> = signal("connecting");
@@ -24,6 +51,8 @@ export const connection: Signal<ConnectionState> = signal("connecting");
 export function resetChat(): void {
   messages.value = new Map();
   liveText.clear();
+  freshIds.clear();
+  awaitingReply.value = new Map();
   status.value = new Map();
   agents.value = new Map();
   connection.value = "connecting";
@@ -86,6 +115,7 @@ export function upsert(msg: Message): void {
   insertSorted(list, msg);
   setList(msg.agentId, list);
   syncLive(msg);
+  if (msg.role === "agent") clearAwaiting(msg.agentId);
 }
 
 /** Removes a message by id (e.g. an optimistic copy superseded by an ack). */

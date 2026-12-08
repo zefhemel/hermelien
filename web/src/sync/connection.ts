@@ -20,6 +20,8 @@ import {
 } from "../store/db";
 import {
   applyLive,
+  freshIds,
+  markAwaiting,
   connection as connectionState,
   hydrate,
   messages,
@@ -262,7 +264,9 @@ export function connect(opts: ConnectOptions): Connection {
         state: "sending",
         createdAt: new Date().toISOString(),
       };
+      freshIds.add(clientId);
       upsert(msg);
+      markAwaiting(agentId);
       enqueue(async () => {
         await putOutbox(db, msg);
         const s = ws;
