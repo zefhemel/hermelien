@@ -31,6 +31,12 @@ type Event struct {
 	AdmissionID string
 	// Payload is the event's raw payload.
 	Payload json.RawMessage
+	// Generation is the turn's execution_generation (0 when the event has none).
+	Generation int64
+	// Prompts lists every open prompt (KindOpenPrompts only).
+	Prompts []OpenPrompt
+	// Request is the server request to show (KindServerRequest only).
+	Request OpenPrompt
 }
 
 // RawMessage is one chat bubble of the Bot Chat transcript.
@@ -87,6 +93,11 @@ type Agent struct {
 	pages      map[string]string
 	recovers   []time.Time
 
+	// What Hermes asked, for answering (prompts.go).
+	multi       map[string]bool // question → multi-select
+	cancelled   map[string]bool // settled server request ids
+	cancelOrder []string
+
 	// Stream position; only touched by the Run goroutine.
 	epoch    string
 	lastSeq  int64
@@ -110,6 +121,8 @@ func NewAgent(id string, dial func(ctx context.Context, mode AttachMode) (*Conn,
 		ready:            make(chan struct{}),
 		curChanged:       make(chan struct{}),
 		pages:            map[string]string{},
+		multi:            map[string]bool{},
+		cancelled:        map[string]bool{},
 	}
 }
 
@@ -212,7 +225,26 @@ func (a *Agent) serve(ctx context.Context, c *Conn) bool {
 
 	go a.heartbeat(connCtx, c, closeConn)
 
-	for f := range c.Notifications() {
+	// Server requests are drained alongside notifications: they are never
+	// answered here, only reported (prompts.go).
+	notifs, sreqs := c.Notifications(), c.ServerRequests()
+	for notifs != nil {
+		var f Frame
+		var ok bool
+		select {
+		case f, ok = <-notifs:
+			if !ok {
+				notifs = nil
+				continue
+			}
+		case f, ok = <-sreqs:
+			if !ok {
+				sreqs = nil
+			} else {
+				a.serverRequest(connCtx, f)
+			}
+			continue
+		}
 		if f.Method != "event" || f.SessionID == "" || f.SessionID != a.BotChatID() {
 			continue // gateway.ready, global sessions.changed, other sessions
 		}
@@ -224,7 +256,7 @@ func (a *Agent) serve(ctx context.Context, c *Conn) bool {
 			time.Since(a.lastFill) > time.Second {
 			// A hole in the live stream: fill it from the replay ring first.
 			a.lastFill = time.Now()
-			if err := a.replay(connCtx, c); err != nil && connCtx.Err() == nil {
+			if err := a.replay(connCtx, c, true); err != nil && connCtx.Err() == nil {
 				a.log.Warn("hermes replay to fill a gap failed", "err", err)
 			}
 		}
@@ -263,7 +295,7 @@ func (a *Agent) heartbeat(ctx context.Context, c *Conn, closeConn func()) {
 // was missed and opens (resumes) the Bot Chat on c.
 func (a *Agent) setup(ctx context.Context, c *Conn) error {
 	if err := c.Call(ctx, "client.capabilities", clientCapabilitiesParams{
-		ServerRequests: false,
+		ServerRequests: true,
 		Client:         clientInfo{Name: "hermelien", Version: "0.1.0", Kind: "webapp"},
 	}, nil); err != nil {
 		var rpcErr *RPCError
@@ -289,7 +321,7 @@ func (a *Agent) setup(ctx context.Context, c *Conn) error {
 	// Replay before resuming: the authority treats events.since followed by
 	// resume as a reconnect.
 	if a.epoch != "" {
-		if err := a.replay(ctx, c); err != nil {
+		if err := a.replay(ctx, c, false); err != nil {
 			var rpcErr *RPCError
 			if !errors.As(err, &rpcErr) {
 				return err
@@ -312,10 +344,18 @@ func (a *Agent) setup(ctx context.Context, c *Conn) error {
 		// Events landed between events.since and resume; we are subscribed
 		// now, so a second replay closes the window (live duplicates are
 		// dropped by cursor).
-		if err := a.replay(ctx, c); err != nil {
+		if err := a.replay(ctx, c, false); err != nil {
 			return err
 		}
 	}
+
+	// What is open now, after the replay: the resume snapshot is
+	// authoritative.
+	open := res.openPrompts(id)
+	for _, p := range open {
+		a.rememberQuestions(p)
+	}
+	a.emit(ctx, Event{AgentID: a.id, Kind: KindOpenPrompts, Generation: jsonInt(res.ExecutionGeneration), Prompts: open})
 	return nil
 }
 
@@ -356,8 +396,9 @@ func ensureBotChat(ctx context.Context, c *Conn) (string, error) {
 }
 
 // replay delivers the Bot Chat's events after our cursor via
-// session.events.since.
-func (a *Agent) replay(ctx context.Context, c *Conn) error {
+// session.events.since. A gap fill (no resume follows) also reports the
+// open server requests it lists; on (re)connect the resume reports them.
+func (a *Agent) replay(ctx context.Context, c *Conn, gapFill bool) error {
 	for i := 0; i < 1000; i++ {
 		var res eventsSinceResult
 		if err := c.Call(ctx, "session.events.since", eventsSinceParams{
@@ -374,6 +415,18 @@ func (a *Agent) replay(ctx context.Context, c *Conn) error {
 			if a.deliver(ctx, ev) {
 				progressed = true
 			}
+		}
+		if gapFill {
+			for _, or := range res.OpenRequests {
+				if sid := sessionIDOf(or.Params); (sid != "" && sid != a.BotChatID()) || a.wasCancelled(or.ID) {
+					continue
+				}
+				if p, ok := promptFromRequest(or.ID, or.Method, or.Params); ok {
+					a.rememberQuestions(p)
+					a.emit(ctx, Event{AgentID: a.id, Kind: KindServerRequest, Request: p})
+				}
+			}
+			gapFill = false // once per gap
 		}
 		if !res.Truncated || !progressed {
 			return nil
@@ -395,6 +448,7 @@ func (a *Agent) deliver(ctx context.Context, ev sessionEvent) bool {
 	if ev.Type == "" || (ev.SessionID != "" && ev.SessionID != a.BotChatID()) {
 		return false
 	}
+	a.noteControl(ev)
 	cursor := ""
 	if ev.Seq > 0 {
 		if ev.ReplayEpoch != "" && a.epoch != "" && ev.ReplayEpoch != a.epoch {
@@ -411,7 +465,7 @@ func (a *Agent) deliver(ctx context.Context, ev sessionEvent) bool {
 		a.lastSeq = ev.Seq
 		cursor = a.epoch + ":" + strconv.FormatInt(ev.Seq, 10)
 	}
-	a.emit(ctx, Event{AgentID: a.id, Kind: ev.Type, Cursor: cursor, AdmissionID: ev.AdmissionID, Payload: ev.Payload})
+	a.emit(ctx, Event{AgentID: a.id, Kind: ev.Type, Cursor: cursor, AdmissionID: ev.AdmissionID, Payload: ev.Payload, Generation: ev.generation()})
 	return true
 }
 

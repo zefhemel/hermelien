@@ -60,6 +60,11 @@ type sessionResumeResult struct {
 	LastSequence    int64  `json:"last_sequence"`
 	ReplayEpoch     string `json:"replay_epoch"`
 	Running         bool   `json:"running"`
+
+	ExecutionGeneration json.RawMessage   `json:"execution_generation"`
+	Prompts             []json.RawMessage `json:"prompts"`       // open controls, shaped like their events' payloads
+	OpenRequests        []openRequest     `json:"open_requests"` // open server requests
+	PendingConnection   json.RawMessage   `json:"pending_connection"`
 }
 
 type eventsSinceParams struct {
@@ -76,6 +81,7 @@ type eventsSinceResult struct {
 	ReplayEpoch      string         `json:"replay_epoch"`
 	Truncated        bool           `json:"truncated"`
 	SnapshotRequired bool           `json:"snapshot_required"`
+	OpenRequests     []openRequest  `json:"open_requests"`
 }
 
 func (r eventsSinceResult) epoch() string {
@@ -101,6 +107,23 @@ type sessionEvent struct {
 	ReplayEpoch string          `json:"replay_epoch"`
 	AdmissionID string          `json:"admission_id"`
 	Payload     json.RawMessage `json:"payload"`
+	// ExecutionGeneration is the turn's generation (a number, or null).
+	ExecutionGeneration json.RawMessage `json:"execution_generation"`
+}
+
+// generation is the event's execution_generation, from its params or, when
+// absent there, its payload.
+func (e sessionEvent) generation() int64 {
+	if g := jsonInt(e.ExecutionGeneration); g != 0 {
+		return g
+	}
+	var pl struct {
+		ExecutionGeneration json.RawMessage `json:"execution_generation"`
+	}
+	if json.Unmarshal(e.Payload, &pl) != nil {
+		return 0
+	}
+	return jsonInt(pl.ExecutionGeneration)
 }
 
 type promptSubmitParams struct {
@@ -146,4 +169,37 @@ type profilesListResult struct {
 		DisplayName string                     `json:"display_name"`
 		UIMeta      map[string]json.RawMessage `json:"ui_meta"`
 	} `json:"profiles"`
+}
+
+// Answers to prompts: exactly the keys the authority accepts.
+
+type approvalRespondParams struct {
+	SessionID           string `json:"session_id"`
+	ExecutionGeneration int64  `json:"execution_generation"`
+	PromptID            string `json:"prompt_id"`
+	Choice              string `json:"choice"`
+}
+
+type clarifyRespondParams struct {
+	SessionID           string `json:"session_id"`
+	ExecutionGeneration int64  `json:"execution_generation"`
+	PromptID            string `json:"prompt_id"`
+	Answer              string `json:"answer"`
+}
+
+type promptResponseResult struct {
+	Status   string `json:"status"`
+	PromptID string `json:"prompt_id"`
+}
+
+// clarifyLockParams carries no session_id: the contract refuses unknown keys.
+type clarifyLockParams struct {
+	RequestID  string `json:"request_id"`
+	QuestionID string `json:"question_id"`
+	Answer     string `json:"answer"`
+}
+
+type clarifyLockResult struct {
+	Status    string   `json:"status"`
+	Remaining []string `json:"remaining"`
 }

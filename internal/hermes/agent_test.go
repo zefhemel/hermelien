@@ -275,7 +275,7 @@ func TestAgentSubmitStreamsEvents(t *testing.T) {
 		if e.AgentID != "default" {
 			t.Errorf("event %d AgentID = %q", i, e.AgentID)
 		}
-		if e.Cursor == "" {
+		if e.Cursor == "" && e.Kind != hermes.KindOpenPrompts {
 			t.Errorf("event %d (%s) has no cursor", i, e.Kind)
 		}
 	}
@@ -342,6 +342,9 @@ func TestAgentReconnectReplaysWithoutDuplicates(t *testing.T) {
 	}
 	var gotCursors []string
 	for _, e := range got {
+		if e.Kind == hermes.KindOpenPrompts {
+			continue // synthetic, after each resume
+		}
 		gotCursors = append(gotCursors, e.Cursor)
 	}
 	if strings.Join(gotCursors, " ") != strings.Join(want, " ") {
@@ -375,10 +378,16 @@ func TestAgentReconnectReplaysWithoutDuplicates(t *testing.T) {
 		t.Errorf("request order = %s", joined)
 	}
 	// No further events (and nothing duplicated) after the replay settles.
-	select {
-	case e := <-a.Events():
-		t.Errorf("unexpected extra event %s %s", e.Kind, e.Cursor)
-	case <-time.After(300 * time.Millisecond):
+	for quiet := time.After(300 * time.Millisecond); ; {
+		select {
+		case e := <-a.Events():
+			if e.Kind != hermes.KindOpenPrompts {
+				t.Errorf("unexpected extra event %s %s", e.Kind, e.Cursor)
+			}
+			continue
+		case <-quiet:
+		}
+		break
 	}
 }
 
