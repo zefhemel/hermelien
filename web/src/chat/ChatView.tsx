@@ -155,7 +155,7 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
         onPinnedChange={(p) => (pinned.current = p)}
       />
       {/* In the composer's flow: the list gives it room, as when the composer grows. */}
-      {cards && <cards.UpNextTray key={agentId} agentId={agentId} online={connection.value === "online"} />}
+      {cards && <cards.ComposerTop key={agentId} agentId={agentId} agentName={look.title} online={connection.value === "online"} />}
       <Composer onSend={onSend} initialText={initialDraft} onDraft={onDraft} fieldRef={field} />
       {editing && cards && (
         <cards.BotSheet

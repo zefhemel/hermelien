@@ -380,4 +380,79 @@ a.ref-chip {
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
   text-underline-offset: 2px;
+/* The notifications offer above the composer (src/push/PushBanner.tsx), in
+   the up next tray's place and style. */
+.push-offer {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 8px;
+  padding: 8px calc(10px + var(--safe-right)) 0 calc(10px + var(--safe-left));
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+.push-offer + .upnext,
+.push-offer + .composer {
+  border-top: 0;
+}
+.push-offer-text {
+  flex: 1 1 14em;
+  margin: 0;
+  padding-left: 6px;
+  font-size: 14px;
+  line-height: 1.3;
+}
+.push-offer-actions {
+  display: flex;
+  gap: 4px;
+}
+/* The bot sheet's notifications row (src/push/NotificationsRow.tsx). */
+.push-row-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.push-switch {
+  flex: none;
+  position: relative;
+  width: 46px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 14px;
+  background: var(--line);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.push-switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+  transition: transform 0.15s;
+}
+.push-switch[aria-checked="true"] {
+  background: var(--accent);
+}
+.push-switch[aria-checked="true"]::after {
+  transform: translateX(18px);
+  background: var(--accent-ink);
+}
+.push-switch:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+@media (prefers-reduced-motion: reduce) {
+  .push-switch,
+  .push-switch::after {
+    transition: none;
+  }
 }

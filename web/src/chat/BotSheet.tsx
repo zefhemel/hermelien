@@ -1,9 +1,11 @@
 // The bot's settings, in a sheet that slides up when you tap its face or name:
 // name, look (shape, color or a photo) and personality (a short description
 // and its persona, SOUL.md). Saving writes them to the bot in Hermes. It is a
-// Sheet with Cancel and Save in its head.
+// Sheet with Cancel and Save in its head. Below them, this device's
+// notifications switch, then Log out.
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { NotificationsRow } from "../push/NotificationsRow";
 import { BotFace, SHAPES } from "./Header";
 import {
   getBotSettings,
@@ -262,6 +264,8 @@ export function BotSheet({ agentId, look, online, onClose, onLogout, api = DEFAU
         />
         <span class="field-hint">Used from the next message on. Saved to the bot's SOUL.md in Hermes.</span>
       </label>
+
+      <NotificationsRow />
 
       {!online && <p class="sheet-note">You're offline. Changes can be saved once you're back.</p>}
       {error && (

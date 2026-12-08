@@ -36,7 +36,8 @@ export function pushSupport(env: PushEnv = globalThis as unknown as PushEnv): Pu
 /** This device's push support, for the UI; refreshed after enablePush/disablePush. */
 export const pushState = signal<PushSupport>(pushSupport());
 
-function isOff(): boolean {
+/** Whether push was turned off on this device. */
+export function isPushOff(): boolean {
   try {
     return localStorage.getItem(PUSH_OFF_KEY) !== null;
   } catch {
@@ -97,7 +98,7 @@ export async function disablePush(): Promise<void> {
  */
 export async function resyncPush(): Promise<void> {
   try {
-    if (pushSupport() !== "granted" || isOff()) return;
+    if (pushSupport() !== "granted" || isPushOff()) return;
     const reg = await navigator.serviceWorker.getRegistration();
     if (!reg) return;
     const sub = (await reg.pushManager.getSubscription()) ?? (await subscribe(reg));
