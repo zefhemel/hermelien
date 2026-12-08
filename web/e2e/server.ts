@@ -26,6 +26,8 @@ export interface ServerOptions {
   seed?: number;
   /** --qa (default true). */
   qa?: boolean;
+  /** --push-allow-endpoint: extra push endpoint URL prefixes (a fake push service). */
+  pushAllow?: string;
 }
 
 export interface RunningServer {
@@ -78,6 +80,7 @@ export async function startServer(o: ServerOptions = {}): Promise<RunningServer>
   ];
   if (o.qa !== false) args.push("--qa");
   if (o.seed) args.push(`--seed-messages=${o.seed}`);
+  if (o.pushAllow) args.push(`--push-allow-endpoint=${o.pushAllow}`);
   const child: ChildProcess = spawn(BIN, args, { stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
   child.stdout!.on("data", (b) => (out += b));
