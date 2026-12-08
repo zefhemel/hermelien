@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -38,79 +37,9 @@ const (
 	answerTimeout   = 30 * time.Second
 	taskTimeout     = 30 * time.Second
 	queueTimeout    = 30 * time.Second
-	answerMemory    = 1024 // answer clientIds remembered for repeats
 	maxSteerText    = 8 << 10
 	refreshAfterAct = 2 * time.Second // a stop is followed by a refresh this soon
 )
-
-// answerClaim is an answer frame's clientId: its ack result once known, and
-// the sessions waiting for it while it is in flight.
-type answerClaim struct {
-	result  string     // "" while in flight
-	note    string     // error copy sent after the ack ("" for none)
-	waiters []*session // sessions to tell the outcome
-}
-
-// claimAnswer decides what an answer frame with clientID does: handle it
-// (fresh), or not (a repeat). A repeat of a finished answer is acked again
-// with its result here; a repeat of one still in flight (say, resent on a new
-// connection after the old one dropped) is told the outcome when it lands.
-func (s *Server) claimAnswer(sess *session, clientID string) (fresh bool) {
-	s.answersMu.Lock()
-	defer s.answersMu.Unlock()
-	if c, seen := s.answers[clientID]; seen {
-		if c.result != "" {
-			sess.enqueue(protocol.AckFrame{ClientID: clientID, Result: c.result})
-			if c.note != "" {
-				sess.enqueue(protocol.ErrorFrame{ClientID: clientID, Message: c.note})
-			}
-		} else if !slices.Contains(c.waiters, sess) {
-			c.waiters = append(c.waiters, sess)
-		}
-		return false
-	}
-	s.answers[clientID] = &answerClaim{waiters: []*session{sess}}
-	s.answerIDs = append(s.answerIDs, clientID)
-	for len(s.answerIDs) > answerMemory {
-		delete(s.answers, s.answerIDs[0])
-		s.answerIDs = s.answerIDs[1:]
-	}
-	return true
-}
-
-// finishAnswerClaim records an answer's ack result and acks every waiting
-// session; result "" means it failed: the waiters get errMsg and the
-// clientId is forgotten, so a retry is handled afresh.
-func (s *Server) finishAnswerClaim(clientID, result, errMsg string) {
-	s.finishClaim(clientID, result, "", errMsg)
-}
-
-// finishClaim is finishAnswerClaim with a note: error copy every waiter (and
-// later repeat) gets after the ack, for a result that is a refusal.
-func (s *Server) finishClaim(clientID, result, note, errMsg string) {
-	s.answersMu.Lock()
-	c := s.answers[clientID]
-	var waiters []*session
-	if c != nil {
-		waiters, c.waiters = c.waiters, nil
-		if result == "" {
-			delete(s.answers, clientID)
-		} else {
-			c.result, c.note = result, note
-		}
-	}
-	s.answersMu.Unlock()
-	for _, w := range waiters {
-		if result == "" {
-			w.enqueue(protocol.ErrorFrame{ClientID: clientID, Message: errMsg})
-			continue
-		}
-		w.enqueue(protocol.AckFrame{ClientID: clientID, Result: result})
-		if note != "" {
-			w.enqueue(protocol.ErrorFrame{ClientID: clientID, Message: note})
-		}
-	}
-}
 
 // handleAnswer answers a prompt. A prompt that is not open (or is being
 // answered already) is acked as already resolved without calling Hermes;
@@ -122,48 +51,41 @@ func (s *Server) handleAnswer(sess *session, f protocol.AnswerFrame) {
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyBadAnswer})
 		return
 	}
-	a := s.agents[f.AgentID]
-	if a == nil {
-		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyNoAgent})
+	a, ok := s.lookup(sess, f.ClientID, f.AgentID)
+	if !ok {
 		return
 	}
-	if !s.claimAnswer(sess, f.ClientID) {
+	if !s.answers.claim(sess, f.ClientID) {
 		return
 	}
 	ans, err := a.tr.BeginAnswer(f.PromptID, f.Choice, f.Answers)
 	switch {
 	case errors.Is(err, translate.ErrPromptClosed):
-		s.finishAnswerClaim(f.ClientID, protocol.ResultAlreadyResolved, "")
+		s.answers.succeed(f.ClientID, protocol.ResultAlreadyResolved, "")
 		return
 	case errors.Is(err, translate.ErrPromptUnavailable):
-		s.finishAnswerClaim(f.ClientID, "", errCopyAnswer)
+		s.answers.fail(f.ClientID, errCopyAnswer)
 		return
 	case err != nil:
-		s.finishAnswerClaim(f.ClientID, "", errCopyBadAnswer)
+		s.answers.fail(f.ClientID, errCopyBadAnswer)
 		return
 	}
 
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		ctx, cancel := context.WithTimeout(s.ctx, answerTimeout)
+	s.goHermes(answerTimeout, "answer", func(ctx context.Context) error {
 		res, err := a.port.Answer(ctx, ans)
-		cancel()
 		if err != nil {
 			a.commit(s, func(tr *translate.Translator) []protocol.Event { return tr.AbortAnswer(f.PromptID) })
-			if s.ctx.Err() == nil {
-				s.log.Warn("hermes answer failed", "agent", f.AgentID, "err", err)
-			}
-			s.finishAnswerClaim(f.ClientID, "", errCopyAnswer)
-			return
+			s.answers.fail(f.ClientID, errCopyAnswer)
+			return err
 		}
 		var events []protocol.Event
 		a.commit(s, func(tr *translate.Translator) []protocol.Event {
 			events = tr.FinishAnswer(f.PromptID, res)
 			return events
 		})
-		s.finishAnswerClaim(f.ClientID, ackResult(f.PromptID, events, res), "")
-	}()
+		s.answers.succeed(f.ClientID, ackResult(f.PromptID, events, res), "")
+		return nil
+	})
 }
 
 // ackResult is what an answer's ack says: the prompt's journaled state
@@ -212,9 +134,8 @@ func (s *Server) handleTaskAction(sess *session, f protocol.TaskActionFrame) {
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyBadTask})
 		return
 	}
-	a := s.agents[f.AgentID]
-	if a == nil {
-		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyNoAgent})
+	a, ok := s.lookup(sess, f.ClientID, f.AgentID)
+	if !ok {
 		return
 	}
 	target, ok := a.tr.TaskTarget(f.TaskID)
@@ -232,11 +153,7 @@ func (s *Server) handleTaskAction(sess *session, f protocol.TaskActionFrame) {
 		return
 	}
 
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		ctx, cancel := context.WithTimeout(s.ctx, taskTimeout)
-		defer cancel()
+	s.goHermes(taskTimeout, "task action", func(ctx context.Context) error {
 		var err error
 		rejected := false
 		switch {
@@ -257,9 +174,6 @@ func (s *Server) handleTaskAction(sess *session, f protocol.TaskActionFrame) {
 		case rejected:
 			sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyNoSteer})
 		case err != nil:
-			if s.ctx.Err() == nil {
-				s.log.Warn("hermes task action failed", "agent", f.AgentID, "action", f.Action, "err", err)
-			}
 			sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyTaskAction})
 		default:
 			sess.enqueue(protocol.AckFrame{ClientID: f.ClientID})
@@ -270,7 +184,8 @@ func (s *Server) handleTaskAction(sess *session, f protocol.TaskActionFrame) {
 				}
 			}
 		}
-	}()
+		return err
+	})
 }
 
 // handleQueueAction cancels or steers a message waiting in Hermes's queue.
@@ -287,33 +202,28 @@ func (s *Server) handleQueueAction(sess *session, f protocol.QueueActionFrame) {
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyBadTask})
 		return
 	}
-	a := s.agents[f.AgentID]
-	if a == nil {
-		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyNoAgent})
+	a, ok := s.lookup(sess, f.ClientID, f.AgentID)
+	if !ok {
 		return
 	}
-	if !s.claimAnswer(sess, f.ClientID) {
+	if !s.answers.claim(sess, f.ClientID) {
 		return
 	}
 	admission := a.tr.AdmissionFor(f.MessageID)
 	msg, known := s.idx.userMessage(f.MessageID)
 	switch {
 	case admission == "" || !known || msg.AgentID != f.AgentID:
-		s.finishAnswerClaim(f.ClientID, "", errCopyBadTask)
+		s.answers.fail(f.ClientID, errCopyBadTask)
 		return
 	case msg.State == protocol.StateComplete || msg.State == protocol.StateSteering:
-		s.finishAnswerClaim(f.ClientID, "", errCopyStarted)
+		s.answers.fail(f.ClientID, errCopyStarted)
 		return
 	case msg.State != protocol.StateQueued:
-		s.finishAnswerClaim(f.ClientID, "", errCopyTaskGone)
+		s.answers.fail(f.ClientID, errCopyTaskGone)
 		return
 	}
 
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		ctx, cancel := context.WithTimeout(s.ctx, queueTimeout)
-		defer cancel()
+	s.goHermes(queueTimeout, "queue action", func(ctx context.Context) error {
 		var res hermes.QueueResult
 		var err error
 		state := protocol.StateCancelled
@@ -325,21 +235,19 @@ func (s *Server) handleQueueAction(sess *session, f protocol.QueueActionFrame) {
 		}
 		switch {
 		case err != nil:
-			if s.ctx.Err() == nil {
-				s.log.Warn("hermes queue action failed", "agent", f.AgentID, "action", f.Action, "err", err)
-			}
-			s.finishAnswerClaim(f.ClientID, "", errCopyTaskAction)
+			s.answers.fail(f.ClientID, errCopyTaskAction)
 		case res == hermes.QueueDone:
 			s.leaveQueue(a, f.MessageID, state)
-			s.finishAnswerClaim(f.ClientID, protocol.ResultDone, "")
+			s.answers.succeed(f.ClientID, protocol.ResultDone, "")
 		case res == hermes.QueueStarted:
-			s.finishClaim(f.ClientID, protocol.ResultStarted, errCopyStarted, "")
+			s.answers.succeed(f.ClientID, protocol.ResultStarted, errCopyStarted)
 		case res == hermes.QueueGone:
-			s.finishAnswerClaim(f.ClientID, protocol.ResultGone, "")
+			s.answers.succeed(f.ClientID, protocol.ResultGone, "")
 		default:
-			s.finishClaim(f.ClientID, protocol.ResultUnavailable, errCopyQueueBusy, "")
+			s.answers.succeed(f.ClientID, protocol.ResultUnavailable, errCopyQueueBusy)
 		}
-	}()
+		return err
+	})
 }
 
 // leaveQueue journals user message id, while it is still queued, in state:

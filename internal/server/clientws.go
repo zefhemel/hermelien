@@ -246,18 +246,14 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 	sess.enqueue(protocol.AckFrame{ClientID: f.ClientID, MessageID: msgID})
 
 	queued := msg.State == protocol.StateQueued
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		ctx, cancel := context.WithTimeout(s.ctx, submitTimeout)
-		defer cancel()
+	s.goHermes(submitTimeout, "submit", func(ctx context.Context) error {
 		res, err := a.port.Submit(ctx, f.Text, f.ClientID)
 		if err == nil {
 			if queued && !res.Queued {
 				s.leaveQueue(a, msgID, protocol.StateComplete)
 			}
 			s.idx.finishSend(f.ClientID, sendDone)
-			return
+			return nil
 		}
 		// Failed, or the server is shutting down before Hermes took it: it
 		// must not stay "sent". Journaled failed, the user can retry it (also
@@ -265,9 +261,6 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 		// Hermes admits a submission_id once, so it never runs twice. The
 		// message is failed as it is journaled now: the translator may have
 		// changed it since it was sent.
-		if s.ctx.Err() == nil {
-			s.log.Warn("hermes submit failed", "agent", f.AgentID, "err", err)
-		}
 		a.commit(s, func(*translate.Translator) []protocol.Event {
 			m, ok := s.idx.userMessage(msgID)
 			if !ok {
@@ -278,7 +271,8 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 		})
 		s.idx.finishSend(f.ClientID, sendFailed)
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyUnreachable})
-	}()
+		return err
+	})
 }
 
 // sendNotJournaled forgets the claim of a send the journal did not take and
