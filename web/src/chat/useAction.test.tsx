@@ -86,6 +86,26 @@ describe("useAction", () => {
     expect(shown()).toBe("-|-");
   });
 
+  it("keeps an older action pending when a newer one settles first", async () => {
+    mount();
+    const first = deferred();
+    const second = deferred();
+    act(() => {
+      void action.run("save", () => first.promise, "Nope.");
+      void action.run("picture", () => second.promise, "Nope.");
+    });
+    expect(shown()).toBe("picture|-");
+    expect(action.isPending("save")).toBe(true);
+    expect(action.isPending("picture")).toBe(true);
+    await act(async () => second.resolve());
+    expect(shown()).toBe("save|-");
+    expect(action.isPending("save")).toBe(true);
+    expect(action.isPending("picture")).toBe(false);
+    await act(async () => first.resolve());
+    expect(shown()).toBe("-|-");
+    expect(action.isPending("save")).toBe(false);
+  });
+
   it("does nothing after unmount", async () => {
     mount();
     const d = deferred();

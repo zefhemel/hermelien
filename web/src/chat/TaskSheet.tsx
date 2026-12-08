@@ -33,8 +33,8 @@ export function TaskSheet({ task, onClose, online, onAction }: TaskSheetProps) {
   const [stopping, setStopping] = useState(false);
   const [draft, setDraft] = useState("");
   const [sent, setSent] = useState(false);
-  const { pending, error, run } = useAction();
-  const sending = pending === "steer";
+  const { isPending, error, run } = useAction();
+  const sending = isPending("steer");
 
   // "Stopping…" stays once the stop is accepted, until the task ends.
   const stop = () => {

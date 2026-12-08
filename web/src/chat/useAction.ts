@@ -1,4 +1,4 @@
-// A button's request to the server: which one is in flight and why the last
+// A button's request to the server: which ones are in flight and why the last
 // one failed, in the copy the user sees (copy.ts). Safe to settle after the
 // component has gone: nothing is set then.
 
@@ -6,8 +6,10 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { errorCopy } from "./copy";
 
 export interface Action {
-  /** The key of the action in flight, if any. */
+  /** The key of the newest action still in flight, if any. */
   pending: string | null;
+  /** Whether an action under key is in flight, whatever started after it. */
+  isPending(key: string): boolean;
   /** Why the last action failed, until the next one starts. */
   error: string | null;
   /** Runs fn under key; a failure shows errorCopy(e, fallback). Never rejects. */
@@ -15,7 +17,8 @@ export interface Action {
 }
 
 export function useAction(): Action {
-  const [pending, setPending] = useState<string | null>(null);
+  // In start order; each run has its own entry, so settling one leaves the rest.
+  const [flying, setFlying] = useState<readonly { key: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(true);
   useEffect(
@@ -29,10 +32,10 @@ export function useAction(): Action {
   // hand-written handlers it replaces did.
   const run = (key: string, fn: () => Promise<unknown>, fallback: string): Promise<void> => {
     if (!mounted.current) return Promise.resolve();
-    setPending(key);
+    const entry = { key };
+    setFlying((f) => [...f, entry]);
     setError(null);
-    // A newer action keeps its own pending key.
-    const settle = () => setPending((p) => (p === key ? null : p));
+    const settle = () => setFlying((f) => f.filter((x) => x !== entry));
     return fn().then(
       () => {
         if (mounted.current) settle();
@@ -44,5 +47,7 @@ export function useAction(): Action {
       },
     );
   };
-  return { pending, error, run };
+  const pending = flying.length > 0 ? flying[flying.length - 1].key : null;
+  const isPending = (key: string) => flying.some((x) => x.key === key);
+  return { pending, isPending, error, run };
 }

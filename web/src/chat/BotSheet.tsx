@@ -80,8 +80,8 @@ export function BotSheet({ agentId, look, online, onClose, onLogout, api = DEFAU
   const [picture, setPicture] = useState<PictureEdit>({ kind: "keep" });
   // Saved and closing: the button stays "Saving…" while the sheet slides away.
   const [finished, setFinished] = useState(false);
-  const { pending, error, run } = useAction();
-  const busy = pending === "save" || finished;
+  const { isPending, error, run } = useAction();
+  const busy = isPending("save") || finished;
   const file = useRef<HTMLInputElement>(null);
 
   useEffect(() => {

@@ -105,6 +105,31 @@ describe("BotSheet", () => {
   });
 });
 
+describe("BotSheet save in flight", () => {
+  it("stays Saving… while a photo is picked during the save", async () => {
+    const { api } = setup();
+    let finishSave!: () => void;
+    api.update.mockImplementationOnce(
+      (_id: string, u: object) => new Promise((res) => (finishSave = () => res({ ...settings, ...u }))),
+    );
+    await flush();
+    type(input('input[type="text"]'), "X");
+    act(() => saveBtn().click());
+    expect(saveBtn().textContent).toBe("Saving…");
+    const photo = input('input[type="file"]');
+    Object.defineProperty(photo, "files", { value: [new Blob(["png"], { type: "image/png" })], configurable: true });
+    await act(async () => {
+      photo.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    expect(api.prepare).toHaveBeenCalled();
+    expect(saveBtn().textContent).toBe("Saving…");
+    expect(saveBtn().disabled).toBe(true);
+    await act(async () => finishSave());
+    await flush();
+  });
+});
+
 describe("BotSheet Escape", () => {
   it("closes only the top sheet", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

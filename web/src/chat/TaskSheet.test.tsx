@@ -83,6 +83,31 @@ describe("TaskSheet", () => {
     expect(host.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("hurry");
   });
 
+  it("keeps a steer in flight sending when a stop starts and settles", async () => {
+    let finishSteer!: () => void;
+    const steering = new Promise<void>((res) => (finishSteer = res));
+    const onAction = vi.fn<(t: Task, a: TaskAction, text?: string) => Promise<void>>((_t, a) =>
+      a === "steer" ? steering : Promise.resolve(),
+    );
+    act(() => render(<TaskSheet task={task()} onClose={vi.fn()} online={true} onAction={onAction} />, host));
+    const field = host.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => {
+      field.value = "hurry";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(button("Send"));
+    expect(host.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(true);
+    await click(button("Stop"));
+    await click(host.querySelector(".task-confirm .is-danger") ?? undefined);
+    expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ id: "t:sa1" }), "stop");
+    // The steer is still out: the field and Send stay disabled, the spinner stays.
+    expect(host.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(true);
+    expect(button("Send")?.disabled).toBe(true);
+    expect(host.querySelector(".task-steer .prompt-spinner")).not.toBeNull();
+    await act(async () => finishSteer());
+    expect(host.querySelector(".task-steer .prompt-spinner")).toBeNull();
+  });
+
   it("hides steer when not allowed", () => {
     show(task({ kind: "process", canSteer: false }));
     expect(host.querySelector("textarea")).toBeNull();
