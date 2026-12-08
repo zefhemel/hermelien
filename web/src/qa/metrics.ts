@@ -1,7 +1,8 @@
 // QA instrumentation ("measuring native feel instead of eyeballing it").
 //
-// Loaded only in QA builds (`?qa=1`, or a build made with VITE_QA=1) by a
-// dynamic import in main.tsx, so it never weighs on the first screen. It
+// Only in QA builds (made with VITE_QA=1), and loaded only when the app is
+// opened with `?qa=1`, by a dynamic import in main.tsx, so it never weighs on
+// the first screen and other builds leave it out. It
 // records samples, labels each with the current scenario, and every 500 ms
 // POSTs them to the Go server's /debug/metrics (run with --qa) as
 //   { scenario, ua, standalone, build, samples: [{ k, t, v, ... }] }
@@ -28,6 +29,11 @@
 //             list stays pinned to the bottom. (A scrollTop change that
 //             compensates a height change is not a jump; content moving
 //             under a still finger is.)
+//   mv        diagnostic, not summarized: per frame while content coasts
+//             after a drag or wheel (finger lifted, not pinned to the bottom),
+//             how far the anchor row moved (v = px), with the list's
+//             scrollTop (st) and its content's translate (tf). The momentum
+//             check that may record a jump reads the same motion.
 //   shift     layout shift value (PerformanceObserver "layout-shift", without
 //             recent input; Chromium only)
 //   longtask  long task duration (ms; Chromium only)
@@ -39,6 +45,9 @@
 //             Enter in the composer): event time to the frame after it.
 
 import { visualViewportStale } from "../chat/viewport";
+
+/** The events the QA listens to: window's, and the document's visibilitychange. */
+type QAEvents = WindowEventMap & Pick<DocumentEventMap, "visibilitychange">;
 
 export type SampleKind = "vv" | "gap" | "scrollY" | "jump" | "shift" | "longtask" | "frame" | "i2p" | "mv" | "dbg" | "pan" | "noroom";
 
@@ -117,10 +126,17 @@ export function startQA(opts: QAOptions): QAHandle {
   let stopped = false;
   let posting: Promise<void> = Promise.resolve();
   const cleanups: (() => void)[] = [];
-  const on = <T extends EventTarget>(target: T | null | undefined, type: string, fn: EventListener, o?: AddEventListenerOptions) => {
+  /** Listens on window, document or the visual viewport until stop(). */
+  const on = <K extends keyof QAEvents>(
+    target: EventTarget | null | undefined,
+    type: K,
+    fn: (e: QAEvents[K]) => void,
+    o?: AddEventListenerOptions,
+  ) => {
     if (!target) return;
-    target.addEventListener(type, fn, o);
-    cleanups.push(() => target.removeEventListener(type, fn, o));
+    const l = fn as EventListener;
+    target.addEventListener(type, l, o);
+    cleanups.push(() => target.removeEventListener(type, l, o));
   };
 
   const scenario = () => override ?? opts.scenario();
@@ -271,19 +287,19 @@ export function startQA(opts: QAOptions): QAHandle {
     for (const t of pendingMomentum) clearTimeout(t);
     pendingMomentum.clear();
   };
-  on(window, "wheel", (() => { dragged = true; user(); }) as EventListener, { passive: true, capture: true });
-  on(window, "touchstart", (() => { caught(); touching = true; dragged = false; newGesture = true; user(); }) as EventListener, { passive: true, capture: true });
-  on(window, "touchmove", (() => { dragged = true; user(); }) as EventListener, { passive: true, capture: true });
-  for (const type of ["touchend", "touchcancel"]) {
-    on(window, type, (() => { touching = false; user(); }) as EventListener, { passive: true, capture: true });
+  on(window, "wheel", () => { dragged = true; user(); }, { passive: true, capture: true });
+  on(window, "touchstart", () => { caught(); touching = true; dragged = false; newGesture = true; user(); }, { passive: true, capture: true });
+  on(window, "touchmove", () => { dragged = true; user(); }, { passive: true, capture: true });
+  for (const type of ["touchend", "touchcancel"] as const) {
+    on(window, type, () => { touching = false; user(); }, { passive: true, capture: true });
   }
   on(window, "pointerdown", user, { passive: true, capture: true });
   on(
     window,
     "keydown",
-    ((e: KeyboardEvent) => {
+    (e) => {
       if (!isEditable(e.target) || NAV_KEYS.has(e.key)) user();
-    }) as EventListener,
+    },
     { capture: true },
   );
   // Momentum scrolling keeps firing scroll events after the finger lifts:
@@ -291,9 +307,9 @@ export function startQA(opts: QAOptions): QAHandle {
   on(
     document,
     "scroll",
-    (() => {
+    () => {
       if (userActive()) user();
-    }) as EventListener,
+    },
     { passive: true, capture: true },
   );
 
@@ -301,10 +317,10 @@ export function startQA(opts: QAOptions): QAHandle {
   // When the app's send handler finished: a window listener in the bubble
   // phase runs after the send button's click handler (or the form's submit).
   let submitted = 0;
-  on(window, "submit", (() => { submitted = now(); }) as EventListener);
-  on(window, "click", ((e: MouseEvent) => {
+  on(window, "submit", () => { submitted = now(); });
+  on(window, "click", (e) => {
     if ((e.target as Element | null)?.closest?.("[data-composer] button")) submitted = now();
-  }) as EventListener);
+  });
   const measurePaint = (start: number, input: string) => {
     // Breakdown for diagnosis: q = event queued before dispatch, h = the
     // send handler done (tap only), raf = the frame callback.
@@ -320,16 +336,16 @@ export function startQA(opts: QAOptions): QAHandle {
   on(
     document,
     "click",
-    ((e: MouseEvent) => {
+    (e) => {
       const btn = (e.target as Element | null)?.closest?.("[data-composer] button");
       if (btn) measurePaint(e.timeStamp || now(), "tap");
-    }) as EventListener,
+    },
     { capture: true },
   );
   on(
     document,
     "keydown",
-    ((e: KeyboardEvent) => {
+    (e) => {
       if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
       const t = e.target as Element | null;
       if (t?.closest?.("[data-composer]")) {
@@ -341,7 +357,7 @@ export function startQA(opts: QAOptions): QAHandle {
           if (before.trim() !== "" && ta.value === "") measurePaint(start, "enter");
         });
       }
-    }) as EventListener,
+    },
     { capture: false },
   );
 
@@ -626,13 +642,13 @@ export function startQA(opts: QAOptions): QAHandle {
   };
   raf = requestAnimationFrame(frame);
   cleanups.push(() => cancelAnimationFrame(raf));
-  on(document, "focusin", (() => recordGeometry("focusin")) as EventListener);
-  on(document, "focusout", (() => recordGeometry("focusout")) as EventListener);
-  on(document, "visibilitychange", (() => {
+  on(document, "focusin", () => recordGeometry("focusin"));
+  on(document, "focusout", () => recordGeometry("focusout"));
+  on(document, "visibilitychange", () => {
     lastFrame = 0;
     if (document.visibilityState === "hidden") void flush();
-  }) as EventListener);
-  on(window, "pagehide", (() => void flush()) as EventListener);
+  });
+  on(window, "pagehide", () => void flush());
 
   let badgeEl: HTMLElement | null = null;
   const renderBadge = () => {

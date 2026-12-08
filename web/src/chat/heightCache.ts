@@ -3,9 +3,12 @@
 // first frame. Storage is injected (IndexedDB meta rows in the app, nothing in
 // tests).
 
+/** A height record's key: one per agent (see keyOf). */
+export type HeightKey = `heights:${string}`;
+
 export interface HeightStore {
-  get(key: string): Promise<Record<string, number> | undefined>;
-  set(key: string, value: Record<string, number>): Promise<void>;
+  get(key: HeightKey): Promise<Record<string, number> | undefined>;
+  set(key: HeightKey, value: Record<string, number>): Promise<void>;
 }
 
 /** Cap per agent and width, newest kept. */
@@ -22,7 +25,7 @@ export function setHeightStore(s: HeightStore | null): void {
 // must not leave a trail of per-pixel records behind.
 // Bump LAYOUT when bubble CSS changes, so heights measured under the old layout are dropped.
 const LAYOUT = 2;
-const keyOf = (agentId: string) => `heights:v${LAYOUT}:${agentId}`;
+const keyOf = (agentId: string): HeightKey => `heights:v${LAYOUT}:${agentId}`;
 const WIDTH_KEY = "__width";
 
 export async function loadHeights(agentId: string, width: number): Promise<Map<string, number>> {

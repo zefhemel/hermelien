@@ -25,10 +25,9 @@ export const composer = (page: Page) => page.locator("[data-composer] textarea")
 export const sendButton = (page: Page) => page.locator("[data-composer] button[type=submit]");
 export const bubbles = (page: Page) => page.locator("main.list .bubble");
 
-/** Waits until the sync connection is online (the hello/sync round trip done). */
+/** Waits until the sync connection is online (the hello/sync round trip done), as the header shows it. */
 export async function waitOnline(page: Page): Promise<void> {
-  await expect(page.locator(".status")).not.toHaveText(/Offline/);
-  await page.waitForFunction(() => !!window.__hermelien);
+  await expect(page.locator("[data-connection=online]")).toHaveCount(1);
 }
 
 /** Whether this engine registers service workers under Playwright. */

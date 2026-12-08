@@ -7,6 +7,7 @@
 import { useContext, useRef } from "preact/hooks";
 import type { Prompt, Task } from "../protocol";
 import { connection, prompts, tasks } from "../store/chat";
+import { timeOf } from "../time";
 import { answerPrompt } from "../sync/actions";
 import { ConnectionContext } from "./ConnectionContext";
 import { PromptCard } from "./PromptCard";
@@ -24,11 +25,6 @@ export interface ActivitySheetProps {
   onJump: (promptId: string) => void;
 }
 
-const ms = (t: string | undefined) => {
-  const v = t ? Date.parse(t) : NaN;
-  return Number.isFinite(v) ? v : 0;
-};
-
 export function ActivitySheet({ agentId, onClose, onOpenTask, onJump }: ActivitySheetProps) {
   const online = connection.value === "online";
   const conn = useContext(ConnectionContext);
@@ -43,8 +39,8 @@ export function ActivitySheet({ agentId, onClose, onOpenTask, onJump }: Activity
   const all = tasks(agentId).value;
   const running = all.filter(isLive);
   const finished = all
-    .filter((t) => !isLive(t) && now - ms(t.endedAt ?? t.startedAt) < FINISHED_MS)
-    .sort((a, b) => ms(b.endedAt ?? b.startedAt) - ms(a.endedAt ?? a.startedAt));
+    .filter((t) => !isLive(t) && now - timeOf(t.endedAt ?? t.startedAt) < FINISHED_MS)
+    .sort((a, b) => timeOf(b.endedAt ?? b.startedAt) - timeOf(a.endedAt ?? a.startedAt));
 
   const taskList = (list: Task[]) => (
     <ul class="activity-items">

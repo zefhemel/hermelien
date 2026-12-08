@@ -9,16 +9,17 @@ pnpm test       # vitest
 pnpm build      # type-check + production build into dist/ (with sw.js and version.json)
 pnpm size       # fails if the first screen's JS is over 50 KB gzipped
 pnpm icons      # regenerate public/icons/*.png
-pnpm build && pnpm e2e   # Playwright end-to-end tests (needs Go; see below)
+pnpm e2e       # Playwright end-to-end tests (needs Go; see below)
 ```
 
 ## End-to-end tests
 
 `pnpm e2e` (`playwright test`) runs `e2e/*.spec.ts` in Chromium, WebKit and
 Firefox, plus an iPhone 15 profile (`mobile-webkit`) for `keyboard.spec.ts`.
-Build `dist/` first. `e2e/global-setup.ts` builds the Go server into
-`e2e/.bin/`, builds the app three more times as `e2e/.builds/{a,b,c}`
-(`VITE_BUILD_ID=a|b|c`) for the update tests, and writes a 20k-character
+`e2e/global-setup.ts` builds the Go server into `e2e/.bin/`, builds the app
+as a QA build (`VITE_QA=1`, so `?qa=1` pages record metrics) into
+`e2e/.builds/qa`, which tests serve, three more times as `e2e/.builds/{a,b,c}`
+(`VITE_BUILD_ID=a|b|c`, also QA builds) for the update tests, and writes a 20k-character
 streaming recording to `e2e/.fixtures/`. Every test starts its own server
 (`e2e/server.ts`) with the fake Hermes gateway, a fresh journal and a free
 port, so tests never share state.

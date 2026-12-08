@@ -3,15 +3,16 @@
 //   with its own fake gateway and journal (server.ts);
 // - writes e2e/.fixtures/long20k.jsonl, the recorded long reply stretched to
 //   over 20k characters for the streaming perf test;
-// - builds the PWA three times (e2e/.builds/a, b, c; VITE_BUILD_ID=a/b/c) for
-//   update.spec.ts.
+// - builds the PWA as a QA build (VITE_QA=1, so `?qa=1` runs src/qa/metrics.ts):
+//   e2e/.builds/qa, which tests serve by default, and three times more
+//   (e2e/.builds/a, b, c; VITE_BUILD_ID=a/b/c) for update.spec.ts.
 //
-// web/dist itself is not built here: run `pnpm build` first.
+// web/dist (a production build, without the QA chunk) is not used.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { BIN, BUILDS, FIXTURES, RECORDINGS, WEB } from "./server";
+import { BIN, BUILDS, FIXTURES, QA_BUILD, RECORDINGS, WEB } from "./server";
 
 export const UPDATE_BUILDS = ["a", "b", "c"] as const;
 export const STREAM_CHARS = 20_000;
@@ -77,21 +78,17 @@ function writeLongFixture(): void {
   writeFileSync(path.join(FIXTURES, "long20k.jsonl"), out.map((l) => JSON.stringify(l)).join("\n") + "\n");
 }
 
-function buildUpdateBuilds(): void {
+/** A QA build (VITE_QA=1) into e2e/.builds/<dir>. */
+function buildQA(dir: string, env: Record<string, string> = {}): void {
   const vite = path.join(WEB, "node_modules", ".bin", "vite");
-  for (const id of UPDATE_BUILDS) {
-    execFileSync(vite, ["build", "--logLevel", "warn", "--emptyOutDir", "--outDir", path.join(BUILDS, id)], {
-      cwd: WEB,
-      env: { ...process.env, VITE_BUILD_ID: id },
-      stdio: ["ignore", "ignore", "inherit"],
-    });
-  }
+  execFileSync(vite, ["build", "--logLevel", "warn", "--emptyOutDir", "--outDir", path.join(BUILDS, dir)], {
+    cwd: WEB,
+    env: { ...process.env, ...env, VITE_QA: "1" },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
 }
 
 export default function globalSetup(): void {
-  if (!existsSync(path.join(WEB, "dist", "index.html"))) {
-    throw new Error("web/dist is missing: run `pnpm build` before `pnpm playwright test`");
-  }
   for (const r of ["chat.jsonl", "long.jsonl", "markdown.jsonl"]) {
     if (!existsSync(path.join(RECORDINGS, r))) {
       throw new Error(
@@ -102,5 +99,6 @@ export default function globalSetup(): void {
   }
   buildServer();
   writeLongFixture();
-  buildUpdateBuilds();
+  buildQA(QA_BUILD);
+  for (const id of UPDATE_BUILDS) buildQA(id, { VITE_BUILD_ID: id });
 }

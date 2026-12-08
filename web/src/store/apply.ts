@@ -4,6 +4,7 @@
 // (chat.ts) shows them, so the two can't drift apart.
 
 import type { Agent, Event, Message, Prompt, Task } from "../protocol";
+import { timeOf } from "../time";
 
 /** The message an event leaves: the server's copy replaces any earlier one. */
 export function applyEvent(prev: Message | undefined, e: Event): Message | undefined {
@@ -68,11 +69,6 @@ export function failSend(msg: Message): Message {
 /** The id of the optimistic copy a server message replaces, if any. */
 export function optimisticId(m: Message): string | undefined {
   return m.clientId && m.clientId !== m.id ? m.clientId : undefined;
-}
-
-export function timeOf(createdAt: string): number {
-  const t = Date.parse(createdAt);
-  return Number.isFinite(t) ? t : 0;
 }
 
 /**

@@ -42,6 +42,13 @@ describe("Header", () => {
     expect(host.querySelector(".header-dot")?.getAttribute("aria-label")).toBe("Connecting…");
   });
 
+  it("marks its root with the connection state for e2e", () => {
+    for (const c of ["online", "connecting", "offline"] as const) {
+      act(() => render(<Header look={look} status="" connection={c} />, host));
+      expect(host.querySelector(".header")?.getAttribute("data-connection")).toBe(c);
+    }
+  });
+
   it("pill shows needs-you count first", () => {
     const onActivity = vi.fn();
     act(() =>

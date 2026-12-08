@@ -4,7 +4,8 @@
 
 import { computed, signal, type ReadonlySignal, type Signal } from "@preact/signals";
 import type { Agent, Live, Message, Prompt, Task } from "../protocol";
-import { replaceOptimistic, timeOf } from "./apply";
+import { timeOf } from "../time";
+import { replaceOptimistic } from "./apply";
 
 /** Messages per agent, oldest first. Replaced (never mutated) on every change. */
 export const messages: Signal<Map<string, Message[]>> = signal(new Map());

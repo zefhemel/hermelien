@@ -8,6 +8,7 @@
 //   precache controller drop files from older builds, so a page never mixes builds.
 import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from "workbox-precaching";
 import { NavigationRoute, registerRoute } from "workbox-routing";
+import { AVATAR_CACHE } from "./avatarCache";
 
 declare const self: ServiceWorkerGlobalScope;
 declare const __BUILD_ID__: string;
@@ -28,7 +29,6 @@ registerRoute(
 // Agent pictures: versioned URLs (?v=<hash>) never change, so serve them from
 // a cache first; they then show offline too. Kept outside the precache, which
 // only holds the app shell.
-const AVATAR_CACHE = "avatars";
 registerRoute(
   ({ url, request }) =>
     request.method === "GET" && /^\/api\/agents\/[^/]+\/avatar$/.test(url.pathname) && url.searchParams.has("v"),

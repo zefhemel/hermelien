@@ -151,7 +151,7 @@ export function Header({ look, status, connection, innerRef, onOpen, hideStatus,
   const word = hideStatus ? "" : CONNECTION_WORD[connection];
   const pill = pillText(attention);
   return (
-    <header class={`header is-${connection}`} ref={innerRef}>
+    <header class={`header is-${connection}`} data-connection={connection} ref={innerRef}>
       <button type="button" class="header-face" onClick={onOpen} aria-label={`${look.title} settings`}>
         <BotFace mood={mood} picture={look.avatar} shape={look.shape} />
         <span

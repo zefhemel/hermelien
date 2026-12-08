@@ -1,5 +1,6 @@
 import { effect, signal } from "@preact/signals";
 import { render } from "preact";
+import { AVATAR_CACHE } from "./avatarCache";
 import { ChatView, type ChatViewProps } from "./chat/ChatView";
 import { loadCards } from "./chat/lazyCards";
 import { ConnectionContext } from "./chat/ConnectionContext";
@@ -26,32 +27,11 @@ import { offlineConn } from "./sync/actions";
 import { CACHED_MESSAGES, createConnection, type Connection } from "./sync/connection";
 import { checkForUpdates, consumeRestoredDraft, importWithRecovery, startUpdates } from "./update";
 
-let qaStarted: Promise<void> | null = null;
-
-/**
- * Loads the QA instrumentation (a separate chunk) and starts it. Through
- * importWithRecovery: a chunk missing after a deploy reloads onto the new build.
- */
-function startQA(): Promise<void> {
-  qaStarted ??= importWithRecovery(() => import("./qa/metrics")).then(({ startQA: start }) => {
-    start({
-      endpoint: "/debug/metrics",
-      driver: "/debug/scenario",
-      badge: true,
-      scenario: () => new URLSearchParams(location.search).get("scenario") ?? "default",
-    });
-  });
-  qaStarted.catch(() => {
-    qaStarted = null;
-  });
-  return qaStarted;
-}
-
-window.__hermelien = { build: __BUILD_ID__, startQA };
+window.__hermelien = { build: __BUILD_ID__ };
 
 const DEFAULT_AGENT = "default";
 const DRAFT_SAVE_MS = 400;
-const draftKey = (agentId: string) => `draft:${agentId}`;
+const draftKey = (agentId: string) => `draft:${agentId}` as const;
 
 function wsURL(): string {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -89,7 +69,7 @@ async function deleteLocalData(): Promise<void> {
     }
   });
   try {
-    await caches.delete("avatars");
+    await caches.delete(AVATAR_CACHE);
   } catch {
     // no Cache API (insecure context)
   }
@@ -110,13 +90,13 @@ async function boot(): Promise<void> {
   let draft = consumeRestoredDraft();
   try {
     db = await openDB();
-    agentId = (await getMeta<string>(db, "lastAgent")) ?? DEFAULT_AGENT;
+    agentId = (await getMeta(db, "lastAgent")) ?? DEFAULT_AGENT;
     const [recent, cachedAgents, cachedPrompts, cachedTasks, savedDraft] = await Promise.all([
       loadRecent(db, agentId),
       getAgents(db),
       loadPrompts(db, agentId),
       loadTasks(db, agentId),
-      draft === null ? getMeta<string>(db, draftKey(agentId)) : Promise.resolve(undefined),
+      draft === null ? getMeta(db, draftKey(agentId)) : Promise.resolve(undefined),
     ]);
     replaceAgents(cachedAgents);
     hydrate(agentId, recent);
@@ -179,7 +159,7 @@ async function boot(): Promise<void> {
   if (db) {
     const cache = db;
     setHeightStore({
-      get: (k) => getMeta<Record<string, number>>(cache, k),
+      get: (k) => getMeta(cache, k),
       set: (k, v) => setMeta(cache, k, v),
     });
     // First paint used the newest few; now bring in the rest of the cache so
@@ -203,11 +183,21 @@ async function boot(): Promise<void> {
     if (needsLogin.value) conn?.close();
   });
 
-  // QA builds (?qa=1, or built with VITE_QA=1) record viewport, scroll and
-  // frame metrics for /debug/metrics. A separate chunk, loaded after the
-  // first render; window.__hermelien.startQA() starts it later on demand.
-  if (import.meta.env.VITE_QA === "1" || new URLSearchParams(location.search).get("qa") === "1") {
-    void startQA().catch(() => {});
+  // QA builds (built with VITE_QA=1) opened with ?qa=1 record viewport,
+  // scroll and frame metrics for /debug/metrics. A separate chunk, loaded
+  // after the first render; other builds leave it out altogether. Through
+  // importWithRecovery: a chunk missing after a deploy reloads onto the new build.
+  if (import.meta.env.VITE_QA === "1" && new URLSearchParams(location.search).get("qa") === "1") {
+    void importWithRecovery(() => import("./qa/metrics")).then(
+      ({ startQA }) =>
+        void startQA({
+          endpoint: "/debug/metrics",
+          driver: "/debug/scenario",
+          badge: true,
+          scenario: () => new URLSearchParams(location.search).get("scenario") ?? "default",
+        }),
+      () => {},
+    );
   }
 
   // Service worker registration and update checks start after first paint.

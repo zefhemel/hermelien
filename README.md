@@ -280,11 +280,14 @@ go test -tags contract ./...
 ### QA mode
 
 `--qa` turns on the `/debug/metrics` endpoints the performance and
-keyboard/viewport QA use. Open the app with `?qa=1` and it records viewport,
-scroll, jump, layout-shift, long-task and input-to-paint samples, labelled
-with the current scenario, and posts them to the server every 500 ms:
+keyboard/viewport QA use. The QA instrumentation is only in a QA build, made
+with `VITE_QA=1 pnpm build` (a normal build leaves it out). Open a QA build
+with `?qa=1` and it records viewport, scroll, jump, layout-shift, long-task
+and input-to-paint samples, labelled with the current scenario, and posts them
+to the server every 500 ms:
 
 ```sh
+(cd web && VITE_QA=1 pnpm build)
 go run ./cmd/hermelien --qa --static web/dist --db /tmp/hermelien-qa.db
 # open http://localhost:8740/?qa=1, then in the console:
 #   window.__qa.setScenario("S1-safari-iphone")
@@ -296,9 +299,8 @@ The summary gives each scenario's pass/fail numbers (`maxGapPx`,
 iOS Simulator scenarios and their pass criteria are in
 [qa/ios/scenarios.md](qa/ios/scenarios.md), the results in `qa/ios/results/`,
 and the checklist for a real iPhone in
-[qa/ios/device-checklist.md](qa/ios/device-checklist.md). A build made with
-`VITE_QA=1 pnpm build` records without `?qa=1`. Without `--qa`, `/debug/*`
-is a 404.
+[qa/ios/device-checklist.md](qa/ios/device-checklist.md). Without `--qa`,
+`/debug/*` is a 404.
 
 `main` is published as the `edge` release by
 [.github/workflows/edge.yml](.github/workflows/edge.yml) on every push.

@@ -202,6 +202,7 @@ test.describe("app updates", () => {
   });
 
   test("U8 stale chunk recovers with one reload", async ({ context, deployment }) => {
+    const net = await network(context);
     const p1 = await context.newPage();
     const w1 = watch(p1);
     await openOnA(p1);
@@ -210,7 +211,7 @@ test.describe("app updates", () => {
     await p1.keyboard.type("draft");
 
     // a's lazy chunk does not exist in b (it carries the build ID).
-    const lazyA = precacheManifest("a").find((u) => /assets\/metrics-.*\.js$/.test(u))!;
+    const lazyA = precacheManifest("a").find((u) => /assets\/LoginView-.*\.js$/.test(u))!;
     expect(precacheManifest("b")).not.toContain(lazyA);
     deployment.deploy("b"); // a's chunks are gone from the server
     const p2 = await context.newPage();
@@ -219,12 +220,15 @@ test.describe("app updates", () => {
     await p1.waitForTimeout(1_000);
     expect(w1.loads).toBe(1);
 
-    // p1 still runs a and now lazily loads one of a's chunks.
+    // p1 still runs a and now lazily loads one of a's chunks: the login
+    // form, once the server answers 401 (the version check after a reconnect).
     // Precaching a also put its chunks in the HTTP cache, which would still
     // serve this one; a browser whose HTTP cache lost it gets the server's 404.
     await context.route(`**/${lazyA}`, (r) => r.fulfill({ status: 404, body: "Not found" }));
-    await p1.evaluate(() => void window.__hermelien!.startQA!().catch(() => {}));
-    await expectBuild(p1, "b");
+    await p1.route("**/api/version", (r) => r.fulfill({ status: 401, body: "" }));
+    await net.setOffline(true);
+    await net.setOffline(false);
+    await expectBuild(p1, "b", 20_000);
     expect(w1.loads).toBe(2); // exactly one reload
     await p1.waitForTimeout(2_000);
     expect(w1.loads).toBe(2); // and no loop

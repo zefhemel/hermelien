@@ -14,11 +14,13 @@ export const BIN = path.join(WEB, "e2e", ".bin", "hermelien");
 export const RECORDINGS = path.resolve(WEB, "..", "internal", "hermes", "testdata", "recordings");
 export const FIXTURES = path.join(WEB, "e2e", ".fixtures");
 export const BUILDS = path.join(WEB, "e2e", ".builds");
+/** The QA build (VITE_QA=1) tests serve by default, in BUILDS (global-setup.ts). */
+export const QA_BUILD = "qa";
 
 export interface ServerOptions {
   /** Recording files (absolute, or names in internal/hermes/testdata/recordings). */
   recordings?: string[];
-  /** Directory of the built PWA. Default: web/dist. */
+  /** Directory of the built PWA. Default: the QA build, e2e/.builds/qa. */
   staticDir?: string;
   /** --seed-messages N. */
   seed?: number;
@@ -71,7 +73,7 @@ export async function startServer(o: ServerOptions = {}): Promise<RunningServer>
   const args = [
     `--addr=127.0.0.1:${port}`,
     `--hermes=fake:${recs.join(",")}`,
-    `--static=${o.staticDir ?? path.join(WEB, "dist")}`,
+    `--static=${o.staticDir ?? path.join(BUILDS, QA_BUILD)}`,
     `--db=${path.join(dbDir, "journal.db")}`,
   ];
   if (o.qa !== false) args.push("--qa");

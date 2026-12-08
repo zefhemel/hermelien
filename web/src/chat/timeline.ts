@@ -8,6 +8,7 @@
 // them, and they show in Activity only.
 
 import type { Message, Prompt, Task } from "../protocol";
+import { timeOf } from "../time";
 
 /** A prompt card as a timeline row. Shaped like a message where the list looks. */
 export interface PromptRow {
@@ -65,11 +66,6 @@ export function calibrationKey(i: Item): string {
   return isTaskRow(i) ? "task" : i.role;
 }
 
-const ms = (t: string) => {
-  const v = Date.parse(t);
-  return Number.isFinite(v) ? v : 0;
-};
-
 /** Waiting (up next) or cancelled: not a row in the chat. */
 export const isHidden = (m: Message) => m.state === "queued" || m.state === "steering" || m.state === "cancelled";
 
@@ -93,8 +89,8 @@ export function buildTimeline(all: Message[], prompts: Prompt[], tasks: Task[] =
   if (prompts.length === 0 && shown.length === 0) return msgs;
   const index = new Map(msgs.map((m, i) => [m.id, i]));
   const cards: { at: number; open: boolean; messageId: string; row: PromptRow | TaskRow }[] = [
-    ...prompts.map((p) => ({ at: ms(p.createdAt), open: p.state === "open", messageId: p.messageId, row: promptRow(p) })),
-    ...shown.map((t) => ({ at: ms(t.startedAt), open: live(t), messageId: t.messageId, row: taskRow(t) })),
+    ...prompts.map((p) => ({ at: timeOf(p.createdAt), open: p.state === "open", messageId: p.messageId, row: promptRow(p) })),
+    ...shown.map((t) => ({ at: timeOf(t.startedAt), open: live(t), messageId: t.messageId, row: taskRow(t) })),
   ].sort((a, b) => a.at - b.at);
   // Cards to put after message i; -1 for before the first message.
   const after = new Map<number, (PromptRow | TaskRow)[]>();
@@ -104,7 +100,7 @@ export function buildTimeline(all: Message[], prompts: Prompt[], tasks: Task[] =
     if (at !== undefined && c.row.kind === "prompt") at--;
     if (at === undefined) {
       let i = msgs.length - 1;
-      while (i >= 0 && ms(msgs[i].createdAt) > c.at) i--;
+      while (i >= 0 && timeOf(msgs[i].createdAt) > c.at) i--;
       if (i < 0 && !c.open && msgs.length > 0) continue;
       at = i;
     }

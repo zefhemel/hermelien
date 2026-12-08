@@ -7,7 +7,8 @@
 
 import { openDB as idbOpen, type DBSchema, type IDBPDatabase, type IDBPTransaction } from "idb";
 import type { Agent, Event, Message, Prompt, Snapshot, Task } from "../protocol";
-import { applied, applyAck, applyAgentEvent, failSend, optimisticId, timeOf, type Applied } from "./apply";
+import { timeOf } from "../time";
+import { applied, applyAck, applyAgentEvent, failSend, optimisticId, type Applied } from "./apply";
 
 export const DB_NAME = "hermelien";
 export const DB_VERSION = 3;
@@ -367,16 +368,30 @@ export async function failOutbox(db: DB, clientId: string): Promise<Message | nu
 
 // ---- Meta ------------------------------------------------------------------
 
-export async function getMeta<T>(db: DB, k: string): Promise<T | undefined> {
-  return (await db.get("meta", k))?.v as T | undefined;
+/** What each meta row holds, by key. */
+export interface Meta {
+  /** The sync cursor (seq of the last applied event). */
+  cursor: number;
+  /** The agent shown last. */
+  lastAgent: string;
+  /** The composer draft per agent (main.tsx). */
+  [draft: `draft:${string}`]: string;
+  /** Measured row heights per agent (chat/heightCache.ts). */
+  [heights: `heights:${string}`]: Record<string, number>;
 }
 
-export async function setMeta(db: DB, k: string, v: unknown): Promise<void> {
+export type MetaKey = keyof Meta;
+
+export async function getMeta<K extends MetaKey>(db: DB, k: K): Promise<Meta[K] | undefined> {
+  return (await db.get("meta", k))?.v as Meta[K] | undefined;
+}
+
+export async function setMeta<K extends MetaKey>(db: DB, k: K, v: Meta[K]): Promise<void> {
   await db.put("meta", { k, v });
 }
 
 export async function getCursor(db: DB): Promise<number> {
-  return (await getMeta<number>(db, "cursor")) ?? 0;
+  return (await getMeta(db, "cursor")) ?? 0;
 }
 
 export async function getAgents(db: DB): Promise<Agent[]> {

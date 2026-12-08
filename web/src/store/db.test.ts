@@ -6,12 +6,14 @@ import {
   applyEvents,
   applySnapshot,
   getCursor,
+  getMeta,
   loadPrompts,
   loadRecent,
   loadTasks,
   openDB,
   purge,
   putOutbox,
+  setMeta,
   type DB,
 } from "./db";
 
@@ -205,4 +207,21 @@ describe("db", () => {
     expect((await loadTasks(db, "default")).map((x) => x.id)).toEqual(["t:run"]);
     expect(await purge(db)).toBe(0);
   }, 30_000); // writes 2100 messages to fake IndexedDB; slow under machine load
+});
+
+describe("meta", () => {
+  it("keeps each key's own type", async () => {
+    await setMeta(db, "lastAgent", "bot");
+    await setMeta(db, "draft:bot", "half a thought");
+    await setMeta(db, "heights:v2:bot", { m1: 40, __width: 390 });
+    const agent: string | undefined = await getMeta(db, "lastAgent");
+    const draft: string | undefined = await getMeta(db, "draft:bot");
+    const heights: Record<string, number> | undefined = await getMeta(db, "heights:v2:bot");
+    expect([agent, draft, heights]).toEqual(["bot", "half a thought", { m1: 40, __width: 390 }]);
+    expect(await getMeta(db, "draft:other")).toBeUndefined();
+    // @ts-expect-error: a draft is text
+    await setMeta(db, "draft:bot", 1);
+    // @ts-expect-error: no such key
+    await getMeta(db, "nope");
+  });
 });
