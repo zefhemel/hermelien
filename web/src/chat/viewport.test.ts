@@ -37,6 +37,7 @@ describe("installViewport", () => {
     vi.stubGlobal("visualViewport", vv);
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal("cancelAnimationFrame", () => {});
     Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: 844 });
 
     const root = document.createElement("div");
@@ -54,11 +55,51 @@ describe("installViewport", () => {
     expect(root.style.getPropertyValue("--vv-top")).toBe("30px");
     expect(root.dataset.kb).toBe("open");
     expect(keyboardHeight()).toBe(444);
-    expect(frames.length).toBe(0);
 
     off();
     vv.height = 844;
     vv.dispatchEvent(new Event("resize"));
     expect(root.style.getPropertyValue("--vvh")).toBe("400px");
+  });
+
+  it("catches a keyboard close before visualViewport fires resize (S4)", () => {
+    // iOS updates visualViewport.height a frame before its resize event when
+    // the keyboard is dismissed by a swipe: without a per-frame check, one
+    // frame paints the composer 330 px above a phantom gap.
+    const vv = new FakeVV();
+    vi.stubGlobal("visualViewport", vv);
+    let frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    const runFrame = () => {
+      const fs = frames;
+      frames = [];
+      for (const f of fs) f(performance.now());
+    };
+    Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: 714 });
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const field = document.createElement("textarea");
+    root.appendChild(field);
+    const off = installViewport(root);
+
+    field.focus();
+    vv.height = 384;
+    vv.dispatchEvent(new Event("resize"));
+    expect(root.dataset.kb).toBe("open");
+
+    field.blur();
+    runFrame();
+    vv.height = 714; // no resize event yet
+    runFrame();
+    expect(root.style.getPropertyValue("--vvh")).toBe("714px");
+    expect(root.dataset.kb).toBeUndefined();
+
+    // Settled: the per-frame check stops.
+    for (let i = 0; i < 120; i++) runFrame();
+    expect(frames.length).toBe(0);
+    off();
+    root.remove();
   });
 });

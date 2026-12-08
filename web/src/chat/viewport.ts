@@ -10,6 +10,9 @@
 // instead, and the composer is lifted with `env(keyboard-inset-height)` (see
 // the `.vk` rules in index.html).
 
+/** Frames without a visualViewport change before the per-frame check stops. */
+const SETTLE_FRAMES = 30;
+
 /** Below this height the "keyboard" is a toolbar or rounding noise. */
 export const KEYBOARD_MIN_PX = 40;
 
@@ -88,6 +91,38 @@ export function installViewport(root: HTMLElement): () => void {
     else if (!open && root.dataset.kb !== undefined) delete root.dataset.kb;
   };
 
+  // iOS can update visualViewport a frame before it fires resize (seen
+  // when a swipe dismisses the keyboard): that frame painted the composer
+  // above a 330 px phantom gap. Around focus changes and viewport resizes,
+  // re-check every frame until the viewport has been still for a while.
+  let raf = 0;
+  let still = 0;
+  let lastH = -1;
+  let lastTop = -1;
+  const tick = () => {
+    raf = 0;
+    if (!active || !vv) return;
+    if (vv.height !== lastH || vv.offsetTop !== lastTop) {
+      lastH = vv.height;
+      lastTop = vv.offsetTop;
+      still = 0;
+      apply();
+    } else if (++still >= SETTLE_FRAMES) {
+      return;
+    }
+    raf = requestAnimationFrame(tick);
+  };
+  const watch = () => {
+    if (!vv) return;
+    still = 0;
+    if (!raf) raf = requestAnimationFrame(tick);
+  };
+
+  const onResize = () => {
+    apply();
+    watch();
+  };
+
   const onScroll = () => {
     // The document never scrolls; undo any pan of the layout viewport.
     if (window.scrollY !== 0) window.scrollTo(0, 0);
@@ -109,8 +144,10 @@ export function installViewport(root: HTMLElement): () => void {
     }
   }
   if (vv) {
-    vv.addEventListener("resize", apply);
+    vv.addEventListener("resize", onResize);
     vv.addEventListener("scroll", onScroll);
+    document.addEventListener("focusin", watch);
+    document.addEventListener("focusout", watch);
   } else {
     window.addEventListener("resize", apply);
   }
@@ -119,7 +156,10 @@ export function installViewport(root: HTMLElement): () => void {
 
   return () => {
     active = false;
-    vv?.removeEventListener("resize", apply);
+    if (raf) cancelAnimationFrame(raf);
+    vv?.removeEventListener("resize", onResize);
+    document.removeEventListener("focusin", watch);
+    document.removeEventListener("focusout", watch);
     vv?.removeEventListener("scroll", onScroll);
     if (!vv) window.removeEventListener("resize", apply);
     window.removeEventListener("scroll", onScroll);
