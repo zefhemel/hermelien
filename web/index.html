@@ -310,6 +310,15 @@
         padding: calc(12px + var(--safe-top) + var(--header-h)) calc(12px + var(--safe-right)) 12px
           calc(12px + var(--safe-left));
       }
+      /* No room (iPhone landscape with the keyboard open, see viewport.ts):
+         the floating header would sit on the composer, so it steps aside
+         and the list gets the whole height above the composer. */
+      #app[data-cramped] .header {
+        display: none;
+      }
+      #app[data-cramped] .list {
+        padding-top: calc(8px + var(--safe-top));
+      }
       /* Clips: with very little room (landscape, keyboard open) the list can't
          shrink below its header padding and would otherwise paint over the
          composer. */

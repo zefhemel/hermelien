@@ -13,6 +13,13 @@
 /** Frames without a visualViewport change before the per-frame check stops. */
 const SETTLE_FRAMES = 30;
 
+/**
+ * Below this visible height the floating header would sit on the composer
+ * (iPhone landscape with the keyboard open, S12): the root is marked
+ * `data-cramped` and the header steps aside.
+ */
+export const CRAMPED_PX = 240;
+
 /** Below this height the "keyboard" is a toolbar or rounding noise. */
 export const KEYBOARD_MIN_PX = 40;
 
@@ -121,6 +128,9 @@ export function installViewport(root: HTMLElement): () => void {
     const top = `${v.top}px`;
     if (s.getPropertyValue("--vvh") !== vvh) s.setProperty("--vvh", vvh);
     if (s.getPropertyValue("--vv-top") !== top) s.setProperty("--vv-top", top);
+    const cramped = v.vvh < CRAMPED_PX;
+    if (cramped && root.dataset.cramped !== "1") root.dataset.cramped = "1";
+    else if (!cramped && root.dataset.cramped !== undefined) delete root.dataset.cramped;
     const open = keyboardOpen();
     if (open && root.dataset.kb !== "open") root.dataset.kb = "open";
     else if (!open && root.dataset.kb !== undefined) delete root.dataset.kb;

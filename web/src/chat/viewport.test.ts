@@ -42,6 +42,25 @@ describe("installViewport", () => {
     vi.unstubAllGlobals();
   });
 
+  it("marks the root cramped when the visible area has no room for the header (S12: landscape with the keyboard)", () => {
+    const vv = new FakeVV();
+    vi.stubGlobal("visualViewport", vv);
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: 402 });
+    vv.height = 402;
+    const root = document.createElement("div");
+    const off = installViewport(root);
+    expect(root.dataset.cramped).toBeUndefined();
+    vv.height = 120;
+    vv.dispatchEvent(new Event("resize"));
+    expect(root.dataset.cramped).toBe("1");
+    vv.height = 402;
+    vv.dispatchEvent(new Event("resize"));
+    expect(root.dataset.cramped).toBeUndefined();
+    off();
+  });
+
   it("sets --vvh and --vv-top in the frame of the resize and tracks the keyboard", async () => {
     const vv = new FakeVV();
     vi.stubGlobal("visualViewport", vv);
