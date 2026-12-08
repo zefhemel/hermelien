@@ -187,6 +187,14 @@ func TestDecodeEventParams(t *testing.T) {
 	}
 }
 
+func TestStatusStrings(t *testing.T) {
+	if CloseReason(0).String() != "unset" || CloseCancelled.String() != "cancelled" || CloseSettled.String() != "settled" ||
+		SubagentStatusFailed.String() != "failed" || SubagentStatusOther.String() != "other" ||
+		TodoInProgress.String() != "in_progress" || TodoOther.String() != "other" {
+		t.Error("String() names a status wrongly")
+	}
+}
+
 func TestStatusWords(t *testing.T) {
 	for word, want := range map[string]SubagentStatus{
 		"running": SubagentStatusRunning, "completed": SubagentStatusCompleted, "interrupted": SubagentStatusInterrupted,

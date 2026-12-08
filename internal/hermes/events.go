@@ -146,6 +146,20 @@ const (
 	SubagentStatusFailed                     // "failed", "error", "timeout"
 )
 
+func (s SubagentStatus) String() string {
+	switch s {
+	case SubagentStatusRunning:
+		return "running"
+	case SubagentStatusCompleted:
+		return "completed"
+	case SubagentStatusInterrupted:
+		return "interrupted"
+	case SubagentStatusFailed:
+		return "failed"
+	}
+	return "other"
+}
+
 func subagentStatus(word string) SubagentStatus {
 	switch word {
 	case "running":
@@ -179,6 +193,18 @@ const (
 	TodoCompleted                    // "completed"
 )
 
+func (s TodoStatus) String() string {
+	switch s {
+	case TodoPending:
+		return "pending"
+	case TodoInProgress:
+		return "in_progress"
+	case TodoCompleted:
+		return "completed"
+	}
+	return "other"
+}
+
 func todoStatus(word string) TodoStatus {
 	switch word {
 	case "pending":
@@ -197,13 +223,14 @@ func todoStatus(word string) TodoStatus {
 // also appear in a later ResumeSnapshot with the same ID).
 type PromptOpened struct{ Prompt OpenPrompt }
 
-// CloseReason is why a prompt closed (PromptClosed.Reason).
+// CloseReason is why a prompt closed (PromptClosed.Reason). The zero value
+// is unset: decoding always picks one of the constants.
 type CloseReason int
 
 const (
 	// CloseCancelled: withdrawn for another reason (a request.cancel for
 	// shutdown, session_closed, or a reason Hermelien does not know).
-	CloseCancelled CloseReason = iota
+	CloseCancelled CloseReason = iota + 1
 	// CloseSettled: approval.settled / clarify.settled; answered by some
 	// client, or its wait ran out.
 	CloseSettled
@@ -211,6 +238,22 @@ const (
 	CloseTimeout     // its wait ran out
 	CloseInterrupted // its turn was stopped
 )
+
+func (r CloseReason) String() string {
+	switch r {
+	case CloseCancelled:
+		return "cancelled"
+	case CloseSettled:
+		return "settled"
+	case CloseResolved:
+		return "resolved"
+	case CloseTimeout:
+		return "timeout"
+	case CloseInterrupted:
+		return "interrupted"
+	}
+	return "unset"
+}
 
 // cancelReason normalises a request.cancel reason.
 func cancelReason(word string) CloseReason {

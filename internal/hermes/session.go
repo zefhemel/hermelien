@@ -174,7 +174,7 @@ func (sub Submission) params(sid string) promptSubmitParams {
 }
 
 func (r promptSubmitResult) receipt() SubmitResult {
-	return SubmitResult{AdmissionID: r.AdmissionID, Queued: r.Status == "queued"}
+	return SubmitResult{AdmissionID: r.AdmissionID, Queued: r.Status == "queued", Status: r.Status}
 }
 
 // Submit sends a prompt to the session.
@@ -317,7 +317,7 @@ func (s *Session) Lock(ctx context.Context, requestID, questionID, answer string
 
 // CancelQueued removes a waiting message (prompt.cancel).
 func (s *Session) CancelQueued(ctx context.Context, admissionID string) (QueueResult, error) {
-	err := s.c.Call(ctx, "prompt.cancel", queueControlParams{SessionID: s.ID, AdmissionID: admissionID}, nil)
+	err := s.c.Call(ctx, "prompt.cancel", queueControl(admissionID)(s.ID), nil)
 	if err != nil {
 		err = fmt.Errorf("prompt.cancel: %w", err)
 	}
@@ -327,7 +327,7 @@ func (s *Session) CancelQueued(ctx context.Context, admissionID string) (QueueRe
 // SteerQueued hands a waiting message to the running turn
 // (prompt.steer_queued).
 func (s *Session) SteerQueued(ctx context.Context, admissionID string) (QueueResult, error) {
-	err := s.c.Call(ctx, "prompt.steer_queued", queueControlParams{SessionID: s.ID, AdmissionID: admissionID}, nil)
+	err := s.c.Call(ctx, "prompt.steer_queued", queueControl(admissionID)(s.ID), nil)
 	if err != nil {
 		err = fmt.Errorf("prompt.steer_queued: %w", err)
 	}

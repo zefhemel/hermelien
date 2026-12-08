@@ -296,6 +296,9 @@ type SubmitResult struct {
 	// Queued is true when Hermes put the message behind a running turn
 	// (a session that is idle runs it at once and reports false).
 	Queued bool
+	// Status is Hermes's own word for the admission ("queued", "started",
+	// …), for diagnostics.
+	Status string
 }
 
 // Submit sends text to the Bot Chat, always as a queued send: while a turn

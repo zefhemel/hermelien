@@ -39,7 +39,7 @@ func (s *session) submit(ctx context.Context, text string, queued bool) (hermes.
 	if err != nil {
 		return r, fmt.Errorf("%q: %w", text, err)
 	}
-	log.Printf("prompt.submit queued=%v %q: admission=%s queued=%v", queued, text, r.AdmissionID, r.Queued)
+	log.Printf("prompt.submit queued=%v %q: admission=%s status=%s", queued, text, r.AdmissionID, r.Status)
 	return r, nil
 }
 
@@ -74,14 +74,15 @@ func (w *queueWatch) see(f hermes.Frame) {
 		}
 	case hermes.MessageStart, hermes.WakeUp:
 		log.Printf("message.start seq=%d admission=%s payload=%.300s", fe.Seq, e.AdmissionID, fe.Payload)
-	case hermes.MessageComplete:
+	}
+	if text, ok := completeOf(f, e); ok {
 		var pl struct {
 			Outcome string `json:"outcome"`
 			Status  string `json:"status"`
 		}
 		_ = json.Unmarshal(fe.Payload, &pl)
 		w.completes[e.AdmissionID] = pl.Outcome
-		log.Printf("message.complete seq=%d admission=%s outcome=%q status=%q text=%.120q", fe.Seq, e.AdmissionID, pl.Outcome, pl.Status, b.Text)
+		log.Printf("message.complete seq=%d admission=%s outcome=%q status=%q text=%.120q", fe.Seq, e.AdmissionID, pl.Outcome, pl.Status, text)
 	}
 }
 
@@ -269,7 +270,9 @@ func (p *probe) idleQueued(ctx context.Context) error {
 	return nil
 }
 
-// sideTranscript (unrecorded): the latest transcript bubbles after a steer.
+// sideTranscript (unrecorded): the latest transcript rows after a steer,
+// raw (tool rows and automation rows included; the library's Transcript
+// keeps only chat bubbles).
 func (p *probe) sideTranscript(ctx context.Context) error {
 	p.unrecorded = true
 	defer func() { p.unrecorded = false }()
@@ -278,12 +281,10 @@ func (p *probe) sideTranscript(ctx context.Context) error {
 		return err
 	}
 	defer s.close()
-	page, err := s.Transcript(ctx, hermes.TranscriptQuery{Order: "latest", Limit: 6})
+	out, err := p.call(ctx, s.Conn(), "session.transcript", transcriptParams{SessionID: s.ID, Order: "latest", Limit: 6})
 	if err != nil {
-		return err
+		return fmt.Errorf("session.transcript: %w", err)
 	}
-	for _, m := range page.Messages {
-		log.Printf("session.transcript latest: %s %s %.160q", m.ID, m.Role, m.Text)
-	}
+	log.Printf("session.transcript latest 6: %s", redact(out))
 	return nil
 }

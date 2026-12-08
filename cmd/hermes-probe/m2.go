@@ -96,8 +96,8 @@ func (s *session) runTurn(ctx context.Context, sub hermes.Submission, h turnHand
 			if h.event != nil {
 				h.event(f)
 			}
-			if c, ok := e.Body.(hermes.MessageComplete); mine && ok && (e.AdmissionID == "" || e.AdmissionID == r.AdmissionID) {
-				return c.Text, nil
+			if text, ok := completeOf(f, e); mine && ok && (e.AdmissionID == "" || e.AdmissionID == r.AdmissionID) {
+				return text, nil
 			}
 		case <-ctx.Done():
 			return "", ctx.Err()
@@ -424,7 +424,7 @@ func (s *session) waitWake(ctx context.Context, d time.Duration, on func(hermes.
 			if eventOf(f).Type == "message.start" {
 				log.Printf("message.start after the turn: %.300s", eventOf(f).Payload)
 			}
-			if _, ok := e.Body.(hermes.MessageComplete); ok {
+			if _, ok := completeOf(f, e); ok {
 				return true, nil
 			}
 		case <-deadline.C:

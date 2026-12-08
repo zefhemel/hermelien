@@ -311,6 +311,11 @@ type (
 	sessionParams struct {
 		SessionID string `json:"session_id"`
 	}
+	transcriptParams struct {
+		SessionID string `json:"session_id"`
+		Order     string `json:"order"`
+		Limit     int    `json:"limit"`
+	}
 	sessionListParams struct {
 		Limit         int    `json:"limit,omitempty"`
 		Title         string `json:"title,omitempty"`
@@ -358,6 +363,16 @@ func (s *session) see(f hermes.Frame) (hermes.Event, bool) {
 	return hermes.DecodeEvent(f.Params), true
 }
 
+// completeOf reports whether f (decoded as e) is a message.complete, even
+// one whose payload does not decode, and its text.
+func completeOf(f hermes.Frame, e hermes.Event) (string, bool) {
+	if eventOf(f).Type != "message.complete" {
+		return "", false
+	}
+	c, _ := e.Body.(hermes.MessageComplete)
+	return c.Text, true
+}
+
 // submitAndWait submits text and drains notifications until message.complete for the session.
 func (p *probe) submitAndWait(ctx context.Context, s *session, text string) (string, error) {
 	// submission_id is REQUIRED on the session-authority /api/ws path; it is the idempotency key.
@@ -381,8 +396,8 @@ func (s *session) waitComplete(ctx context.Context) (string, error) {
 				continue
 			}
 			if e, ok := s.see(f); ok {
-				if c, ok := e.Body.(hermes.MessageComplete); ok {
-					return c.Text, nil
+				if text, ok := completeOf(f, e); ok {
+					return text, nil
 				}
 			}
 		case <-ctx.Done():
@@ -446,7 +461,7 @@ func (p *probe) dupe(ctx context.Context) error {
 			return err
 		}
 		res, err := s.Submit(ctx, sub)
-		log.Printf("submit #%d: admission=%s queued=%v err=%v", i+1, res.AdmissionID, res.Queued, err)
+		log.Printf("submit #%d: admission=%s status=%s err=%v", i+1, res.AdmissionID, res.Status, err)
 		if i == 0 && err == nil {
 			if _, err := s.waitComplete(ctx); err != nil {
 				s.close()
