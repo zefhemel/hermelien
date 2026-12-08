@@ -32,6 +32,9 @@
 //             recent input; Chromium only)
 //   longtask  long task duration (ms; Chromium only)
 //   frame     animation-frame gap over 20 ms (ms; not counted while hidden)
+//   dbg       diagnostics, not summarized: the geometry at viewport changes,
+//             and (why "trace") the list and its anchor row every frame for
+//             1.5 s after the list resizes (rotation)
 //   i2p       input-to-paint latency of a send (tap on the send button, or
 //             Enter in the composer): event time to the frame after it.
 
@@ -407,6 +410,8 @@ export function startQA(opts: QAOptions): QAHandle {
     }
   };
 
+  let lastListSize: { w: number; h: number } | null = null;
+  let traceUntil = 0;
   const motions: number[] = [];
   let lastWindow: number | null = null;
   /** Windows since the finger lifted. The first may still be the drag being applied. */
@@ -423,7 +428,36 @@ export function startQA(opts: QAOptions): QAHandle {
     // The list resized after this frame's callbacks ran (a rotation lands
     // between frames): the app's ResizeObserver restores the rows in the
     // next frame, before it paints. Keep the anchor and check that frame.
-    if (frameList && (list.clientWidth !== frameList.w || list.clientHeight !== frameList.h)) return;
+    const midResize = !!frameList && (list.clientWidth !== frameList.w || list.clientHeight !== frameList.h);
+    // Diagnostics: a per-frame trace of the list around a resize.
+    if (lastListSize && (list.clientWidth !== lastListSize.w || list.clientHeight !== lastListSize.h)) traceUntil = now() + 1500;
+    lastListSize = { w: list.clientWidth, h: list.clientHeight };
+    if (now() < traceUntil) {
+      const a = anchor && anchor.el.isConnected ? anchor : null;
+      record("dbg", 0, {
+        why: "trace",
+        mid: midResize,
+        fl: frameList,
+        w: list.clientWidth,
+        h: list.clientHeight,
+        st: round(list.scrollTop),
+        sh: list.scrollHeight,
+        lb: round(list.getBoundingClientRect().bottom),
+        aid: a ? (a.el as HTMLElement).dataset.id?.slice(-6) : null,
+        aoff: a ? round(a.off) : null,
+        anow: a ? round(a.el.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom) : null,
+        ah: a ? round(a.el.getBoundingClientRect().height) : null,
+        pin: list.dataset.pinned,
+        ua: userActive(),
+      });
+    }
+    if (midResize) return;
+    // Likewise a document pan landing after this frame's callbacks (iOS pans
+    // a standalone app by the status bar's height ~300 ms after rotating
+    // back, and the app scrolls it back next frame): iOS then reports the
+    // fixed list's rects against the panned document, the rows by twice the
+    // pan. Keep the anchor and check the next frame, as the gap check does.
+    if (frameScrollY !== null && window.scrollY !== frameScrollY) return;
     const bottom = list.getBoundingClientRect().bottom;
     // Pinned: at the bottom, or following it (MessageList marks the list
     // data-pinned="1" while the virtualizer sticks to the bottom: a reply

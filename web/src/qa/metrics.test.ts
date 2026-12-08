@@ -399,6 +399,48 @@ describe("startQA", () => {
     list.remove();
   });
 
+  it("a document pan landing mid-frame is checked next frame, not counted as a painted jump (S21: standalone rotation)", async () => {
+    const list = document.createElement("main");
+    list.className = "list";
+    list.dataset.pinned = "0";
+    const content = document.createElement("div");
+    content.className = "list-content";
+    const row = document.createElement("div");
+    row.dataset.id = "m1";
+    content.appendChild(row);
+    list.appendChild(content);
+    document.body.appendChild(list);
+    let y = 0;
+    const own = Object.getOwnPropertyDescriptor(window, "scrollY");
+    Object.defineProperty(window, "scrollY", { configurable: true, get: () => y });
+    Object.defineProperty(list, "scrollHeight", { value: 30000 });
+    Object.defineProperty(list, "clientHeight", { value: 719 });
+    Object.defineProperty(list, "clientWidth", { value: 402 });
+    Object.defineProperty(list, "scrollTop", { value: 25000 });
+    // The root is fixed, but iOS reports rects against the panned document,
+    // and not consistently: the list by the pan, its rows by twice that.
+    list.getBoundingClientRect = () => ({ top: -y, bottom: 719 - y }) as DOMRect;
+    row.getBoundingClientRect = () => ({ top: 400 - 2 * y, bottom: 828 - 2 * y }) as DOMRect;
+
+    qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S21" });
+    await vi.advanceTimersByTimeAsync(50);
+    // ~300 ms after rotating back, iOS pans the document by the status bar's
+    // height after this frame's callbacks; the app scrolls it back next frame.
+    requestAnimationFrame(() => {
+      y = 62;
+      requestAnimationFrame(() => {
+        y = 0;
+      });
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    await qa.flush();
+    const jumps = () => posted().flatMap((p) => p.body.samples.filter((x) => x.k === "jump").map((x) => x.v));
+    expect(jumps()).toEqual([]);
+    if (own) Object.defineProperty(window, "scrollY", own);
+    else delete (window as { scrollY?: number }).scrollY;
+    list.remove();
+  });
+
   it("a document pan the root follows is a pan, not a visible scroll (S8: iOS animates a reveal on the emoji keyboard)", async () => {
     const vv = Object.assign(new EventTarget(), { height: 324, offsetTop: 0, width: 402 });
     vi.stubGlobal("visualViewport", vv);
