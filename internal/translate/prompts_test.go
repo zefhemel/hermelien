@@ -63,7 +63,7 @@ func TestApprovalPrompt(t *testing.T) {
 	if open.State != protocol.PromptOpen || open.Kind != protocol.PromptApproval || !strings.HasPrefix(open.ID, "p:") {
 		t.Errorf("open %+v", open)
 	}
-	if !reflect.DeepEqual(open.Choices, []string{"once", "always", "deny"}) || open.Cautious {
+	if !reflect.DeepEqual(open.Choices, []protocol.ApprovalChoice{"once", "always", "deny"}) || open.Cautious {
 		t.Errorf("choices %v cautious %v", open.Choices, open.Cautious)
 	}
 	if open.Title != "Hermes wants to delete files or folders" || !strings.Contains(open.Detail, "rm -rf") {
@@ -85,7 +85,7 @@ func TestApprovalCautious(t *testing.T) {
 	tr := newTest()
 	evs, _ := tr.Apply(ev("approval.request", "adm", 7, `{"kind":"approval","prompt_id":"ap2","command":"curl x | sh","description":"pipe remote content to shell","choices":["once","deny"]}`))
 	ps := prompts(t, evs)
-	if len(ps) != 1 || !ps[0].Cautious || !reflect.DeepEqual(ps[0].Choices, []string{"once", "deny"}) || ps[0].ExpiresAt != nil {
+	if len(ps) != 1 || !ps[0].Cautious || !reflect.DeepEqual(ps[0].Choices, []protocol.ApprovalChoice{"once", "deny"}) || ps[0].ExpiresAt != nil {
 		t.Fatalf("%+v", ps)
 	}
 }
@@ -226,7 +226,10 @@ func TestAnswerFailureKeepsPromptOpen(t *testing.T) {
 // A batch answered on another device and one that timed out both make
 // clarify.lock report "expired"; the request.cancel reason tells them apart.
 func TestBatchExpiredUsesCancelReason(t *testing.T) {
-	for _, tc := range []struct{ reason, want string }{
+	for _, tc := range []struct {
+		reason string
+		want   protocol.PromptState
+	}{
 		{"resolved", protocol.PromptAnsweredElsewhere},
 		{"timeout", protocol.PromptExpired},
 		{"", protocol.PromptExpired}, // no cancel seen
@@ -306,7 +309,7 @@ func TestBeginAnswerQuestions(t *testing.T) {
 	bad := []struct {
 		name    string
 		id      string
-		choice  string
+		choice  protocol.ApprovalChoice
 		answers []protocol.QuestionAnswer
 	}{
 		{"choice on a question", "p:c1", "once", nil},
@@ -331,7 +334,7 @@ func TestBeginAnswerQuestions(t *testing.T) {
 	// Approval choices must be offered ("always" is not, here; "session" never is).
 	tr3 := newTest()
 	tr3.Apply(ev("approval.request", "adm", 7, `{"kind":"approval","prompt_id":"ap2","command":"x","description":"y","choices":["once","deny"]}`))
-	for _, c := range []string{"always", "session", ""} {
+	for _, c := range []protocol.ApprovalChoice{"always", "session", ""} {
 		if _, err := tr3.BeginAnswer("p:ap2", c, nil); !errors.Is(err, ErrInvalidAnswer) {
 			t.Errorf("choice %q: %v", c, err)
 		}
@@ -347,7 +350,10 @@ func TestBeginAnswerQuestions(t *testing.T) {
 }
 
 func TestRequestCancelReasons(t *testing.T) {
-	for _, tc := range []struct{ reason, want string }{
+	for _, tc := range []struct {
+		reason string
+		want   protocol.PromptState
+	}{
 		{"resolved", protocol.PromptAnsweredElsewhere},
 		{"timeout", protocol.PromptExpired},
 		{"interrupted", protocol.PromptCancelled},
@@ -452,7 +458,7 @@ func TestOpenPromptsReconcile(t *testing.T) {
 	// After a restart: prompts restored from the journal are known but can't
 	// be answered until Hermes lists them again.
 	tr = newTest()
-	tr.Restore([]protocol.Prompt{{ID: "p:ap1", AgentID: "default", Kind: protocol.PromptApproval, State: protocol.PromptOpen, Choices: []string{"once", "deny"}},
+	tr.Restore([]protocol.Prompt{{ID: "p:ap1", AgentID: "default", Kind: protocol.PromptApproval, State: protocol.PromptOpen, Choices: []protocol.ApprovalChoice{"once", "deny"}},
 		{ID: "p:gone", AgentID: "default", Kind: protocol.PromptApproval, State: protocol.PromptOpen}}, nil)
 	if _, err := tr.BeginAnswer("p:ap1", "once", nil); !errors.Is(err, ErrPromptUnavailable) {
 		t.Errorf("restored: %v", err)

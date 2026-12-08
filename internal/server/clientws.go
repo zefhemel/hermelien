@@ -3,11 +3,10 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -24,10 +23,8 @@ const (
 )
 
 const (
-	maxClientFrame  = 1 << 20  // bytes
-	maxMessageText  = 64 << 10 // bytes of a sent message
-	maxClientIDLen  = 128
-	maxQueuedFrames = 20000 // a client this far behind is dropped; it resyncs by cursor
+	maxClientFrame  = 1 << 20 // bytes
+	maxQueuedFrames = 20000   // a client this far behind is dropped; it resyncs by cursor
 	pingEvery       = 30 * time.Second
 	writeTimeout    = 15 * time.Second
 	submitTimeout   = 2 * time.Minute
@@ -71,6 +68,9 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 		f, err := protocol.DecodeClientFrame(data)
 		if err != nil {
 			s.log.Debug("bad client frame", "err", err)
+			if inv, ok := errors.AsType[*protocol.InvalidFrameError](err); ok {
+				sess.enqueue(refusal(inv.Frame))
+			}
 			continue
 		}
 		switch f := f.(type) {
@@ -91,13 +91,26 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 			// The client checks that this socket is alive (it can't see
 			// WebSocket-level pings).
 			sess.enqueue(protocol.PongFrame{})
-		case protocol.HistoryFrame:
-			// History is paged over HTTP (/api/history); there is no server
-			// frame to answer this with.
 		}
 	}
 	sess.close()
 	ws.CloseNow()
+}
+
+// refusal is the error frame for a client frame that broke its rules
+// (protocol's Validate), with the error copy of its kind.
+func refusal(f protocol.ClientFrame) protocol.ErrorFrame {
+	switch f := f.(type) {
+	case protocol.SendFrame:
+		return protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyBadSend}
+	case protocol.AnswerFrame:
+		return protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyBadAnswer}
+	case protocol.TaskActionFrame:
+		return protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyBadTask}
+	case protocol.QueueActionFrame:
+		return protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyBadTask}
+	}
+	return protocol.ErrorFrame{Message: errCopyBadTask}
 }
 
 // enqueue queues a frame for the client. It never blocks.
@@ -193,11 +206,6 @@ func (s *session) pingLoop(ctx context.Context, cancel context.CancelFunc) {
 // first attempt failed, in which case it is retried (Hermes itself admits a
 // submission_id once, so a retry never creates a second turn).
 func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
-	if f.ClientID == "" || len(f.ClientID) > maxClientIDLen || strings.TrimSpace(f.Text) == "" ||
-		len(f.Text) > maxMessageText || !utf8.ValidString(f.Text) {
-		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyBadSend})
-		return
-	}
 	msgID := translate.UserMessageID(f.ClientID)
 	st, fresh := s.idx.claimSend(f.ClientID, msgID, time.Now().UTC())
 	if !fresh {

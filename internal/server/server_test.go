@@ -1094,7 +1094,7 @@ func (e *env) waitUpserts(id string, n int) []protocol.Message {
 func states(ms []protocol.Message) []string {
 	out := make([]string, len(ms))
 	for i, m := range ms {
-		out[i] = m.State
+		out[i] = string(m.State)
 		if m.CanSteer {
 			out[i] += "+steer"
 		}

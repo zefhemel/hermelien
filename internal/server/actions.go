@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"hermelien/internal/hermes"
 	"hermelien/internal/protocol"
@@ -37,13 +36,12 @@ const (
 	answerTimeout   = 30 * time.Second
 	taskTimeout     = 30 * time.Second
 	queueTimeout    = 30 * time.Second
-	maxSteerText    = 8 << 10
 	refreshAfterAct = 2 * time.Second // a stop is followed by a refresh this soon
 )
 
 // lookup finds the agent a client frame is for. A frame for an agent this
-// server does not have gets the usual error and ok is false. (Handlers
-// validate the frame's clientId themselves, with their own error copy.)
+// server does not have gets the usual error and ok is false. (Malformed
+// frames never reach the handlers: see refusal.)
 func (s *Server) lookup(sess *session, clientID, agentID string) (*agent, bool) {
 	a := s.agents[agentID]
 	if a == nil {
@@ -75,10 +73,6 @@ func (s *Server) goHermes(timeout time.Duration, what string, fn func(ctx contex
 // (answered, answered elsewhere or expired) and acked. If the answer does
 // not reach Hermes the prompt stays open and the client gets an error.
 func (s *Server) handleAnswer(sess *session, f protocol.AnswerFrame) {
-	if f.ClientID == "" || len(f.ClientID) > maxClientIDLen || f.PromptID == "" {
-		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyBadAnswer})
-		return
-	}
 	a, ok := s.lookup(sess, f.ClientID, f.AgentID)
 	if !ok {
 		return
@@ -89,7 +83,7 @@ func (s *Server) handleAnswer(sess *session, f protocol.AnswerFrame) {
 	ans, err := a.tr.BeginAnswer(f.PromptID, f.Choice, f.Answers)
 	switch {
 	case errors.Is(err, translate.ErrPromptClosed):
-		s.answers.succeed(f.ClientID, protocol.ResultAlreadyResolved, "")
+		s.answers.succeed(f.ClientID, string(protocol.ResultAlreadyResolved), "")
 		return
 	case errors.Is(err, translate.ErrPromptUnavailable):
 		s.answers.fail(f.ClientID, errCopyAnswer)
@@ -111,14 +105,14 @@ func (s *Server) handleAnswer(sess *session, f protocol.AnswerFrame) {
 			events = tr.FinishAnswer(f.PromptID, res)
 			return events
 		})
-		s.answers.succeed(f.ClientID, ackResult(f.PromptID, events, res), "")
+		s.answers.succeed(f.ClientID, string(ackResult(f.PromptID, events, res)), "")
 		return nil
 	}, "agent", f.AgentID)
 }
 
 // ackResult is what an answer's ack says: the prompt's journaled state
 // (a closing reason Hermes sent meanwhile may have refined Hermes's result).
-func ackResult(promptID string, events []protocol.Event, res hermes.AnswerResult) string {
+func ackResult(promptID string, events []protocol.Event, res hermes.AnswerResult) protocol.AnswerResult {
 	for _, e := range events {
 		if e.Type != protocol.TypePromptUpserted || e.EntityID() != promptID {
 			continue
@@ -148,18 +142,6 @@ func ackResult(promptID string, events []protocol.Event, res hermes.AnswerResult
 // client gets a bare ack when Hermes took it, an error otherwise.
 func (s *Server) handleTaskAction(sess *session, f protocol.TaskActionFrame) {
 	text := strings.TrimSpace(f.Text)
-	bad := f.ClientID == "" || len(f.ClientID) > maxClientIDLen || f.TaskID == ""
-	switch f.Action {
-	case protocol.TaskActionStop:
-	case protocol.TaskActionSteer:
-		bad = bad || text == "" || len(text) > maxSteerText || !utf8.ValidString(text)
-	default:
-		bad = true
-	}
-	if bad {
-		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyBadTask})
-		return
-	}
 	a, ok := s.lookup(sess, f.ClientID, f.AgentID)
 	if !ok {
 		return
@@ -194,7 +176,7 @@ func (s *Server) handleTaskAction(sess *session, f protocol.TaskActionFrame) {
 		case target.Kind == protocol.TaskTurn:
 			err = a.port.StopTurn(ctx, target.Generation)
 		default:
-			err = errors.New("unknown task kind " + target.Kind)
+			err = errors.New("unknown task kind " + string(target.Kind))
 		}
 		switch {
 		case rejected:
@@ -222,12 +204,6 @@ func (s *Server) handleTaskAction(sess *session, f protocol.TaskActionFrame) {
 // Hermes's refusals are acked with their result ("started" and
 // "unavailable" with error copy too, "gone" without).
 func (s *Server) handleQueueAction(sess *session, f protocol.QueueActionFrame) {
-	bad := f.ClientID == "" || len(f.ClientID) > maxClientIDLen || f.MessageID == "" ||
-		(f.Action != protocol.QueueActionSteer && f.Action != protocol.QueueActionCancel)
-	if bad {
-		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyBadTask})
-		return
-	}
 	a, ok := s.lookup(sess, f.ClientID, f.AgentID)
 	if !ok {
 		return
@@ -264,13 +240,13 @@ func (s *Server) handleQueueAction(sess *session, f protocol.QueueActionFrame) {
 			s.answers.fail(f.ClientID, errCopyTaskAction)
 		case res == hermes.QueueDone:
 			s.leaveQueue(a, f.MessageID, state)
-			s.answers.succeed(f.ClientID, protocol.ResultDone, "")
+			s.answers.succeed(f.ClientID, string(protocol.ResultDone), "")
 		case res == hermes.QueueStarted:
-			s.answers.succeed(f.ClientID, protocol.ResultStarted, errCopyStarted)
+			s.answers.succeed(f.ClientID, string(protocol.ResultStarted), errCopyStarted)
 		case res == hermes.QueueGone:
-			s.answers.succeed(f.ClientID, protocol.ResultGone, "")
+			s.answers.succeed(f.ClientID, string(protocol.ResultGone), "")
 		default:
-			s.answers.succeed(f.ClientID, protocol.ResultUnavailable, errCopyQueueBusy)
+			s.answers.succeed(f.ClientID, string(protocol.ResultUnavailable), errCopyQueueBusy)
 		}
 		return err
 	}, "agent", f.AgentID, "action", f.Action)
@@ -279,7 +255,7 @@ func (s *Server) handleQueueAction(sess *session, f protocol.QueueActionFrame) {
 // leaveQueue journals user message id, while it is still queued, in state:
 // cancelled or steering (what Hermes just did with it), or complete (its
 // turn started).
-func (s *Server) leaveQueue(a *agent, id, state string) {
+func (s *Server) leaveQueue(a *agent, id string, state protocol.MessageState) {
 	a.commit(s, func(*translate.Translator) []protocol.Event {
 		m, ok := s.idx.userMessage(id)
 		if !ok || m.State != protocol.StateQueued {

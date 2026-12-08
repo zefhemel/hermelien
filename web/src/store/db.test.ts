@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openDB as idbOpen } from "idb";
-import type { Event, Message, Prompt, Task } from "../protocol";
+import type { Event, Message, Prompt, Task, WireMessage } from "../protocol";
 import {
   applyEvents,
   applySnapshot,
@@ -30,7 +30,7 @@ afterEach(() => {
 
 const T0 = Date.parse("2026-12-01T00:00:00Z");
 
-function msg(agentId: string, i: number, extra: Partial<Message> = {}): Message {
+function msg(agentId: string, i: number, extra: Partial<WireMessage> = {}): WireMessage {
   return {
     id: `m${i}`,
     agentId,
@@ -42,7 +42,10 @@ function msg(agentId: string, i: number, extra: Partial<Message> = {}): Message 
   };
 }
 
-function upserted(m: Message, seq: number): Event {
+/** An optimistic message not yet acked. */
+const sending = (m: WireMessage): Message => ({ ...m, state: "sending" });
+
+function upserted(m: WireMessage, seq: number): Event {
   return { seq, agentId: m.agentId, type: "message.upserted", data: m };
 }
 
@@ -76,8 +79,8 @@ describe("db", () => {
     // Optimistic ids are random UUIDs; with equal timestamps the primary key
     // must not decide the order.
     const at = "2026-12-01T00:00:05.123Z";
-    const z = msg("default", 1, { id: "z", clientId: "z", state: "sending", text: "first", createdAt: at });
-    const a = msg("default", 2, { id: "a", clientId: "a", state: "sending", text: "second", createdAt: at });
+    const z = sending(msg("default", 1, { id: "z", clientId: "z", text: "first", createdAt: at }));
+    const a = sending(msg("default", 2, { id: "a", clientId: "a", text: "second", createdAt: at }));
     await putOutbox(db, z);
     await putOutbox(db, a);
     expect((await loadRecent(db, "default")).map((m) => m.id)).toEqual(["z", "a"]);
@@ -138,7 +141,7 @@ describe("db", () => {
       30,
     );
     // An unsent optimistic message survives the snapshot.
-    const pending = msg("default", 999, { id: "c1", clientId: "c1", state: "sending" });
+    const pending = sending(msg("default", 999, { id: "c1", clientId: "c1" }));
     await putOutbox(db, pending);
 
     const fresh = [msg("default", 1000), msg("default", 1001)];
@@ -165,7 +168,7 @@ describe("db", () => {
       total,
     );
     // An old optimistic message still waiting in the outbox.
-    await putOutbox(db, msg("default", -5, { id: "c-old", clientId: "c-old", state: "sending" }));
+    await putOutbox(db, sending(msg("default", -5, { id: "c-old", clientId: "c-old" })));
     // A small agent is untouched.
     await applyEvents(db, [upserted(msg("small", 1), total + 1)], total + 1);
     // Cards from before the oldest kept message go, unless still open or running.

@@ -60,7 +60,7 @@ func TestProtocolFixturesRoundTrip(t *testing.T) {
 		seen[protocol.FrameType(fr)] = true
 	}
 
-	eventTypes := map[string]bool{}
+	eventTypes := map[protocol.EventType]bool{}
 	for _, raw := range f.Server {
 		fr, err := protocol.DecodeServerFrame(raw)
 		if err != nil {
@@ -82,12 +82,12 @@ func TestProtocolFixturesRoundTrip(t *testing.T) {
 		}
 	}
 
-	for _, ty := range []string{"hello", "send", "history", "answer", "task", "queueAction", "ping", "events", "snapshot", "live", "ack", "error", "pong"} {
+	for _, ty := range []string{"hello", "send", "answer", "task", "queueAction", "ping", "events", "snapshot", "live", "ack", "error", "pong"} {
 		if !seen[ty] {
 			t.Errorf("fixtures.json has no %q frame", ty)
 		}
 	}
-	for _, ty := range []string{protocol.TypeAgentUpserted, protocol.TypeMessageUpserted, protocol.TypeAgentStatus, protocol.TypePromptUpserted, protocol.TypeTaskUpserted} {
+	for _, ty := range []protocol.EventType{protocol.TypeAgentUpserted, protocol.TypeMessageUpserted, protocol.TypeAgentStatus, protocol.TypePromptUpserted, protocol.TypeTaskUpserted} {
 		if !eventTypes[ty] {
 			t.Errorf("fixtures.json has no %q event", ty)
 		}
@@ -167,7 +167,7 @@ func TestPromptAndTaskEvents(t *testing.T) {
 		ID: "p:1", AgentID: "default", Kind: protocol.PromptApproval, State: protocol.PromptOpen,
 		CreatedAt: time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC), ExpiresAt: &exp,
 		Title: "Hermes wants to delete a folder", Detail: "rm -rf /tmp/x", Cautious: true,
-		Choices: []string{protocol.ChoiceOnce, protocol.ChoiceDeny},
+		Choices: []protocol.ApprovalChoice{protocol.ChoiceOnce, protocol.ChoiceDeny},
 	}
 	e := protocol.PromptUpserted(p)
 	if e.Type != protocol.TypePromptUpserted || e.AgentID != "default" || e.EntityID() != "p:1" {
@@ -201,7 +201,7 @@ func TestPromptAndTaskEvents(t *testing.T) {
 }
 
 func TestWaitingMessageStatesRoundTrip(t *testing.T) {
-	for _, st := range []string{protocol.StateQueued, protocol.StateSteering, protocol.StateCancelled} {
+	for _, st := range []protocol.MessageState{protocol.StateQueued, protocol.StateSteering, protocol.StateCancelled} {
 		m := protocol.Message{
 			ID: "u:c", AgentID: "default", ClientID: "c", Role: protocol.RoleUser, Text: "later",
 			State: st, CreatedAt: time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC), CanSteer: st == protocol.StateQueued,
@@ -224,10 +224,10 @@ func TestWaitingMessageStatesRoundTrip(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(v, f) || protocol.FrameType(v) != "queueAction" {
 		t.Errorf("decoded %+v (%v)", v, err)
 	}
-	for _, r := range []string{protocol.ResultDone, protocol.ResultStarted, protocol.ResultGone, protocol.ResultUnavailable} {
-		b, _ := json.Marshal(protocol.AckFrame{ClientID: "c1", Result: r})
+	for _, r := range []protocol.QueueResult{protocol.ResultDone, protocol.ResultStarted, protocol.ResultGone, protocol.ResultUnavailable} {
+		b, _ := json.Marshal(protocol.AckFrame{ClientID: "c1", Result: string(r)})
 		v, err := protocol.DecodeServerFrame(b)
-		if err != nil || v.(protocol.AckFrame).Result != r {
+		if err != nil || v.(protocol.AckFrame).Result != string(r) {
 			t.Errorf("ack %s: %+v %v", r, v, err)
 		}
 	}

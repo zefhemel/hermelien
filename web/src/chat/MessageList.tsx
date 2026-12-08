@@ -27,7 +27,7 @@
 
 import { render } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { isMessage, type Message, type Task } from "../protocol";
+import { is, type Message, type Task } from "../protocol";
 import { answerPrompt, awaitingReply, connection, messages, prependHistory, prompts, status, tasks } from "../store/chat";
 import { noteUnauthorized } from "../server";
 import { consumeRestoredAnchor, setUpdateHooks } from "../update";
@@ -112,7 +112,7 @@ export const fetchHistory: FetchHistory = async (agentId, before, limit) => {
   if (res.status === 401) noteUnauthorized();
   if (!res.ok) throw new Error(`history: HTTP ${res.status}`);
   const body: unknown = await res.json();
-  return Array.isArray(body) ? body.filter(isMessage) : [];
+  return Array.isArray(body) ? body.filter((m) => is("Message", m)) : [];
 };
 
 export interface MessageListProps {

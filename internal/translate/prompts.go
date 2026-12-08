@@ -47,7 +47,7 @@ const (
 )
 
 // Answer summaries for approvals.
-var approvalSummary = map[string]string{
+var approvalSummary = map[protocol.ApprovalChoice]string{
 	protocol.ChoiceOnce:   "Allowed once",
 	protocol.ChoiceAlways: "Always allowed",
 	protocol.ChoiceDeny:   "Not allowed",
@@ -75,8 +75,8 @@ type promptEntry struct {
 
 // inFlight is an answer from this server that Hermes has not taken yet.
 type inFlight struct {
-	summary string // its human summary
-	held    string // a closing state learned meanwhile ("" none)
+	summary string               // its human summary
+	held    protocol.PromptState // a closing state learned meanwhile ("" none)
 }
 
 func (pe *promptEntry) open() bool { return pe.p.State == protocol.PromptOpen }
@@ -138,7 +138,7 @@ func (t *Translator) resumePrompts(open []hermes.OpenPrompt) []protocol.Event {
 }
 
 // cancelState maps the reason a prompt closed (hermes.PromptClosed).
-func cancelState(reason hermes.CloseReason) string {
+func cancelState(reason hermes.CloseReason) protocol.PromptState {
 	switch reason {
 	case hermes.CloseResolved:
 		return protocol.PromptAnsweredElsewhere
@@ -218,18 +218,18 @@ func (t *Translator) addPrompt(src hermes.OpenPrompt, messageID string) []protoc
 // approvalChoices are the buttons offered, in button order; "session" is
 // never offered. Cautious: Hermes's safety check advised against it (only
 // once/deny).
-func approvalChoices(offered []string) (choices []string, cautious bool) {
+func approvalChoices(offered []string) (choices []protocol.ApprovalChoice, cautious bool) {
 	if len(offered) == 0 {
-		return []string{protocol.ChoiceOnce, protocol.ChoiceDeny}, false
+		return []protocol.ApprovalChoice{protocol.ChoiceOnce, protocol.ChoiceDeny}, false
 	}
 	cautious = true
 	for _, c := range offered {
-		if c != protocol.ChoiceOnce && c != protocol.ChoiceDeny {
+		if c != string(protocol.ChoiceOnce) && c != string(protocol.ChoiceDeny) {
 			cautious = false
 		}
 	}
-	for _, c := range []string{protocol.ChoiceOnce, protocol.ChoiceAlways, protocol.ChoiceDeny} {
-		if slices.Contains(offered, c) {
+	for _, c := range []protocol.ApprovalChoice{protocol.ChoiceOnce, protocol.ChoiceAlways, protocol.ChoiceDeny} {
+		if slices.Contains(offered, string(c)) {
 			choices = append(choices, c)
 		}
 	}
@@ -275,7 +275,7 @@ func onComputerTitle(src hermes.OpenPrompt) string {
 
 // closePrompt moves an open prompt to a closed state. While this server's
 // answer is in flight the state is held until the answer's result.
-func (t *Translator) closePrompt(pe *promptEntry, state string) []protocol.Event {
+func (t *Translator) closePrompt(pe *promptEntry, state protocol.PromptState) []protocol.Event {
 	if pe.answer != nil {
 		if pe.answer.held == "" {
 			pe.answer.held = state
@@ -330,7 +330,7 @@ func (t *Translator) restorePrompts(prompts []protocol.Prompt) {
 // FinishAnswer (Hermes answered) or AbortAnswer (the call failed).
 // choice answers an approval; answers answer a question prompt (one per
 // question).
-func (t *Translator) BeginAnswer(promptID, choice string, answers []protocol.QuestionAnswer) (hermes.Answer, error) {
+func (t *Translator) BeginAnswer(promptID string, choice protocol.ApprovalChoice, answers []protocol.QuestionAnswer) (hermes.Answer, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	pe, ok := t.prompts.live(promptID)
@@ -350,7 +350,7 @@ func (t *Translator) BeginAnswer(promptID, choice string, answers []protocol.Que
 		if len(answers) > 0 || !slices.Contains(pe.p.Choices, choice) {
 			return hermes.Answer{}, fmt.Errorf("%w: choice %q not offered", ErrInvalidAnswer, choice)
 		}
-		ans.Choice, summary = choice, approvalSummary[choice]
+		ans.Choice, summary = string(choice), approvalSummary[choice]
 	case protocol.PromptQuestion:
 		if choice != "" {
 			return hermes.Answer{}, fmt.Errorf("%w: a question takes answers, not a choice", ErrInvalidAnswer)
@@ -460,7 +460,7 @@ func (t *Translator) AbortAnswer(promptID string) []protocol.Event {
 // resolveAnswer ends the answer in flight of pe and closes the prompt in the
 // state Hermes's events held meanwhile, or else in fallback ("" leaves it
 // open).
-func (t *Translator) resolveAnswer(pe *promptEntry, fallback string) []protocol.Event {
+func (t *Translator) resolveAnswer(pe *promptEntry, fallback protocol.PromptState) []protocol.Event {
 	state := pe.answer.held
 	pe.answer = nil
 	if state == "" {

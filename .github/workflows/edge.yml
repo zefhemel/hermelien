@@ -48,6 +48,11 @@ jobs:
       - name: Go test
         run: go test ./...
 
+      # web/src/protocol.gen.ts is generated from internal/protocol and
+      # committed; it must match the Go types.
+      - name: Generated protocol is current
+        run: go generate ./internal/protocol && git diff --exit-code web/src/protocol.gen.ts
+
       - name: Type-check web
         working-directory: web
         run: pnpm exec tsc --noEmit -p .

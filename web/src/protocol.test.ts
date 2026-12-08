@@ -2,12 +2,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
-  CLIENT_FRAME_TYPES,
-  SERVER_FRAME_TYPES,
-  isMessage,
-  isPrompt,
-  isTask,
-  parseClientFrame,
+  SERVER_FRAMES,
+  is,
   parseServerFrame,
   type Agent,
   type ClientFrame,
@@ -56,7 +52,6 @@ const FIELDS: Record<string, readonly string[]> = {
   event: keys<Fields<Event>>()(["seq", "type", "agentId", "data"]),
   hello: keys<Extract<ClientFrame, { t: "hello" }>>()(["t", "cursor"]),
   send: keys<Extract<ClientFrame, { t: "send" }>>()(["t", "clientId", "agentId", "text"]),
-  history: keys<Extract<ClientFrame, { t: "history" }>>()(["t", "agentId", "before", "limit"]),
   answer: keys<Extract<ClientFrame, { t: "answer" }>>()(["t", "clientId", "promptId", "agentId", "choice", "answers"]),
   "task-action": keys<Extract<ClientFrame, { t: "task" }>>()(["t", "clientId", "taskId", "agentId", "action", "text"]),
   queueAction: keys<Extract<ClientFrame, { t: "queueAction" }>>()(["t", "clientId", "agentId", "messageId", "action"]),
@@ -181,8 +176,6 @@ function describeClient(f: ClientFrame): string {
       return `hello ${f.cursor}`;
     case "send":
       return `send ${f.clientId} ${f.agentId} ${f.text.length}`;
-    case "history":
-      return `history ${f.agentId} ${f.before} ${f.limit}`;
     case "answer":
       return `answer ${f.promptId} ${f.choice ?? ""} ${f.answers?.length ?? 0}`;
     case "task":
@@ -194,6 +187,16 @@ function describeClient(f: ClientFrame): string {
   }
 }
 
+/** Every client frame tag (a missing or unknown one fails to compile). */
+const CLIENT_TAGS: Record<ClientFrame["t"], true> = {
+  hello: true,
+  send: true,
+  answer: true,
+  task: true,
+  queueAction: true,
+  ping: true,
+};
+
 describe("protocol fixtures", () => {
   it("parses every Go fixture", () => {
     const frames = framesIn(JSON.parse(readFileSync(fixturesPath, "utf8")));
@@ -203,19 +206,17 @@ describe("protocol fixtures", () => {
       const t = raw.t as string;
       seen.add(t);
       expectExactShape(raw);
-      if ((SERVER_FRAME_TYPES as readonly string[]).includes(t)) {
+      if (Object.hasOwn(SERVER_FRAMES, t)) {
         const f = parseServerFrame(raw);
         expect(f, `server frame ${t}: ${JSON.stringify(raw)}`).not.toBeNull();
         expect(describeServer(f!)).toBeTypeOf("string");
-      } else if ((CLIENT_FRAME_TYPES as readonly string[]).includes(t)) {
-        const f = parseClientFrame(raw);
-        expect(f, `client frame ${t}: ${JSON.stringify(raw)}`).not.toBeNull();
-        expect(describeClient(f!)).toBeTypeOf("string");
-      } else {
+      } else if (!Object.hasOwn(CLIENT_TAGS, t)) {
+        // Client frames are validated by the server (internal/protocol's
+        // Validate); here only their shape is checked, above.
         throw new Error(`fixture has unknown frame type ${t}`);
       }
     }
-    for (const t of [...SERVER_FRAME_TYPES, ...CLIENT_FRAME_TYPES]) {
+    for (const t of [...Object.keys(SERVER_FRAMES), ...Object.keys(CLIENT_TAGS)]) {
       expect(seen.has(t), `fixtures.json is missing a "${t}" frame`).toBe(true);
     }
     const eventTypes = new Set<string>();
@@ -290,11 +291,11 @@ describe("frame parsing", () => {
   };
 
   it("validates prompts", () => {
-    expect(isPrompt(prompt)).toBe(true);
-    expect(isPrompt(question)).toBe(true);
-    expect(isPrompt({ ...prompt, kind: "on_computer", choices: undefined, expiresAt: undefined })).toBe(true);
+    expect(is("Prompt", prompt)).toBe(true);
+    expect(is("Prompt", question)).toBe(true);
+    expect(is("Prompt", { ...prompt, kind: "on_computer", choices: undefined, expiresAt: undefined })).toBe(true);
     for (const state of ["open", "answered", "answered_elsewhere", "expired", "cancelled"]) {
-      expect(isPrompt({ ...prompt, state }), state).toBe(true);
+      expect(is("Prompt", { ...prompt, state }), state).toBe(true);
     }
     for (const bad of [
       { ...prompt, kind: "sudo" },
@@ -308,28 +309,28 @@ describe("frame parsing", () => {
       { ...question, questions: [{ id: "q1", text: "Which?", recommended: 0 }] },
       { ...question, questions: "q1" },
     ]) {
-      expect(isPrompt(bad), JSON.stringify(bad)).toBe(false);
+      expect(is("Prompt", bad), JSON.stringify(bad)).toBe(false);
     }
   });
 
   it("validates waiting messages", () => {
     const waiting = { ...message, role: "user", state: "queued", canSteer: true };
     for (const state of ["queued", "steering", "cancelled"]) {
-      expect(isMessage({ ...waiting, state }), state).toBe(true);
+      expect(is("Message", { ...waiting, state }), state).toBe(true);
     }
-    expect(isMessage({ ...waiting, canSteer: undefined })).toBe(true);
-    expect(isMessage({ ...waiting, canSteer: "yes" })).toBe(false);
-    expect(isMessage({ ...waiting, state: "waiting" })).toBe(false);
+    expect(is("Message", { ...waiting, canSteer: undefined })).toBe(true);
+    expect(is("Message", { ...waiting, canSteer: "yes" })).toBe(false);
+    expect(is("Message", { ...waiting, state: "waiting" })).toBe(false);
   });
 
   it("validates tasks", () => {
-    expect(isTask(task)).toBe(true);
-    expect(isTask({ ...task, kind: "process", steps: undefined, endedAt: "2026-12-08T09:01:00Z" })).toBe(true);
+    expect(is("Task", task)).toBe(true);
+    expect(is("Task", { ...task, kind: "process", steps: undefined, endedAt: "2026-12-08T09:01:00Z" })).toBe(true);
     for (const state of ["running", "needs_you", "done", "failed", "cancelled"]) {
-      expect(isTask({ ...task, state }), state).toBe(true);
+      expect(is("Task", { ...task, state }), state).toBe(true);
     }
     // A checklist's items not started yet.
-    expect(isTask({ ...task, kind: "turn", steps: [{ id: "1", tool: "todo", detail: "Run tests", state: "pending" }] })).toBe(true);
+    expect(is("Task", { ...task, kind: "turn", steps: [{ id: "1", tool: "todo", detail: "Run tests", state: "pending" }] })).toBe(true);
     for (const bad of [
       { ...task, kind: "cron" },
       { ...task, state: "paused" },
@@ -339,7 +340,7 @@ describe("frame parsing", () => {
       { ...task, startedAt: undefined },
       { ...task, summary: null },
     ]) {
-      expect(isTask(bad), JSON.stringify(bad)).toBe(false);
+      expect(is("Task", bad), JSON.stringify(bad)).toBe(false);
     }
   });
 
@@ -383,11 +384,10 @@ describe("frame parsing", () => {
     expect(m.data.text).toBe("**pong**");
   });
 
-  it("accepts each well-formed client frame", () => {
-    for (const raw of [
+  it("types each client frame", () => {
+    const frames: ClientFrame[] = [
       { t: "hello", cursor: 0 },
       { t: "send", clientId: "c1", agentId: "default", text: "hi" },
-      { t: "history", agentId: "default", before: "m1", limit: 50 },
       { t: "answer", clientId: "c1", promptId: "p:1", agentId: "default", choice: "once" },
       {
         t: "answer",
@@ -400,9 +400,8 @@ describe("frame parsing", () => {
       { t: "task", clientId: "c4", taskId: "t:1", agentId: "default", action: "steer", text: "faster" },
       { t: "queueAction", clientId: "c5", agentId: "default", messageId: "u:c1", action: "steer" },
       { t: "queueAction", clientId: "c6", agentId: "default", messageId: "u:c1", action: "cancel" },
-    ]) {
-      expect(parseClientFrame(raw)?.t).toBe(raw.t);
-    }
+    ];
+    expect(frames.map(describeClient)).toHaveLength(8);
   });
 
   it("rejects malformed and unknown frames", () => {
@@ -426,22 +425,8 @@ describe("frame parsing", () => {
     ]) {
       expect(parseServerFrame(raw), JSON.stringify(raw)).toBeNull();
     }
-    expect(parseClientFrame({ t: "send", clientId: "c", agentId: "a" })).toBeNull();
-    expect(parseClientFrame({ t: "hello" })).toBeNull();
-    for (const bad of [
-      { t: "answer", clientId: "c", promptId: "p", agentId: "a", choice: "session" },
-      { t: "answer", clientId: "c", promptId: "p", agentId: "a" },
-      { t: "answer", clientId: "c", promptId: "p", agentId: "a", answers: [{ choices: ["x"] }] },
-      { t: "answer", clientId: "c", agentId: "a", choice: "once" },
-      { t: "task", clientId: "c", taskId: "t", agentId: "a", action: "pause" },
-      { t: "task", clientId: "c", taskId: "t", agentId: "a", action: "steer" },
-      { t: "task", clientId: "c", agentId: "a", action: "stop" },
-      { t: "queueAction", clientId: "c", agentId: "a", messageId: "u:c", action: "stop" },
-      { t: "queueAction", clientId: "c", agentId: "a", action: "cancel" },
-      { t: "queueAction", agentId: "a", messageId: "u:c", action: "cancel" },
-    ]) {
-      expect(parseClientFrame(bad), JSON.stringify(bad)).toBeNull();
-    }
+    // Malformed client frames are the server's to refuse: see
+    // internal/protocol/validate_test.go.
   });
 
   it("ignores events of unknown type instead of failing the frame", () => {

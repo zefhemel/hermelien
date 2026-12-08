@@ -243,15 +243,15 @@ func (e *env) waitJournal(what string, ok func(journaled) bool) journaled {
 	}
 }
 
-func (e *env) waitPrompt(id, state string) protocol.Prompt {
+func (e *env) waitPrompt(id string, state protocol.PromptState) protocol.Prompt {
 	e.t.Helper()
-	got := e.waitJournal(id+" "+state, func(j journaled) bool { return j.prompts[id].State == state })
+	got := e.waitJournal(id+" "+string(state), func(j journaled) bool { return j.prompts[id].State == state })
 	return got.prompts[id]
 }
 
-func (e *env) waitTask(id, state string) protocol.Task {
+func (e *env) waitTask(id string, state protocol.TaskState) protocol.Task {
 	e.t.Helper()
-	got := e.waitJournal(id+" "+state, func(j journaled) bool { return j.tasks[id].State == state })
+	got := e.waitJournal(id+" "+string(state), func(j journaled) bool { return j.tasks[id].State == state })
 	return got.tasks[id]
 }
 
@@ -303,7 +303,7 @@ func TestAnswerApprovalJournalsAnswered(t *testing.T) {
 	c := e.synced()
 
 	c.send(answerOnce("a1"))
-	if a := c.ack("a1"); a.Result != protocol.ResultResolved || a.MessageID != "" {
+	if a := c.ack("a1"); a.Result != string(protocol.ResultResolved) || a.MessageID != "" {
 		t.Fatalf("ack %+v", a)
 	}
 	p := e.waitPrompt("p:ap1", protocol.PromptAnswered)
@@ -320,7 +320,7 @@ func TestAnswerApprovalJournalsAnswered(t *testing.T) {
 	// A repeat of the same frame (a client retry) gets the same ack, and
 	// Hermes is not asked again.
 	c.send(answerOnce("a1"))
-	if a := c.ack("a1"); a.Result != protocol.ResultResolved {
+	if a := c.ack("a1"); a.Result != string(protocol.ResultResolved) {
 		t.Fatalf("repeat ack %+v", a)
 	}
 	got := readJournal(t, e.j)
@@ -368,12 +368,12 @@ func TestAnswerTwiceIsIdempotent(t *testing.T) {
 	case <-e.ctx.Done():
 		t.Fatal("no early ack")
 	}
-	if early.Result != protocol.ResultAlreadyResolved {
+	if early.Result != string(protocol.ResultAlreadyResolved) {
 		t.Fatalf("early ack %+v", early)
 	}
 	close(fa.gate)
 	late := <-acks[map[string]string{"x1": "x2", "x2": "x1"}[early.ClientID]]
-	if late.Result != protocol.ResultResolved {
+	if late.Result != string(protocol.ResultResolved) {
 		t.Fatalf("late ack %+v", late)
 	}
 	if n := len(fa.answerCalls()); n != 1 {
@@ -382,7 +382,7 @@ func TestAnswerTwiceIsIdempotent(t *testing.T) {
 	e.waitPrompt("p:ap1", protocol.PromptAnswered)
 	// A third tap after the fact: already resolved, no Hermes call.
 	c1.send(answerOnce("x3"))
-	if a := c1.ack("x3"); a.Result != protocol.ResultAlreadyResolved {
+	if a := c1.ack("x3"); a.Result != string(protocol.ResultAlreadyResolved) {
 		t.Fatalf("third ack %+v", a)
 	}
 	if n := len(fa.answerCalls()); n != 1 {
@@ -398,7 +398,7 @@ func TestAnswerExpired(t *testing.T) {
 	e.waitPrompt("p:ap1", protocol.PromptOpen)
 	c := e.synced()
 	c.send(answerOnce("a1"))
-	if a := c.ack("a1"); a.Result != protocol.ResultExpired {
+	if a := c.ack("a1"); a.Result != string(protocol.ResultExpired) {
 		t.Fatalf("ack %+v", a)
 	}
 	if p := e.waitPrompt("p:ap1", protocol.PromptExpired); p.Answer != "" {
@@ -415,7 +415,7 @@ func TestAnswerAlreadyResolvedByHermes(t *testing.T) {
 	e.waitPrompt("p:ap1", protocol.PromptOpen)
 	c := e.synced()
 	c.send(answerOnce("a1"))
-	if a := c.ack("a1"); a.Result != protocol.ResultAlreadyResolved {
+	if a := c.ack("a1"); a.Result != string(protocol.ResultAlreadyResolved) {
 		t.Fatalf("ack %+v", a)
 	}
 	e.waitPrompt("p:ap1", protocol.PromptAnsweredElsewhere)
@@ -445,7 +445,7 @@ func TestAnswerFailureKeepsPromptOpen(t *testing.T) {
 		t.Fatalf("prompt after a failed answer: %+v", got.prompts["p:ap1"])
 	}
 	c.send(answerOnce("a1")) // the client retries with the same frame
-	if a := c.ack("a1"); a.Result != protocol.ResultResolved {
+	if a := c.ack("a1"); a.Result != string(protocol.ResultResolved) {
 		t.Fatalf("retry ack %+v", a)
 	}
 	e.waitPrompt("p:ap1", protocol.PromptAnswered)
@@ -474,7 +474,7 @@ func TestAnswerRejectsBadFrames(t *testing.T) {
 	}
 	// An unknown prompt is not open: already resolved.
 	c.send(protocol.AnswerFrame{ClientID: "b4", PromptID: "p:nope", AgentID: "default", Choice: "once"})
-	if a := c.ack("b4"); a.Result != protocol.ResultAlreadyResolved {
+	if a := c.ack("b4"); a.Result != string(protocol.ResultAlreadyResolved) {
 		t.Errorf("unknown prompt: %+v", a)
 	}
 	if n := len(fa.answerCalls()); n != 0 {
@@ -490,7 +490,7 @@ func TestAnswerRejectsBadFrames(t *testing.T) {
 // and after a restart.
 func TestReconnectClosesPromptsNoLongerOpen(t *testing.T) {
 	restored := protocol.Prompt{ID: "p:old", AgentID: "default", Kind: protocol.PromptApproval, State: protocol.PromptOpen,
-		CreatedAt: time.Now().UTC(), Title: "Hermes wants to delete files or folders", Choices: []string{"once", "deny"}}
+		CreatedAt: time.Now().UTC(), Title: "Hermes wants to delete files or folders", Choices: []protocol.ApprovalChoice{"once", "deny"}}
 	fa := newFakeAgent()
 	e := newActionEnv(t, fa, Config{}, func(j *journal.Journal) {
 		if _, err := j.Append(protocol.PromptUpserted(restored)); err != nil {
@@ -509,7 +509,7 @@ func TestReconnectClosesPromptsNoLongerOpen(t *testing.T) {
 	e.waitPrompt("p:old", protocol.PromptExpired)
 	e.waitPrompt("p:ap1", protocol.PromptExpired)
 	c.send(answerOnce("a1"))
-	if a := c.ack("a1"); a.Result != protocol.ResultAlreadyResolved {
+	if a := c.ack("a1"); a.Result != string(protocol.ResultAlreadyResolved) {
 		t.Fatalf("ack %+v", a)
 	}
 	if n := len(fa.answerCalls()); n != 0 {
@@ -521,7 +521,7 @@ func TestReconnectClosesPromptsNoLongerOpen(t *testing.T) {
 // and can be answered, live and after a restart.
 func TestReconnectKeepsOpenPrompt(t *testing.T) {
 	restored := protocol.Prompt{ID: "p:old", AgentID: "default", Kind: protocol.PromptApproval, State: protocol.PromptOpen,
-		CreatedAt: time.Now().UTC(), Title: "Hermes wants to delete files or folders", Choices: []string{"once", "deny"}}
+		CreatedAt: time.Now().UTC(), Title: "Hermes wants to delete files or folders", Choices: []protocol.ApprovalChoice{"once", "deny"}}
 	fa := newFakeAgent()
 	e := newActionEnv(t, fa, Config{}, func(j *journal.Journal) {
 		if _, err := j.Append(protocol.PromptUpserted(restored)); err != nil {
@@ -536,11 +536,11 @@ func TestReconnectKeepsOpenPrompt(t *testing.T) {
 	}}})
 	c := e.synced()
 	c.send(answerOnce("a1"))
-	if a := c.ack("a1"); a.Result != protocol.ResultResolved {
+	if a := c.ack("a1"); a.Result != string(protocol.ResultResolved) {
 		t.Fatalf("ack %+v", a)
 	}
 	c.send(protocol.AnswerFrame{ClientID: "a2", PromptID: "p:old", AgentID: "default", Choice: "deny"})
-	if a := c.ack("a2"); a.Result != protocol.ResultResolved {
+	if a := c.ack("a2"); a.Result != string(protocol.ResultResolved) {
 		t.Fatalf("restored ack %+v", a)
 	}
 	got := e.waitJournal("both answered", func(j journaled) bool {
@@ -739,11 +739,11 @@ func TestApprovalEndToEnd(t *testing.T) {
 		return false
 	})
 	if prompt.Kind != protocol.PromptApproval || !strings.HasPrefix(prompt.Title, "Hermes wants to ") ||
-		!strings.Contains(prompt.Detail, "rm -rf") || strings.Join(prompt.Choices, ",") != "once,always,deny" {
+		!strings.Contains(prompt.Detail, "rm -rf") || fmt.Sprint(prompt.Choices) != "[once always deny]" {
 		t.Fatalf("prompt %+v", prompt)
 	}
 	c.send(protocol.AnswerFrame{ClientID: "ans1", PromptID: prompt.ID, AgentID: "default", Choice: protocol.ChoiceOnce})
-	if a := c.ack("ans1"); a.Result != protocol.ResultResolved {
+	if a := c.ack("ans1"); a.Result != string(protocol.ResultResolved) {
 		t.Fatalf("ack %+v", a)
 	}
 	c.until(agentComplete)
@@ -773,10 +773,10 @@ func TestAnswerRepeatOnNewConnectionIsAcked(t *testing.T) {
 	c2.send(answerOnce("x1"))
 	time.Sleep(50 * time.Millisecond) // let the repeat arrive while in flight
 	close(fa.gate)
-	if a := c2.ack("x1"); a.Result != protocol.ResultResolved {
+	if a := c2.ack("x1"); a.Result != string(protocol.ResultResolved) {
 		t.Fatalf("repeat ack %+v", a)
 	}
-	if a := c1.ack("x1"); a.Result != protocol.ResultResolved {
+	if a := c1.ack("x1"); a.Result != string(protocol.ResultResolved) {
 		t.Fatalf("first ack %+v", a)
 	}
 	if n := len(fa.answerCalls()); n != 1 {
@@ -828,14 +828,14 @@ func queuedEnv(t *testing.T) (*env, *fakeAgent, *client) {
 	return e, fa, c
 }
 
-func queueAction(clientID, messageID, action string) protocol.QueueActionFrame {
+func queueAction(clientID, messageID string, action protocol.QueueAction) protocol.QueueActionFrame {
 	return protocol.QueueActionFrame{ClientID: clientID, AgentID: "default", MessageID: messageID, Action: action}
 }
 
 func TestQueueActionCancel(t *testing.T) {
 	e, fa, c := queuedEnv(t)
 	c.send(queueAction("x1", "u:q1", protocol.QueueActionCancel))
-	if a := c.ack("x1"); a.Result != protocol.ResultDone {
+	if a := c.ack("x1"); a.Result != string(protocol.ResultDone) {
 		t.Fatalf("ack %+v", a)
 	}
 	// Journaled before the ack, without waiting for Hermes's events.
@@ -868,7 +868,7 @@ func TestQueueActionCancel(t *testing.T) {
 func TestQueueActionSteer(t *testing.T) {
 	e, fa, c := queuedEnv(t)
 	c.send(queueAction("x1", "u:q1", protocol.QueueActionSteer))
-	if a := c.ack("x1"); a.Result != protocol.ResultDone {
+	if a := c.ack("x1"); a.Result != string(protocol.ResultDone) {
 		t.Fatalf("ack %+v", a)
 	}
 	if s := states(upsertsOf(t, e.j, "u:q1")); !reflect.DeepEqual(s, []string{"queued", "queued+steer", "steering"}) {
@@ -896,7 +896,7 @@ func TestQueueActionRefusals(t *testing.T) {
 	e, fa, c := queuedEnv(t)
 	for i, tc := range []struct {
 		res    hermes.QueueResult
-		result string
+		result protocol.QueueResult
 		err    string
 	}{
 		{hermes.QueueStarted, protocol.ResultStarted, "It already started."},
@@ -908,7 +908,7 @@ func TestQueueActionRefusals(t *testing.T) {
 		fa.mu.Unlock()
 		id := fmt.Sprintf("r%d", i)
 		c.send(queueAction(id, "u:q1", protocol.QueueActionSteer))
-		if a := c.ack(id); a.Result != tc.result {
+		if a := c.ack(id); a.Result != string(tc.result) {
 			t.Fatalf("%s: ack %+v", tc.res, a)
 		}
 		if tc.err != "" {
@@ -952,17 +952,17 @@ func TestQueueActionIdempotent(t *testing.T) {
 	// then again once it is done.
 	c.send(queueAction("x1", "u:q1", protocol.QueueActionCancel))
 	c.send(queueAction("x1", "u:q1", protocol.QueueActionCancel))
-	if a := c.ack("x1"); a.Result != protocol.ResultDone {
+	if a := c.ack("x1"); a.Result != string(protocol.ResultDone) {
 		t.Fatalf("ack %+v", a)
 	}
 	c.send(queueAction("x1", "u:q1", protocol.QueueActionCancel))
-	if a := c.ack("x1"); a.Result != protocol.ResultDone {
+	if a := c.ack("x1"); a.Result != string(protocol.ResultDone) {
 		t.Fatalf("ack %+v", a)
 	}
 	// A later repeat (another connection) too.
 	c2 := e.synced()
 	c2.send(queueAction("x1", "u:q1", protocol.QueueActionCancel))
-	if a := c2.ack("x1"); a.Result != protocol.ResultDone {
+	if a := c2.ack("x1"); a.Result != string(protocol.ResultDone) {
 		t.Fatalf("repeat ack %+v", a)
 	}
 	if calls := fa.actionCalls(); !reflect.DeepEqual(calls, []string{"cancel A1"}) {
@@ -974,7 +974,7 @@ func TestQueueActionIdempotent(t *testing.T) {
 }
 
 // journalUser is a user message as journaled by an earlier run.
-func journalUser(t *testing.T, j *journal.Journal, clientID, state string, at time.Time) {
+func journalUser(t *testing.T, j *journal.Journal, clientID string, state protocol.MessageState, at time.Time) {
 	t.Helper()
 	m := protocol.Message{ID: "u:" + clientID, AgentID: "default", ClientID: clientID, Role: protocol.RoleUser,
 		Text: "text of " + clientID, State: state, CreatedAt: at}
@@ -1015,7 +1015,7 @@ func TestRestartSettlesStaleQueued(t *testing.T) {
 	}
 
 	c.send(queueAction("x1", "u:q-live", protocol.QueueActionCancel))
-	if a := c.ack("x1"); a.Result != protocol.ResultDone {
+	if a := c.ack("x1"); a.Result != string(protocol.ResultDone) {
 		t.Fatalf("ack %+v", a)
 	}
 	if calls := fa.actionCalls(); !reflect.DeepEqual(calls, []string{"cancel A2"}) {

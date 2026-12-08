@@ -32,7 +32,7 @@ const (
 )
 
 // state is the message state a phase shows as ("" for hidden: never shown).
-func (p inputPhase) state() string {
+func (p inputPhase) state() protocol.MessageState {
 	switch p {
 	case phaseQueued:
 		return protocol.StateQueued

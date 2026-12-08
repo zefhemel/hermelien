@@ -85,7 +85,7 @@ func TestSubagentSteps(t *testing.T) {
 	if len(ts) != 1 || ts[0].State != protocol.TaskFailed || ts[0].Summary != "No flights found." || ts[0].Steps[1].State != protocol.StepFailed {
 		t.Fatalf("%+v", ts)
 	}
-	for status, want := range map[string]string{"completed": protocol.TaskDone, "timeout": protocol.TaskFailed, "error": protocol.TaskFailed, "interrupted": protocol.TaskCancelled} {
+	for status, want := range map[string]protocol.TaskState{"completed": protocol.TaskDone, "timeout": protocol.TaskFailed, "error": protocol.TaskFailed, "interrupted": protocol.TaskCancelled} {
 		tr := newTest()
 		tr.Apply(ev("subagent.start", "adm", 3, start))
 		evs, _ := tr.Apply(ev("subagent.complete", "adm", 3, `{"subagent_id":"sa-1","status":"`+status+`"}`))
@@ -173,7 +173,7 @@ func TestTodoTurnTask(t *testing.T) {
 	}
 	var got []string
 	for _, s := range tk.Steps {
-		got = append(got, s.Detail+"="+s.State)
+		got = append(got, s.Detail+"="+string(s.State))
 	}
 	if want := []string{"Read the file=done", "Fix the bug=running", "Run tests=pending"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("steps %v", got)

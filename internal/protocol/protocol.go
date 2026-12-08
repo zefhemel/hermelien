@@ -1,9 +1,11 @@
 // Package protocol defines the Hermelien wire types spoken between the Go
-// server and the PWA. It is the source of truth; web/src/protocol.ts mirrors
-// it field for field, and testdata/fixtures.json holds canonical examples that
-// both sides test against. Every JSON tag is camelCase. Nothing here knows
-// about Hermes.
+// server and the PWA. It is the source of truth: cmd/protogen generates
+// web/src/protocol.gen.ts from it (go generate), and testdata/fixtures.json
+// holds canonical examples that both sides test against. Every JSON tag is
+// camelCase. Nothing here knows about Hermes.
 package protocol
+
+//go:generate go run hermelien/cmd/protogen -out ../../web/src/protocol.gen.ts
 
 import (
 	"encoding/json"
@@ -13,35 +15,43 @@ import (
 	"time"
 )
 
-// Message roles.
+// Role is who wrote a message.
+type Role string
+
 const (
-	RoleUser  = "user"
-	RoleAgent = "agent"
+	RoleUser  Role = "user"
+	RoleAgent Role = "agent"
 )
 
-// Message states. The client additionally has "sending" for optimistic
-// messages that were not acked yet; the server never sends it.
+// MessageState is where a message is in its life. The client additionally
+// has "sending" for optimistic messages that were not acked yet; the server
+// never sends it.
+type MessageState string
+
 const (
-	StateStreaming = "streaming"
-	StateComplete  = "complete"
-	StateFailed    = "failed"
+	StateStreaming MessageState = "streaming"
+	StateComplete  MessageState = "complete"
+	StateFailed    MessageState = "failed"
 
 	// Waiting messages (user messages only): sent while the agent was busy,
 	// held in Hermes's queue until the current reply ends. They are not chat
 	// bubbles until they become StateComplete (Hermes started them, or a
 	// steer handed them to the running reply).
-	StateQueued    = "queued"    // waiting its turn
-	StateSteering  = "steering"  // being handed to the running reply
-	StateCancelled = "cancelled" // removed from the queue before it ran
+	StateQueued    MessageState = "queued"    // waiting its turn
+	StateSteering  MessageState = "steering"  // being handed to the running reply
+	StateCancelled MessageState = "cancelled" // removed from the queue before it ran
 )
 
-// Journaled event types.
+// EventType is the type of a journaled event. Each constant's "Data:"
+// comment names the type of its Data (cmd/protogen reads it).
+type EventType string
+
 const (
-	TypeAgentUpserted   = "agent.upserted"   // Data: Agent
-	TypeMessageUpserted = "message.upserted" // Data: Message
-	TypeAgentStatus     = "agent.status"     // Data: Status
-	TypePromptUpserted  = "prompt.upserted"  // Data: Prompt
-	TypeTaskUpserted    = "task.upserted"    // Data: Task
+	TypeAgentUpserted   EventType = "agent.upserted"   // Data: Agent
+	TypeMessageUpserted EventType = "message.upserted" // Data: Message
+	TypeAgentStatus     EventType = "agent.status"     // Data: Status
+	TypePromptUpserted  EventType = "prompt.upserted"  // Data: Prompt
+	TypeTaskUpserted    EventType = "task.upserted"    // Data: Task
 )
 
 // Agent is one Hermes agent (profile) as the app shows it.
@@ -52,9 +62,11 @@ type Agent struct {
 	// Avatar is the URL of the agent's picture, or "" to draw its face.
 	Avatar string `json:"avatar"`
 	// Color is the agent's tint (a CSS color: #hex, rgb() or hsl()), or "".
-	Color string `json:"color"`
-	// Shape is the face's shape (e.g. "squircle", "cloud"), or "" for the default.
-	Shape  string `json:"shape"`
+	// Optional for the client: caches from before it existed lack it.
+	Color string `json:"color" ts:"string?"`
+	// Shape is the face's shape (e.g. "squircle", "cloud"), or "" for the
+	// default. Optional for the client, as Color.
+	Shape  string `json:"shape" ts:"string?"`
 	Status string `json:"status"`
 	Unread int    `json:"unread"`
 }
@@ -65,11 +77,12 @@ type Message struct {
 	AgentID string `json:"agentId"`
 	// ClientID is the client-generated idempotency key of a user message
 	// (empty for agent messages and for user messages sent elsewhere).
-	ClientID  string    `json:"clientId,omitempty"`
-	Role      string    `json:"role"`  // RoleUser | RoleAgent
-	Text      string    `json:"text"`  // markdown
-	State     string    `json:"state"` // StateStreaming | StateComplete | StateFailed | StateQueued | StateSteering | StateCancelled
-	CreatedAt time.Time `json:"createdAt"`
+	ClientID string `json:"clientId,omitempty"`
+	Role     Role   `json:"role"`
+	// Text is markdown.
+	Text      string       `json:"text"`
+	State     MessageState `json:"state"`
+	CreatedAt time.Time    `json:"createdAt"`
 	// Activity is what the agent did while working on this reply (tool
 	// calls), in order. Agent messages only; absent when it did nothing.
 	Activity []Step `json:"activity,omitempty"`
@@ -78,12 +91,14 @@ type Message struct {
 	CanSteer bool `json:"canSteer,omitempty"`
 }
 
-// Step states.
+// StepState is where a step is.
+type StepState string
+
 const (
-	StepRunning = "running"
-	StepDone    = "done"
-	StepFailed  = "failed"
-	StepPending = "pending" // not started yet (a task's checklist item)
+	StepRunning StepState = "running"
+	StepDone    StepState = "done"
+	StepFailed  StepState = "failed"
+	StepPending StepState = "pending" // not started yet (a task's checklist item)
 )
 
 // Step is one thing an agent did while working on a reply: a tool call.
@@ -92,58 +107,68 @@ type Step struct {
 	Tool string `json:"tool"` // the agent's tool name, e.g. "terminal"
 	// Detail is a short description of the call from the agent (e.g. the
 	// command run); may be empty.
-	Detail     string `json:"detail,omitempty"`
-	State      string `json:"state"` // StepRunning | StepDone | StepFailed | StepPending
-	DurationMs int64  `json:"durationMs,omitempty"`
+	Detail     string    `json:"detail,omitempty"`
+	State      StepState `json:"state"`
+	DurationMs int64     `json:"durationMs,omitempty"`
 }
 
-// Prompt kinds.
+// PromptKind is what a prompt asks for.
+type PromptKind string
+
 const (
-	PromptApproval   = "approval"    // allow or refuse something the agent wants to do
-	PromptQuestion   = "question"    // one or more questions with choices and/or free text
-	PromptOnComputer = "on_computer" // needs the owner at the computer; never answered here
+	PromptApproval   PromptKind = "approval"    // allow or refuse something the agent wants to do
+	PromptQuestion   PromptKind = "question"    // one or more questions with choices and/or free text
+	PromptOnComputer PromptKind = "on_computer" // needs the owner at the computer; never answered here
 )
 
-// Prompt states.
+// PromptState is where a prompt is.
+type PromptState string
+
 const (
-	PromptOpen              = "open"
-	PromptAnswered          = "answered"           // answered from Hermelien
-	PromptAnsweredElsewhere = "answered_elsewhere" // answered on another device or app
-	PromptExpired           = "expired"            // the agent stopped waiting
-	PromptCancelled         = "cancelled"          // the turn was interrupted or the agent shut down
+	PromptOpen              PromptState = "open"
+	PromptAnswered          PromptState = "answered"           // answered from Hermelien
+	PromptAnsweredElsewhere PromptState = "answered_elsewhere" // answered on another device or app
+	PromptExpired           PromptState = "expired"            // the agent stopped waiting
+	PromptCancelled         PromptState = "cancelled"          // the turn was interrupted or the agent shut down
 )
 
-// Approval choices, in the order the buttons show them.
+// ApprovalChoice is an approval's answer, in the order the buttons show them.
+type ApprovalChoice string
+
 const (
-	ChoiceOnce   = "once"
-	ChoiceAlways = "always"
-	ChoiceDeny   = "deny"
+	ChoiceOnce   ApprovalChoice = "once"
+	ChoiceAlways ApprovalChoice = "always"
+	ChoiceDeny   ApprovalChoice = "deny"
 )
 
-// Answer results carried by AckFrame.Result for an answer frame.
+// AnswerResult is the result of an answer frame, carried by its ack.
+type AnswerResult string
+
 const (
-	ResultResolved        = "resolved"
-	ResultAlreadyResolved = "already_resolved"
-	ResultExpired         = "expired"
+	ResultResolved        AnswerResult = "resolved"
+	ResultAlreadyResolved AnswerResult = "already_resolved"
+	ResultExpired         AnswerResult = "expired"
 )
 
-// Queue action results carried by AckFrame.Result for a queueAction frame.
+// QueueResult is the result of a queueAction frame, carried by its ack.
+type QueueResult string
+
 const (
-	ResultDone        = "done"        // Hermes did it
-	ResultStarted     = "started"     // the message already started running
-	ResultGone        = "gone"        // Hermes no longer has the message
-	ResultUnavailable = "unavailable" // Hermes cannot do it right now
+	ResultDone        QueueResult = "done"        // Hermes did it
+	ResultStarted     QueueResult = "started"     // the message already started running
+	ResultGone        QueueResult = "gone"        // Hermes no longer has the message
+	ResultUnavailable QueueResult = "unavailable" // Hermes cannot do it right now
 )
 
 // Prompt is something the agent is waiting on the owner for: an approval, a
 // question, or something only possible at the computer.
 type Prompt struct {
-	ID        string     `json:"id"`
-	AgentID   string     `json:"agentId"`
-	Kind      string     `json:"kind"`  // PromptApproval | PromptQuestion | PromptOnComputer
-	State     string     `json:"state"` // PromptOpen | PromptAnswered | ...
-	CreatedAt time.Time  `json:"createdAt"`
-	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	ID        string      `json:"id"`
+	AgentID   string      `json:"agentId"`
+	Kind      PromptKind  `json:"kind"`
+	State     PromptState `json:"state"`
+	CreatedAt time.Time   `json:"createdAt"`
+	ExpiresAt *time.Time  `json:"expiresAt,omitempty"`
 	// MessageID is the agent message the prompt belongs to ("" if unknown).
 	MessageID string `json:"messageId"`
 	// Title is a plain-language sentence, e.g. "Hermes wants to delete a folder".
@@ -154,7 +179,7 @@ type Prompt struct {
 	Cautious bool `json:"cautious"`
 	// Choices are the approval choices offered: a subset of once|always|deny,
 	// in that order. Approvals only.
-	Choices []string `json:"choices,omitempty"`
+	Choices []ApprovalChoice `json:"choices,omitempty"`
 	// Questions are the questions asked, in order. Questions only.
 	Questions []Question `json:"questions,omitempty"`
 	// Answer is a human summary of the answer once answered ("Allowed
@@ -172,20 +197,24 @@ type Question struct {
 	Multi       bool `json:"multi"` // several choices may be picked
 }
 
-// Task kinds.
+// TaskKind is what a task is.
+type TaskKind string
+
 const (
-	TaskSubagent = "subagent"
-	TaskProcess  = "process"
-	TaskTurn     = "turn"
+	TaskSubagent TaskKind = "subagent"
+	TaskProcess  TaskKind = "process"
+	TaskTurn     TaskKind = "turn"
 )
 
-// Task states.
+// TaskState is where a task is.
+type TaskState string
+
 const (
-	TaskRunning   = "running"
-	TaskNeedsYou  = "needs_you"
-	TaskDone      = "done"
-	TaskFailed    = "failed"
-	TaskCancelled = "cancelled"
+	TaskRunning   TaskState = "running"
+	TaskNeedsYou  TaskState = "needs_you"
+	TaskDone      TaskState = "done"
+	TaskFailed    TaskState = "failed"
+	TaskCancelled TaskState = "cancelled"
 )
 
 // Task is a piece of background work: a delegated subagent, a background
@@ -193,8 +222,8 @@ const (
 type Task struct {
 	ID        string     `json:"id"`
 	AgentID   string     `json:"agentId"`
-	Kind      string     `json:"kind"`  // TaskSubagent | TaskProcess | TaskTurn
-	State     string     `json:"state"` // TaskRunning | TaskNeedsYou | ...
+	Kind      TaskKind   `json:"kind"`
+	State     TaskState  `json:"state"`
 	Title     string     `json:"title"`
 	Summary   string     `json:"summary"`
 	Steps     []Step     `json:"steps,omitempty"`
@@ -216,7 +245,7 @@ type Status struct {
 // that) and is global and monotonic across agents.
 type Event struct {
 	Seq     int64           `json:"seq"`
-	Type    string          `json:"type"`
+	Type    EventType       `json:"type"`
 	AgentID string          `json:"agentId"`
 	Data    json.RawMessage `json:"data"`
 
@@ -233,7 +262,7 @@ type Event struct {
 // Decode on an in-process event costs nothing. The cached value shares its
 // slices, maps and pointers with the argument: producers must not mutate
 // anything they passed to a constructor after emitting the event.
-func newEvent(typ, agentID string, data any) Event {
+func newEvent(typ EventType, agentID string, data any) Event {
 	b, err := json.Marshal(data)
 	if err != nil {
 		// Only plain structs of this package are marshaled here.
@@ -242,7 +271,7 @@ func newEvent(typ, agentID string, data any) Event {
 	return Event{Type: typ, AgentID: agentID, Data: b, entityID: entityOf(typ, agentID, data), value: data}
 }
 
-func entityOf(typ, agentID string, data any) string {
+func entityOf(typ EventType, agentID string, data any) string {
 	switch d := data.(type) {
 	case Message:
 		return d.ID
@@ -362,35 +391,30 @@ type (
 		AgentID  string `json:"agentId"`
 		Text     string `json:"text"`
 	}
-	HistoryFrame struct {
-		AgentID string `json:"agentId"`
-		Before  string `json:"before"`
-		Limit   int    `json:"limit"`
-	}
 	// AnswerFrame answers a prompt: Choice for an approval (once|always|deny),
 	// Answers (one per question, in order) for a question prompt.
 	AnswerFrame struct {
 		ClientID string           `json:"clientId"`
 		PromptID string           `json:"promptId"`
 		AgentID  string           `json:"agentId"`
-		Choice   string           `json:"choice,omitempty"`
+		Choice   ApprovalChoice   `json:"choice,omitempty"`
 		Answers  []QuestionAnswer `json:"answers,omitempty"`
 	}
 	// TaskActionFrame stops a task or steers it with new instructions (Text).
 	TaskActionFrame struct {
-		ClientID string `json:"clientId"`
-		TaskID   string `json:"taskId"`
-		AgentID  string `json:"agentId"`
-		Action   string `json:"action"` // TaskActionStop | TaskActionSteer
-		Text     string `json:"text,omitempty"`
+		ClientID string     `json:"clientId"`
+		TaskID   string     `json:"taskId"`
+		AgentID  string     `json:"agentId"`
+		Action   TaskAction `json:"action"`
+		Text     string     `json:"text,omitempty"`
 	}
 	// QueueActionFrame steers or cancels a waiting message (MessageID, a
 	// user message in StateQueued).
 	QueueActionFrame struct {
-		ClientID  string `json:"clientId"`
-		AgentID   string `json:"agentId"`
-		MessageID string `json:"messageId"`
-		Action    string `json:"action"` // QueueActionSteer | QueueActionCancel
+		ClientID  string      `json:"clientId"`
+		AgentID   string      `json:"agentId"`
+		MessageID string      `json:"messageId"`
+		Action    QueueAction `json:"action"`
 	}
 	// PingFrame asks for a PongFrame: a client checks that its socket is
 	// still alive (a suspended phone tab can keep a dead one).
@@ -406,16 +430,20 @@ type QuestionAnswer struct {
 	Skipped    bool     `json:"skipped,omitempty"`
 }
 
-// Task actions.
+// TaskAction is what a task frame does to its task.
+type TaskAction string
+
 const (
-	TaskActionStop  = "stop"
-	TaskActionSteer = "steer"
+	TaskActionStop  TaskAction = "stop"
+	TaskActionSteer TaskAction = "steer"
 )
 
-// Queue actions.
+// QueueAction is what a queueAction frame does to its waiting message.
+type QueueAction string
+
 const (
-	QueueActionSteer  = "steer"  // hand the message to the running reply now
-	QueueActionCancel = "cancel" // remove it from the queue
+	QueueActionSteer  QueueAction = "steer"  // hand the message to the running reply now
+	QueueActionCancel QueueAction = "cancel" // remove it from the queue
 )
 
 // Server → client frames.
@@ -431,9 +459,9 @@ type (
 	AckFrame struct {
 		ClientID  string `json:"clientId"`
 		MessageID string `json:"messageId"`
-		// Answers: ResultResolved | ResultAlreadyResolved | ResultExpired.
-		// Queue actions: ResultDone | ResultStarted | ResultGone | ResultUnavailable.
-		Result string `json:"result,omitempty"`
+		// Result is an AnswerResult for an answer, a QueueResult for a queue
+		// action.
+		Result string `json:"result,omitempty" ts:"AnswerResult|QueueResult"`
 	}
 	ErrorFrame struct {
 		ClientID string `json:"clientId,omitempty"`
@@ -456,7 +484,6 @@ type frameDef struct {
 var frameTable = map[reflect.Type]frameDef{
 	reflect.TypeFor[HelloFrame]():       {"hello", true, decodeAs[HelloFrame]},
 	reflect.TypeFor[SendFrame]():        {"send", true, decodeAs[SendFrame]},
-	reflect.TypeFor[HistoryFrame]():     {"history", true, decodeAs[HistoryFrame]},
 	reflect.TypeFor[AnswerFrame]():      {"answer", true, decodeAs[AnswerFrame]},
 	reflect.TypeFor[TaskActionFrame]():  {"task", true, decodeAs[TaskActionFrame]},
 	reflect.TypeFor[QueueActionFrame](): {"queueAction", true, decodeAs[QueueActionFrame]},
@@ -522,11 +549,6 @@ func (f HelloFrame) MarshalJSON() ([]byte, error) {
 func (f SendFrame) MarshalJSON() ([]byte, error) {
 	type plain SendFrame
 	return tagged(tagFor[SendFrame](), plain(f))
-}
-
-func (f HistoryFrame) MarshalJSON() ([]byte, error) {
-	type plain HistoryFrame
-	return tagged(tagFor[HistoryFrame](), plain(f))
 }
 
 func (f AnswerFrame) MarshalJSON() ([]byte, error) {
@@ -614,6 +636,17 @@ func decodeInto[T any](b []byte) (T, error) {
 func decodeAs[T any](b []byte) (any, error) { return decodeInto[T](b) }
 
 // DecodeClientFrame decodes a client → server frame into HelloFrame,
-// SendFrame, HistoryFrame, AnswerFrame, TaskActionFrame, QueueActionFrame or
-// PingFrame.
-func DecodeClientFrame(b []byte) (any, error) { return decodeFrame(b, true) }
+// SendFrame, AnswerFrame, TaskActionFrame, QueueActionFrame or PingFrame.
+// A frame that decodes but breaks its rules (Validate) is returned only in
+// the error, an *InvalidFrameError.
+func DecodeClientFrame(b []byte) (ClientFrame, error) {
+	v, err := decodeFrame(b, true)
+	if err != nil {
+		return nil, err
+	}
+	f := v.(ClientFrame)
+	if err := f.Validate(); err != nil {
+		return nil, &InvalidFrameError{Frame: f, Err: err}
+	}
+	return f, nil
+}

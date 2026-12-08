@@ -51,7 +51,7 @@ const (
 
 // TaskTarget says how to act on a task in Hermes.
 type TaskTarget struct {
-	Kind       string // protocol.TaskSubagent | TaskProcess | TaskTurn
+	Kind       protocol.TaskKind
 	HermesID   string // subagent id, process id, or admission id (turn)
 	Generation int64  // the turn's execution_generation (turn tasks; 0 if unknown)
 	Running    bool   // the task is still running (or waiting on the owner)
@@ -149,7 +149,7 @@ func (t *Translator) applySubagent(admissionID string, p hermes.SubagentEvent) [
 
 // subagentEnd is the task state a subagent's status ends it in, and false
 // while the status does not say it ended.
-func subagentEnd(status hermes.SubagentStatus) (state string, ended bool) {
+func subagentEnd(status hermes.SubagentStatus) (state protocol.TaskState, ended bool) {
 	switch status {
 	case hermes.SubagentStatusCompleted:
 		return protocol.TaskDone, true
@@ -163,7 +163,7 @@ func subagentEnd(status hermes.SubagentStatus) (state string, ended bool) {
 
 // processEnd is how a background command that exited with exit (nil: not
 // said) ends its task.
-func processEnd(exit *int) (state, summary string) {
+func processEnd(exit *int) (state protocol.TaskState, summary string) {
 	if exit != nil && *exit != 0 {
 		return protocol.TaskFailed, fmt.Sprintf(summaryExitFormat, *exit)
 	}
@@ -177,7 +177,7 @@ func (t *Translator) applyTodos(e hermes.Event, p hermes.TodoList) []protocol.Ev
 	}
 	steps := []protocol.Step{}
 	for _, td := range p.Todos {
-		var state string
+		var state protocol.StepState
 		switch td.Status {
 		case hermes.TodoCompleted:
 			state = protocol.StepDone
@@ -353,7 +353,7 @@ func (t *Translator) track(te *taskEntry) {
 }
 
 // endTask ends a running task. summary "" keeps the current one.
-func (t *Translator) endTask(te *taskEntry, state, summary string) []protocol.Event {
+func (t *Translator) endTask(te *taskEntry, state protocol.TaskState, summary string) []protocol.Event {
 	stepState := protocol.StepDone
 	if state != protocol.TaskDone {
 		stepState = protocol.StepFailed
@@ -445,7 +445,7 @@ func (te *taskEntry) snapshot() protocol.Task {
 }
 
 // finishSteps ends the running steps.
-func finishSteps(steps []protocol.Step, state string) {
+func finishSteps(steps []protocol.Step, state protocol.StepState) {
 	for i := range steps {
 		if steps[i].State == protocol.StepRunning {
 			steps[i].State = state
@@ -557,7 +557,7 @@ type taskVerdict struct {
 	// state is the state it ended in ("" still running). The verdict of a
 	// task missing from the list is applied once it missed reconcileMisses
 	// lists in a row.
-	state string
+	state protocol.TaskState
 	// summary is its summary; "" keeps the task's own, and says it
 	// finished when it is done and has none.
 	summary string
@@ -568,7 +568,7 @@ type taskVerdict struct {
 // reconcileKind settles the running tasks of kind against a Hermes list:
 // lookup is the verdict on the task hermesID, and false if the list does not
 // have it. Only changes are returned.
-func (t *Translator) reconcileKind(kind string, lookup func(hermesID string) (taskVerdict, bool)) []protocol.Event {
+func (t *Translator) reconcileKind(kind protocol.TaskKind, lookup func(hermesID string) (taskVerdict, bool)) []protocol.Event {
 	var events []protocol.Event
 	for _, te := range t.tasks.each {
 		if !te.running() || te.t.Kind != kind || te.target.HermesID == "" {

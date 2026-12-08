@@ -20,7 +20,7 @@ func openTemp(t *testing.T) (*Journal, string) {
 	return j, path
 }
 
-func msg(id, text, state string, at time.Time) protocol.Event {
+func msg(id, text string, state protocol.MessageState, at time.Time) protocol.Event {
 	return protocol.MessageUpserted(protocol.Message{
 		ID: id, AgentID: "default", Role: protocol.RoleAgent,
 		Text: text, State: state, CreatedAt: at,
@@ -290,11 +290,11 @@ func TestSnapshotPromptsAndTasks(t *testing.T) {
 	now := time.Now().UTC()
 	old := now.Add(-25 * time.Hour)
 	recent := now.Add(-time.Hour)
-	prompt := func(id, state string, at time.Time) protocol.Event {
+	prompt := func(id string, state protocol.PromptState, at time.Time) protocol.Event {
 		return protocol.PromptUpserted(protocol.Prompt{ID: id, AgentID: "default", Kind: protocol.PromptApproval,
 			State: state, CreatedAt: at, Title: id})
 	}
-	task := func(id, state string, at time.Time, ended *time.Time) protocol.Event {
+	task := func(id string, state protocol.TaskState, at time.Time, ended *time.Time) protocol.Event {
 		return protocol.TaskUpserted(protocol.Task{ID: id, AgentID: "default", Kind: protocol.TaskProcess,
 			State: state, Title: id, StartedAt: at, EndedAt: ended})
 	}
@@ -318,10 +318,10 @@ func TestSnapshotPromptsAndTasks(t *testing.T) {
 	}
 	var ps, ts []string
 	for _, p := range snap.Prompts {
-		ps = append(ps, p.ID+"="+p.State)
+		ps = append(ps, p.ID+"="+string(p.State))
 	}
 	for _, tk := range snap.Tasks {
-		ts = append(ts, tk.ID+"="+tk.State)
+		ts = append(ts, tk.ID+"="+string(tk.State))
 	}
 	if got, want := strings.Join(ps, ","), "p:a=open,p:b=open"; got != want {
 		t.Errorf("prompts %s, want %s", got, want)

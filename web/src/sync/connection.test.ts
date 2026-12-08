@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ClientFrame, Message, Prompt, ServerFrame, Task } from "../protocol";
+import type { ClientFrame, Message, Prompt, ServerFrame, Task, WireMessage } from "../protocol";
 import { getCursor, getOutbox, loadPrompts, loadRecent, loadTasks, openDB, type DB } from "../store/db";
 import {
   agents,
@@ -146,7 +146,7 @@ describe("connection", () => {
     await until(() => sends(s).length === 1, "send");
 
     const ack: ServerFrame = { t: "ack", clientId: m.clientId!, messageId: "u-1" };
-    const server: Message = {
+    const server: WireMessage = {
       id: "u-1",
       agentId: "default",
       clientId: m.clientId,
@@ -257,7 +257,7 @@ describe("connection", () => {
     const m = c.send("default", "hi");
     await until(() => sends(s).length === 1, "send");
 
-    const failed: Message = {
+    const failed: WireMessage = {
       id: "u-1",
       agentId: "default",
       clientId: m.clientId,

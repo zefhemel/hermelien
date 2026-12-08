@@ -129,7 +129,7 @@ func textHash(s string) uint64 {
 	return h.Sum64()
 }
 
-func waitingState(state string) bool {
+func waitingState(state protocol.MessageState) bool {
 	return state == protocol.StateQueued || state == protocol.StateSteering
 }
 

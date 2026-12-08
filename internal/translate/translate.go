@@ -314,7 +314,8 @@ func (t *Translator) setStatus(events []protocol.Event, s string) []protocol.Eve
 func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
 	out := make([]protocol.Message, 0, len(msgs))
 	for _, m := range msgs {
-		var role, clientID string
+		var role protocol.Role
+		var clientID string
 		switch m.Role {
 		case "user":
 			role, clientID = protocol.RoleUser, m.SubmissionID

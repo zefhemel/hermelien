@@ -9,7 +9,7 @@ import (
 	"hermelien/internal/translate"
 )
 
-func userMsg(clientID, state string, at time.Time) protocol.Message {
+func userMsg(clientID string, state protocol.MessageState, at time.Time) protocol.Message {
 	return protocol.Message{
 		ID: translate.UserMessageID(clientID), AgentID: "default", ClientID: clientID,
 		Role: protocol.RoleUser, Text: "text of " + clientID, State: state, CreatedAt: at,

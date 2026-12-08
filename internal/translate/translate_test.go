@@ -270,7 +270,7 @@ func checkTurn(t *testing.T, events []protocol.Event, live []protocol.Live, want
 	var users []string
 	for _, m := range messages(t, events) {
 		if m.Role == protocol.RoleUser {
-			users = append(users, m.ID+" "+m.State)
+			users = append(users, m.ID+" "+string(m.State))
 		}
 	}
 	if len(users) != 1 || !strings.HasSuffix(users[0], " complete") {

@@ -276,7 +276,7 @@ func TestReconcileGapCountsItsOwnEndedReplies(t *testing.T) {
 		name    string
 		pending map[string]bool
 		streams string
-		want    string // the ended reply's state
+		want    protocol.MessageState // the ended reply's state
 	}{
 		{"settled", nil, "Let me", protocol.StateComplete},
 		{"abandoned", resumed, "Something else", protocol.StateFailed},
