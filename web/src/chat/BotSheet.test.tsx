@@ -3,6 +3,7 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BotSheet, changes } from "./BotSheet";
+import { Sheet } from "./Sheet";
 import type { BotSettings } from "./botApi";
 
 let host: HTMLElement;
@@ -101,6 +102,37 @@ describe("BotSheet", () => {
     await flush();
     expect(host.querySelector(".sheet-error")?.textContent).toContain("changed elsewhere");
     expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("BotSheet Escape", () => {
+  it("closes only the top sheet", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const api = {
+      get: vi.fn(async () => settings),
+      update: vi.fn(async () => settings),
+      setPicture: vi.fn(async () => {}),
+      prepare: vi.fn(async (b: Blob) => b),
+    };
+    const botClose = vi.fn();
+    const topClose = vi.fn();
+    act(() =>
+      render(
+        <>
+          <BotSheet agentId="default" look={look} online onClose={botClose} api={api} />
+          <Sheet title="On top" onClose={topClose} />
+        </>,
+        host,
+      ),
+    );
+    await flush();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    vi.advanceTimersByTime(300);
+    expect(topClose).toHaveBeenCalledOnce();
+    expect(botClose).not.toHaveBeenCalled();
+    vi.useRealTimers();
   });
 });
 

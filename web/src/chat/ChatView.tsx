@@ -43,13 +43,11 @@ export function shouldDismissKeyboard(dy: number, composerFocused: boolean, list
  * Pinned counts too: while following a streaming reply the list can trail
  * the growing bottom by more than the threshold (S11).
  */
-export function listAtBottom(list: {
-  scrollHeight: number;
-  scrollTop: number;
-  clientHeight: number;
-  dataset: { pinned?: string };
-}): boolean {
-  return list.dataset.pinned === "1" || list.scrollHeight - list.scrollTop - list.clientHeight <= AT_BOTTOM_PX;
+export function listAtBottom(
+  list: { scrollHeight: number; scrollTop: number; clientHeight: number },
+  pinned: boolean,
+): boolean {
+  return pinned || list.scrollHeight - list.scrollTop - list.clientHeight <= AT_BOTTOM_PX;
 }
 
 export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, onRetry, onLogout, updateApi }: ChatViewProps) {
@@ -57,6 +55,9 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
   // Before the agent is known (first launch, no cache), the look saved last time.
   const look = agent ? lookOf(agent) : (readLook() ?? lookOf(undefined));
   const header = useRef<HTMLElement>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  // Whether the list follows the bottom (MessageList's onPinnedChange).
+  const pinned = useRef(false);
   const [editing, setEditing] = useState(false);
   const update = useServerUpdate(connection.value, updateApi);
   // The task whose sheet is open (by id, so the sheet follows its updates).
@@ -93,14 +94,14 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
         return;
       }
       startY = e.touches[0].clientY;
-      atBottom = listAtBottom(list);
+      atBottom = listAtBottom(list, pinned.current);
     };
     const onMove = (e: TouchEvent) => {
       if (startY === null || !list) return;
-      const field = root.querySelector<HTMLTextAreaElement>("[data-composer] textarea");
-      const focused = !!field && document.activeElement === field;
+      const ta = field.current;
+      const focused = !!ta && document.activeElement === ta;
       if (shouldDismissKeyboard(e.touches[0].clientY - startY, focused, atBottom)) {
-        field!.blur();
+        ta!.blur();
         startY = null;
       }
     };
@@ -145,10 +146,11 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
         onRetry={onRetry}
         onOpenTask={(t) => openTaskSheet(t.id)}
         jumpTo={jump}
+        onPinnedChange={(p) => (pinned.current = p)}
       />
       {/* In the composer's flow: the list gives it room, as when the composer grows. */}
       <UpNextTray key={agentId} agentId={agentId} online={connection.value === "online"} />
-      <Composer onSend={onSend} initialText={initialDraft} onDraft={onDraft} />
+      <Composer onSend={onSend} initialText={initialDraft} onDraft={onDraft} fieldRef={field} />
       {editing && cards && (
         <cards.BotSheet
           agentId={agentId}

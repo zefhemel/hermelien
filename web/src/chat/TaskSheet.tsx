@@ -3,13 +3,14 @@
 // Stopping asks first. Both need a connection.
 
 import { useContext, useState } from "preact/hooks";
+import { isLiveTask } from "../model";
 import type { Task, TaskAction } from "../protocol";
 import { connection } from "../store/chat";
 import { taskAction } from "../sync/actions";
 import { ConnectionContext } from "./ConnectionContext";
-import { errorCopy } from "./copy";
 import { Sheet } from "./Sheet";
-import { STATE_WORD, TaskDot, elapsedText, isLive, stepText, useNow } from "./TaskCard";
+import { STATE_WORD, TaskDot, elapsedText, stepText, useNow } from "./TaskCard";
+import { useAction } from "./useAction";
 
 export interface TaskSheetProps {
   task: Task;
@@ -21,48 +22,42 @@ export interface TaskSheetProps {
 }
 
 const FALLBACK_ERROR = "Couldn't reach Hermes. Try again.";
-const message = (e: unknown) => errorCopy(e, FALLBACK_ERROR);
 
 export function TaskSheet({ task, onClose, online, onAction }: TaskSheetProps) {
   const conn = useContext(ConnectionContext);
   const act = onAction ?? ((t: Task, a: TaskAction, text?: string) => taskAction(conn, t, a, text));
   const isOnline = online ?? connection.value === "online";
-  const live = isLive(task);
+  const live = isLiveTask(task);
   const now = useNow(live);
   const [confirming, setConfirming] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
-  const [error, setError] = useState("");
+  const { pending, error, run } = useAction();
+  const sending = pending === "steer";
 
+  // "Stopping…" stays once the stop is accepted, until the task ends.
   const stop = () => {
     setConfirming(false);
     setStopping(true);
-    setError("");
-    act(task, "stop").catch((e: unknown) => {
-      setStopping(false);
-      setError(message(e));
-    });
+    const done = act(task, "stop");
+    done.catch(() => setStopping(false)); // run shows the error
+    void run("stop", () => done, FALLBACK_ERROR);
   };
 
   const steer = () => {
     const text = draft.trim();
     if (!text || sending || !isOnline) return;
-    setSending(true);
     setSent(false);
-    setError("");
-    act(task, "steer", text).then(
+    const done = act(task, "steer", text);
+    done.then(
       () => {
-        setSending(false);
         setDraft("");
         setSent(true);
       },
-      (e: unknown) => {
-        setSending(false);
-        setError(message(e));
-      },
+      () => {}, // run shows the error
     );
+    void run("steer", () => done, FALLBACK_ERROR);
   };
 
   // A step still marked running when its task ended didn't get its own end.

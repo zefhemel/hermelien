@@ -8,6 +8,7 @@
 // them, and they show in Activity only. While a reply is awaited, a typing
 // placeholder row ends the timeline.
 
+import { isHiddenMessage, isLiveTask } from "../model";
 import type { Message, Prompt, Task } from "../protocol";
 import { timeOf } from "../time";
 
@@ -101,16 +102,11 @@ export function calibrationKey(i: Item): string {
   }
 }
 
-/** Waiting (up next) or cancelled: not a row in the chat. */
-export const isHidden = (m: Message) => m.state === "queued" || m.state === "steering" || m.state === "cancelled";
-
 /** The newest message the chat shows (waiting and cancelled ones are not in it). */
 export function lastShown(list: readonly Message[]): Message | undefined {
-  for (let i = list.length - 1; i >= 0; i--) if (!isHidden(list[i])) return list[i];
+  for (let i = list.length - 1; i >= 0; i--) if (!isHiddenMessage(list[i])) return list[i];
   return undefined;
 }
-
-const live = (t: Task) => t.state === "running" || t.state === "needs_you";
 
 /**
  * Merges an agent's messages (oldest first), prompts and tasks. A closed
@@ -120,7 +116,7 @@ const live = (t: Task) => t.state === "running" || t.state === "needs_you";
  */
 export function buildTimeline(all: Message[], prompts: Prompt[], tasks: Task[] = [], typingFor?: string): Item[] {
   // Waiting messages live in the up next tray; a cancelled one is gone.
-  const msgs = all.some(isHidden) ? all.filter((m) => !isHidden(m)) : all;
+  const msgs = all.some(isHiddenMessage) ? all.filter((m) => !isHiddenMessage(m)) : all;
   const shown = tasks.filter((t) => t.kind !== "turn");
   const out: Item[] =
     prompts.length === 0 && shown.length === 0 ? msgs.map(messageRow) : withCards(msgs, prompts, shown);
@@ -138,7 +134,7 @@ function withCards(msgs: Message[], prompts: Prompt[], shown: Task[]): Item[] {
   });
   const cards = [
     ...prompts.map((p) => card(p.createdAt, p.state === "open", p.messageId, { kind: "prompt", prompt: p })),
-    ...shown.map((t) => card(t.startedAt, live(t), t.messageId, { kind: "task", task: t })),
+    ...shown.map((t) => card(t.startedAt, isLiveTask(t), t.messageId, { kind: "task", task: t })),
   ].sort((a, b) => a.at - b.at);
   // Cards to put after message i; -1 for before the first message.
   const after = new Map<number, (PromptRow | TaskRow)[]>();

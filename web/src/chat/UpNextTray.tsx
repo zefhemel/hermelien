@@ -11,7 +11,7 @@ import type { Message, QueueAction } from "../protocol";
 import { upNext } from "../store/chat";
 import { queueAction } from "../sync/actions";
 import { ConnectionContext } from "./ConnectionContext";
-import { errorCopy } from "./copy";
+import { useAction } from "./useAction";
 
 export interface UpNextTrayProps {
   agentId: string;
@@ -23,7 +23,6 @@ export interface UpNextTrayProps {
 const FALLBACK_ERROR = "That couldn't be sent.";
 const ERROR_MS = 6000;
 const STEER_HOLD_MS = 10_000;
-const message = (e: unknown) => errorCopy(e, FALLBACK_ERROR);
 
 /** A steer tapped here: the row's state then, and which tap it was. */
 interface Hold {
@@ -54,13 +53,16 @@ export function UpNextTray({ agentId, online, onAction }: UpNextTrayProps) {
       t.clear();
     };
   }, []);
-  const [error, setError] = useState("");
-
+  // Only the error is used: rows show their own state, and several can be in flight.
+  const { error, run } = useAction();
+  // An error shows for ERROR_MS; the next steer or delete clears it.
+  const [faded, setFaded] = useState(false);
+  const shownError = faded ? null : error;
   useEffect(() => {
-    if (!error) return;
-    const t = setTimeout(() => setError(""), ERROR_MS);
+    if (!error || faded) return;
+    const t = setTimeout(() => setFaded(true), ERROR_MS);
     return () => clearTimeout(t);
-  }, [error]);
+  }, [error, faded]);
 
   // Forget deletes whose row has left, and steers the server has taken over.
   useEffect(() => {
@@ -76,7 +78,7 @@ export function UpNextTray({ agentId, online, onAction }: UpNextTrayProps) {
   }, [all, steering]);
 
   const list = all.filter((m) => !deleting.has(m.id));
-  if (list.length === 0 && !error) return null;
+  if (list.length === 0 && !shownError) return null;
 
   const without = (s: ReadonlySet<string>, id: string) => new Set([...s].filter((x) => x !== id));
   /** Drops row id's hold, if it is still hold n (a later steer has its own). */
@@ -89,10 +91,11 @@ export function UpNextTray({ agentId, online, onAction }: UpNextTrayProps) {
     });
 
   const steer = (m: Message) => {
-    setError("");
+    setFaded(false);
     const n = ++nextHold.current;
     setSteering((s) => new Map(s).set(m.id, { was: m.state, n }));
-    act(m, "steer").then(
+    const done = act(m, "steer");
+    done.then(
       // Accepted: the server's copy takes over when it changes; should it
       // never (nothing to report), don't hold the row forever.
       () => {
@@ -104,20 +107,17 @@ export function UpNextTray({ agentId, online, onAction }: UpNextTrayProps) {
           }, STEER_HOLD_MS),
         );
       },
-      (e: unknown) => {
-        unsteer(m.id, n);
-        setError(message(e));
-      },
+      () => unsteer(m.id, n), // run shows the error
     );
+    void run(m.id, () => done, FALLBACK_ERROR);
   };
 
   const remove = (m: Message) => {
-    setError("");
+    setFaded(false);
     setDeleting((s) => new Set(s).add(m.id));
-    act(m, "cancel").catch((e: unknown) => {
-      setDeleting((s) => without(s, m.id));
-      setError(message(e));
-    });
+    const done = act(m, "cancel");
+    done.catch(() => setDeleting((s) => without(s, m.id))); // run shows the error
+    void run(m.id, () => done, FALLBACK_ERROR);
   };
 
   // Tapping the tray's buttons keeps the keyboard up, as the send button does.
@@ -171,9 +171,9 @@ export function UpNextTray({ agentId, online, onAction }: UpNextTrayProps) {
           })}
         </ul>
       )}
-      {error && (
+      {shownError && (
         <p class="upnext-error" role="alert">
-          {error}
+          {shownError}
         </p>
       )}
     </section>

@@ -5,10 +5,12 @@
 // Copy rules: no raw errors, ids or method names. The command an approval is
 // about may be shown, code-styled, under the plain-language title.
 
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useState } from "preact/hooks";
 import type { AnswerResult, ApprovalChoice, Prompt, PromptState, Question, QuestionAnswer } from "../protocol";
+import { stateClass } from "../model";
 import { answerSummary } from "../sync/actions";
-import { errorCopy, OFFLINE_COPY } from "./copy";
+import { OFFLINE_COPY } from "./copy";
+import { useAction } from "./useAction";
 
 export interface PromptAnswer {
   choice?: ApprovalChoice;
@@ -74,21 +76,13 @@ export function PromptCard(props: PromptCardProps) {
 function Card({ prompt, online, onAnswer }: PromptCardProps) {
   // The outcome of our own answer, until the journaled prompt says so too.
   const [local, setLocal] = useState<{ state: PromptState; answer: string } | null>(null);
-  const [pending, setPending] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const mounted = useRef(true);
-  useEffect(
-    () => () => {
-      mounted.current = false;
-    },
-    [],
-  );
+  const { pending, error, run } = useAction();
 
   const state: PromptState = prompt.state !== "open" ? prompt.state : (local?.state ?? "open");
   if (state !== "open") {
     const answer = prompt.state !== "open" ? prompt.answer : (local?.answer ?? "");
     return (
-      <div class={`prompt-card is-closed is-${state.replace("_", "-")}`} data-kind={prompt.kind}>
+      <div class={`prompt-card is-closed ${stateClass(state)}`} data-kind={prompt.kind}>
         <span class="prompt-outcome">{outcomeText({ kind: prompt.kind, answer }, state)}</span>
         <span class="prompt-closed-title">{closedTitle(prompt)}</span>
       </div>
@@ -107,24 +101,17 @@ function Card({ prompt, online, onAnswer }: PromptCardProps) {
   const busy = pending !== null;
   const send = (key: string, a: PromptAnswer) => {
     if (!online || busy) return;
-    setPending(key);
-    setError("");
-    onAnswer(a).then(
-      (r) => {
-        if (!mounted.current) return;
-        setPending(null);
+    const answered = onAnswer(a);
+    answered.then(
+      (r) =>
         setLocal(
           r === "resolved"
             ? { state: "answered", answer: answerSummary(prompt, a) }
             : { state: r === "expired" ? "expired" : "answered_elsewhere", answer: "" },
-        );
-      },
-      (e: unknown) => {
-        if (!mounted.current) return;
-        setPending(null);
-        setError(errorCopy(e, "Couldn't send your answer. Try again."));
-      },
+        ),
+      () => {}, // run shows the error
     );
+    void run(key, () => answered, "Couldn't send your answer. Try again.");
   };
 
   const footer = (

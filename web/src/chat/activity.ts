@@ -78,13 +78,3 @@ export function activitySummary(steps: readonly Step[]): string {
   const failed = steps.filter((s) => s.state === "failed").length;
   return failed > 0 ? `${head} · ${failed} failed` : head;
 }
-
-/**
- * The step to show on the live line under a reply in progress: the newest
- * running step, else (while no text has arrived) the newest finished one.
- */
-export function currentStep(steps: readonly Step[] | undefined, hasText: boolean): Step | undefined {
-  if (!steps) return undefined;
-  for (let i = steps.length - 1; i >= 0; i--) if (steps[i].state === "running") return steps[i];
-  return hasText ? undefined : steps[steps.length - 1];
-}

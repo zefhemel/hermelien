@@ -12,7 +12,7 @@
 
 import { computed, signal } from "@preact/signals";
 import type { JSX } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState, type MutableRef } from "preact/hooks";
 import { keyboardOpen } from "./viewport";
 
 const MAX_LINES = 6;
@@ -23,6 +23,8 @@ export interface ComposerProps {
   initialText?: string;
   /** Called with the draft text on every change. */
   onDraft?: (text: string) => void;
+  /** Set to the text field (the chat blurs it on a swipe down). */
+  fieldRef?: MutableRef<HTMLTextAreaElement | null>;
 }
 
 /** The composer has focus (read by the update machinery: no reload while typing). */
@@ -87,9 +89,10 @@ export function prefersAutofocus(): boolean {
   return typeof matchMedia === "function" && matchMedia("(hover: hover) and (pointer: fine)").matches;
 }
 
-export function Composer({ onSend, initialText = "", onDraft }: ComposerProps) {
+export function Composer({ onSend, initialText = "", onDraft, fieldRef }: ComposerProps) {
   const [text, setText] = useState(initialText);
-  const ta = useRef<HTMLTextAreaElement>(null);
+  const own = useRef<HTMLTextAreaElement>(null);
+  const ta = fieldRef ?? own;
 
   useLayoutEffect(() => {
     if (ta.current) autosize(ta.current);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Step } from "../protocol";
-import { activitySummary, currentStep, stepDetail, formatDuration, stepLabel } from "./activity";
+import { currentStep } from "../model";
+import { activitySummary, stepDetail, formatDuration, stepLabel } from "./activity";
 
 const step = (tool: string, state: Step["state"] = "done", id = tool): Step => ({ id, tool, state });
 

@@ -46,6 +46,8 @@ export interface MessageListProps {
   loadHistory?: FetchHistory;
   /** Resends a failed user message ("Tap to retry"). */
   onRetry?: (msg: Message) => void;
+  /** The list started or stopped following the bottom (pinned). */
+  onPinnedChange?: (pinned: boolean) => void;
 }
 
 /** Horizontal and vertical padding of the scroller, which is outside the virtualizer's coordinates. */
@@ -61,7 +63,7 @@ function paddings(el: HTMLElement): { x: number; y: number; left: string; right:
 
 const cardId = (m: Item) => (m.kind === "prompt" ? m.prompt.id : m.kind === "task" ? m.task.id : "");
 
-export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOpenTask, jumpTo }: MessageListProps) {
+export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOpenTask, jumpTo, onPinnedChange }: MessageListProps) {
   const base = messages.value.get(agentId) ?? EMPTY;
   const showTyping = typingAfter(agentId).value !== null;
   const cards = prompts(agentId).value;
@@ -101,6 +103,8 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
   };
   const loadOlderRef = useRef(maybeLoadOlder);
   loadOlderRef.current = maybeLoadOlder;
+  const pinnedRef = useRef(onPinnedChange);
+  pinnedRef.current = onPinnedChange;
 
   // The scroll controller, the background measurer and one shared
   // ResizeObserver for the scroller (viewport height) and every row.
@@ -115,6 +119,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
         if (!isAway) setUnread(false);
       },
       scrolled: () => loadOlderRef.current(),
+      pinned: (p) => pinnedRef.current?.(p),
     });
     const box = measureBox.current!;
     const measurer = backgroundMeasurer(box, model, ctl, () => {

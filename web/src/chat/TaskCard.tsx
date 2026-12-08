@@ -3,6 +3,7 @@
 // it ended) and how long it has taken. Tapping it opens the task sheet.
 
 import { useEffect, useState } from "preact/hooks";
+import { currentStep, isLiveTask, ms, stateClass } from "../model";
 import type { Step, Task, TaskState } from "../protocol";
 import { stepLabel } from "./activity";
 
@@ -22,41 +23,27 @@ export const STATE_WORD: Record<TaskState, string> = {
   cancelled: "Stopped",
 };
 
-export const isLive = (t: Pick<Task, "state">) => t.state === "running" || t.state === "needs_you";
-
 /** A step in plain words: a checklist item by its own text, a tool call by its phrase. */
 export function stepText(s: Step): string {
   return s.tool === "todo" && s.detail ? s.detail : stepLabel(s);
 }
 
-/** The step a running task is on: the newest running one, else the next to do, else the last. */
-export function nowStep(steps: readonly Step[] | undefined): Step | undefined {
-  if (!steps || steps.length === 0) return undefined;
-  for (let i = steps.length - 1; i >= 0; i--) if (steps[i].state === "running") return steps[i];
-  return steps.find((s) => s.state === "pending") ?? steps[steps.length - 1];
-}
-
 /** The card's one line: what it is doing now, or how it ended. */
 export function taskLine(t: Task): string {
   if (t.state === "running") {
-    const s = nowStep(t.steps);
+    // The step it is on: the newest running one, else the next to do, else the last.
+    const s = currentStep(t.steps, false, true);
     return s ? stepText(s) : ENDED.running;
   }
   if (t.state === "needs_you") return ENDED.needs_you;
   return t.summary || ENDED[t.state];
 }
 
-const parse = (t: string | undefined) => {
-  const v = t ? Date.parse(t) : NaN;
-  return Number.isFinite(v) ? v : NaN;
-};
-
 /** "42s", "3m 5s", "1h 2m": since it started, until it ended (or now). */
 export function elapsedText(t: Pick<Task, "startedAt" | "endedAt">, now = Date.now()): string {
-  const start = parse(t.startedAt);
-  if (Number.isNaN(start)) return "";
-  const end = parse(t.endedAt);
-  const s = Math.max(0, Math.floor(((Number.isNaN(end) ? now : end) - start) / 1000));
+  const start = ms(t.startedAt);
+  if (!start) return "";
+  const s = Math.max(0, Math.floor(((ms(t.endedAt) || now) - start) / 1000));
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ${s % 60}s`;
@@ -76,7 +63,7 @@ export function useNow(on: boolean): number {
 }
 
 export function TaskDot({ state }: { state: TaskState }) {
-  return <span class={`task-dot is-${state.replace("_", "-")}`} aria-hidden="true" />;
+  return <span class={`task-dot ${stateClass(state)}`} aria-hidden="true" />;
 }
 
 export interface TaskCardProps {
@@ -85,12 +72,12 @@ export interface TaskCardProps {
 }
 
 export function TaskCard({ task, onOpen }: TaskCardProps) {
-  const running = isLive(task);
+  const running = isLiveTask(task);
   const now = useNow(running);
   return (
     <button
       type="button"
-      class={`task-card is-${task.state.replace("_", "-")}`}
+      class={`task-card ${stateClass(task.state)}`}
       onClick={onOpen}
       aria-label={`${task.title}. ${STATE_WORD[task.state]}. Open`}
     >

@@ -6,6 +6,7 @@
 // stored here (spec: media metadata only).
 
 import { openDB as idbOpen, type DBSchema, type IDBPDatabase, type IDBPTransaction } from "idb";
+import { isLiveTask } from "../model";
 import type { Agent, Event, Message, Prompt, Snapshot, Task } from "../protocol";
 import { timeOf } from "../time";
 import { applied, applyAck, applyAgentEvent, failSend, optimisticId, type Applied } from "./apply";
@@ -156,7 +157,6 @@ export async function loadTasks(db: DB, agentId: string): Promise<Task[]> {
   return rows.sort((a, b) => timeOf(a.startedAt) - timeOf(b.startedAt));
 }
 
-const taskRunning = (t: Task) => t.state === "running" || t.state === "needs_you";
 
 /**
  * Applies journal events and advances the cursor, in one transaction.
@@ -207,7 +207,7 @@ export async function applySnapshot(db: DB, s: Snapshot): Promise<void> {
   for (const p of s.prompts) await prompts.put(p);
   const tasks = tx.objectStore("tasks");
   for (let tc = await tasks.openCursor(); tc; tc = await tc.continue()) {
-    if (taskRunning(tc.value)) await tc.delete();
+    if (isLiveTask(tc.value)) await tc.delete();
   }
   for (const t of s.tasks) await tasks.put(t);
   await tx.objectStore("meta").put({ k: "cursor", v: s.cursor });
@@ -246,7 +246,7 @@ export async function purge(db: DB, perAgent = 2000): Promise<number> {
     }
     const tasks = tx.objectStore("tasks");
     for (let tc = await tasks.openCursor(idRange(agentId)); tc; tc = await tc.continue()) {
-      if (!taskRunning(tc.value) && timeOf(tc.value.startedAt) < oldest) await tc.delete();
+      if (!isLiveTask(tc.value) && timeOf(tc.value.startedAt) < oldest) await tc.delete();
     }
   }
   await tx.done;

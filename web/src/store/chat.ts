@@ -3,6 +3,7 @@
 // so neither re-renders the list.
 
 import { computed, signal, type ReadonlySignal, type Signal } from "@preact/signals";
+import { isWaitingMessage } from "../model";
 import type { Agent, Live, Message, Prompt, Task } from "../protocol";
 import { timeOf } from "../time";
 import { lastShown } from "../chat/timeline";
@@ -88,8 +89,7 @@ function setList(agentId: string, list: Message[]): void {
 
 const upNextSignals: Map<string, Signal<Message[]>> = new Map();
 
-const waitingOf = (list: Message[]): Message[] =>
-  list.filter((m) => m.role === "user" && (m.state === "queued" || m.state === "steering"));
+const waitingOf = (list: Message[]): Message[] => list.filter(isWaitingMessage);
 
 /**
  * An agent's waiting messages (user messages Hermes holds in its queue, or is

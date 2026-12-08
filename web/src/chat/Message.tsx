@@ -8,8 +8,9 @@
 
 import { effect } from "@preact/signals";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { currentStep, reducedMotion } from "../model";
 import type { Message as ChatMessage, Step } from "../protocol";
-import { activitySummary, currentStep, formatDuration, stepDetail, stepLabel } from "./activity";
+import { activitySummary, formatDuration, stepDetail, stepLabel } from "./activity";
 import { liveText, status } from "../store/chat";
 import { freshIds } from "./fresh";
 import { renderMarkdown, splitBlocks } from "./markdown";
@@ -20,9 +21,6 @@ export interface MessageProps {
   /** Called from a failed user message's "Tap to retry" button. */
   onRetry?: (msg: ChatMessage) => void;
 }
-
-const reducedMotion = () =>
-  typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** The full text received so far: the live signal while streaming, else the journaled text. */
 function received(msg: ChatMessage): string {

@@ -12,6 +12,7 @@
 // snap instantly. Any user input cancels the follow. Sending pins the list back
 // to the bottom, and "jump to latest" appears when the user has scrolled away.
 
+import { reducedMotion } from "../../model";
 import type { Range, Virtualizer } from "../virtualizer";
 import { sameRange } from "./ListModel";
 
@@ -51,10 +52,9 @@ export interface ScrollHooks {
   away(isAway: boolean): void;
   /** After a user scroll was applied (page in older history). */
   scrolled?(): void;
+  /** The list started or stopped sticking to the bottom. */
+  pinned?(isPinned: boolean): void;
 }
-
-const reducedMotion = () =>
-  typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const now = () => performance.now();
 
@@ -305,13 +305,15 @@ export class ScrollController {
   }
 
   /**
-   * Marks the scroller data-pinned="1" while the list sticks to the bottom
-   * (also while easing to it), so QA metrics can tell following new content
-   * from a jump.
+   * Tells the pinned hook while the list sticks to the bottom (also while
+   * easing to it). The scroller's data-pinned="1" mirrors it for QA metrics
+   * only, to tell following new content from a jump.
    */
   #markPinned(): void {
     const p = this.#v.stickToBottom ? "1" : "0";
-    if (this.#el.dataset.pinned !== p) this.#el.dataset.pinned = p;
+    if (this.#el.dataset.pinned === p) return;
+    this.#el.dataset.pinned = p;
+    this.#hooks.pinned?.(p === "1");
   }
 
   #applyDev(): void {

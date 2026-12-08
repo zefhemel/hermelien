@@ -36,15 +36,17 @@ function setup() {
   const el = new FakeScroller();
   const content = { style: { transform: "" } } as unknown as HTMLElement;
   const away: boolean[] = [];
+  const pinned: boolean[] = [];
   const hooks: ScrollHooks = {
     content,
     rendered: () => v.range(),
     rerender: () => {},
     away: (a) => away.push(a),
+    pinned: (p) => pinned.push(p),
   };
   const ctl = new ScrollController(el as unknown as HTMLElement, v, hooks);
   ctl.restore("snap");
-  return { v, el, content, away, ctl };
+  return { v, el, content, away, pinned, ctl };
 }
 
 /** A user scroll: input, then the scroll event at the new position. */
@@ -74,6 +76,17 @@ afterEach(() => {
 });
 
 describe("ScrollController", () => {
+  it("tells the pinned hook when the list starts and stops following the bottom", () => {
+    const { el, pinned, ctl } = setup();
+    expect(pinned).toEqual([true]);
+    userScroll(el, 2000);
+    expect(pinned).toEqual([true, false]);
+    clock += 1000;
+    ctl.jumpToLatest();
+    expect(pinned).toEqual([true, false, true]);
+    ctl.dispose();
+  });
+
   it("follows growth at the bottom with an eased scroll", () => {
     const { v, el, ctl } = setup();
     expect(el.scrollTop).toBe(BOTTOM);
