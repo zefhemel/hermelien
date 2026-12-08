@@ -14,3 +14,6 @@ qa/
 docs/
 design/
 .superpowers/
+
+# The server's Web Push key (lives in the data dir; never commit one)
+vapid.pem

@@ -28,6 +28,7 @@ import (
 	"hermelien/internal/hermes/fakegw"
 	"hermelien/internal/journal"
 	"hermelien/internal/protocol"
+	"hermelien/internal/push"
 	"hermelien/internal/server"
 	"hermelien/internal/update"
 	"hermelien/web"
@@ -80,6 +81,7 @@ func run() error {
 	updateEvery := flag.Duration("update-interval", 6*time.Hour, "how often to check GitHub for a newer edge build (also at startup); 0 turns checks off")
 	updateAPI := flag.String("update-api", update.DefaultAPI, "GitHub API base URL for update checks")
 	updateRepo := flag.String("update-repo", update.DefaultRepo, "GitHub repository with the edge release")
+	pushAllow := flag.String("push-allow-endpoint", "", "extra push endpoint URL prefixes to accept (tests only)")
 	flag.Usage = usage
 	flag.Parse()
 	if err := applyEnv(flag.CommandLine, nil); err != nil {
@@ -112,6 +114,11 @@ func run() error {
 	if err := os.MkdirAll(filepath.Dir(*dbPath), 0o700); err != nil {
 		return err
 	}
+	pushCfg, vapidPath, err := loadPush(*dbPath, *pushAllow)
+	if err != nil {
+		return err
+	}
+	log.Info("push notifications on", "key", vapidPath)
 	j, err := journal.Open(*dbPath)
 	if err != nil {
 		return err
@@ -184,6 +191,7 @@ func run() error {
 		AllowedHosts:   splitList(*hosts),
 		Updates:        updates,
 		Auth:           login,
+		Push:           pushCfg,
 		Logger:         log,
 	}, map[string]server.AgentPort{agentID: agent}, j)
 	if staticFS == nil {
@@ -225,6 +233,22 @@ func run() error {
 	<-agentDone
 	<-controlDone
 	return result // the deferred closes (journal, fake gateway) run before main execs
+}
+
+// loadPush reads the server's VAPID key pair from vapid.pem beside the
+// journal database (creating it on first start) and turns push on. allow is
+// the --push-allow-endpoint value. It returns the key file's path for the log.
+func loadPush(dbPath, allow string) (*server.PushConfig, string, error) {
+	path := filepath.Join(filepath.Dir(dbPath), "vapid.pem")
+	vapid, err := push.LoadOrCreateVAPID(path)
+	if err != nil {
+		return nil, "", fmt.Errorf("push keys: %w", err)
+	}
+	return &server.PushConfig{
+		VAPID:          vapid,
+		Sender:         &push.Sender{VAPID: vapid},
+		AllowEndpoints: splitList(allow),
+	}, path, nil
 }
 
 // setupAuth turns the login on when HERMELIEN_USERNAME and
