@@ -37,7 +37,9 @@ function tallBodies(): void {
   const ch = Object.getOwnPropertyDescriptor(proto, "clientHeight");
   Object.defineProperty(proto, "scrollHeight", { configurable: true, get: () => 900 });
   Object.defineProperty(proto, "clientHeight", { configurable: true, get: () => 180 });
+  const prev = restore;
   restore = () => {
+    prev?.();
     if (sh) Object.defineProperty(proto, "scrollHeight", sh);
     else delete (proto as { scrollHeight?: number }).scrollHeight;
     if (ch) Object.defineProperty(proto, "clientHeight", ch);
@@ -46,6 +48,34 @@ function tallBodies(): void {
 }
 
 const toggle = () => host.querySelector<HTMLButtonElement>(".report-toggle");
+
+/** Replaces ResizeObserver with one whose callbacks the test fires; returns the fire function. */
+function fakeResizeObserver(): () => void {
+  const real = globalThis.ResizeObserver;
+  const live = new Set<() => void>();
+  class Fake {
+    private readonly fire: () => void;
+    constructor(cb: ResizeObserverCallback) {
+      this.fire = () => cb([], this as unknown as ResizeObserver);
+    }
+    observe() {
+      live.add(this.fire);
+    }
+    unobserve() {
+      live.delete(this.fire);
+    }
+    disconnect() {
+      live.delete(this.fire);
+    }
+  }
+  globalThis.ResizeObserver = Fake as unknown as typeof ResizeObserver;
+  const prev = restore;
+  restore = () => {
+    prev?.();
+    globalThis.ResizeObserver = real;
+  };
+  return () => live.forEach((f) => f());
+}
 
 describe("ReportCard", () => {
   it("shows the job title, the body as markdown and the footer", () => {
@@ -79,5 +109,18 @@ describe("ReportCard", () => {
 
     act(() => toggle()!.click());
     expect(toggle()?.textContent).toBe("Show all");
+  });
+
+  it("measures again when the body is resized, so a body that wraps past the clamp gets a toggle", () => {
+    const resize = fakeResizeObserver();
+    act(() => render(<ReportCard msg={report({ id: "rep:narrowed" })} />, host));
+    expect(toggle()).toBeNull();
+    expect(host.querySelector(".report-card.is-clamped")).toBeNull();
+
+    // The window narrows: the same body now wraps past 8 lines.
+    tallBodies();
+    act(() => resize());
+    expect(toggle()?.textContent).toBe("Show all");
+    expect(host.querySelector(".report-card.is-clamped")).not.toBeNull();
   });
 });

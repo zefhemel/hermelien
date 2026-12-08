@@ -24,7 +24,14 @@ export function ReportCard({ msg }: { msg: Message }) {
   const html = useMemo(() => renderMarkdown(msg.text), [msg.text]);
   useLayoutEffect(() => {
     const el = body.current;
-    if (el && !open) setOverflows(el.scrollHeight > el.clientHeight + 1);
+    if (!el || open) return;
+    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    // The clamp is CSS, so a narrower window or a late font can push the body
+    // past it after mount: measure again whenever the body changes size.
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [html, open]);
   const toggle = () => {
     if (open) openReports.delete(msg.id);
