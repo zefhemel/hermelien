@@ -238,7 +238,7 @@ func checkTurn(t *testing.T, events []protocol.Event, live []protocol.Live, want
 	if n := len(got); n < 3 || got[0] != "Thinking…" || got[n-2] != "Typing…" || got[n-1] != "" {
 		t.Errorf("status lines %q, want Thinking…, [thinking lines], Typing…, \"\"", got)
 	}
-	for _, s := range got[1 : max(1, len(got)-2)] {
+	for _, s := range got[1:max(1, len(got)-2)] {
 		if !strings.HasSuffix(s, "…") || strings.Contains(s, "...") {
 			t.Errorf("thinking line %q", s)
 		}

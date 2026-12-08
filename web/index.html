@@ -36,7 +36,7 @@
         --accent-ink: #f7f4ee;
         --danger: #b3261e;
         --radius: 20px;
-        --header-h: 56px;
+        --header-h: 64px;
         --safe-top: env(safe-area-inset-top, 0px);
         --safe-bottom: env(safe-area-inset-bottom, 0px);
         --safe-left: env(safe-area-inset-left, 0px);
@@ -92,44 +92,185 @@
         transform: translateY(var(--vv-top, 0px));
         overflow: hidden;
       }
+      /* Floating header: the bot's face and name over the top of the
+         conversation, which scrolls underneath a soft, blurred fade. */
       .header {
-        flex: none;
-        display: flex;
-        align-items: center;
-        gap: 10px;
+        position: absolute;
+        z-index: 5;
+        top: 0;
+        left: 0;
+        right: 0;
         height: calc(var(--header-h) + var(--safe-top));
-        padding: var(--safe-top) calc(16px + var(--safe-right)) 0 calc(16px + var(--safe-left));
-        background: var(--bg);
-        border-bottom: 1px solid var(--line);
-      }
-      .avatar {
-        flex: none;
-        width: 34px;
-        height: 34px;
-        border-radius: 50%;
-        background: var(--accent);
-        color: var(--accent-ink);
-        display: grid;
-        place-items: center;
-        font-weight: 600;
-        font-size: 15px;
-      }
-      .header-text {
-        min-width: 0;
+        padding: calc(var(--safe-top) + 8px) calc(16px + var(--safe-right)) 0 calc(16px + var(--safe-left));
         display: flex;
         flex-direction: column;
+        align-items: center;
+        pointer-events: none;
+      }
+      .header::before {
+        content: "";
+        position: absolute;
+        inset: 0 0 -18px;
+        z-index: -1;
+        background: color-mix(in srgb, var(--bg) 90%, transparent);
+        -webkit-backdrop-filter: blur(16px);
+        backdrop-filter: blur(16px);
+        -webkit-mask-image: linear-gradient(#000 72%, transparent);
+        mask-image: linear-gradient(#000 72%, transparent);
+      }
+      .header-face {
+        position: relative;
+        width: 38px;
+        height: 38px;
+        pointer-events: auto;
+      }
+      .face {
+        display: block;
+        width: 38px;
+        height: 38px;
+        overflow: visible;
+        transition: opacity 300ms ease, filter 300ms ease;
+      }
+      .face-photo {
+        border-radius: 13px;
+        object-fit: cover;
+      }
+      .face-body {
+        fill: var(--tint, #8b5cf6);
+      }
+      .face-eyes circle {
+        fill: #1b1530;
+      }
+      .face-eyes .face-glint {
+        fill: #fff;
+      }
+      .face-eyes,
+      .face-blink {
+        transform-box: view-box;
+        transform-origin: 20px 19px;
+      }
+      /* Alive: an occasional blink and a slow look around. */
+      .face-blink {
+        animation: face-blink 5.2s infinite;
+      }
+      @keyframes face-blink {
+        0%, 91%, 97%, 100% {
+          transform: scaleY(1);
+        }
+        94% {
+          transform: scaleY(0.08);
+        }
+      }
+      .face-eyes {
+        transition: transform 420ms cubic-bezier(0.3, 0.7, 0.3, 1);
+        animation: face-glance 11s ease-in-out infinite;
+      }
+      @keyframes face-glance {
+        0%, 38%, 100% {
+          transform: translate(0, 0);
+        }
+        42%, 54% {
+          transform: translate(-1.8px, 0.3px);
+        }
+        58%, 70% {
+          transform: translate(1.8px, 0.3px);
+        }
+        74% {
+          transform: translate(0, 0);
+        }
+      }
+      /* Thinking: eyes up and to the side, drifting. Typing: a gentle bob. */
+      .face.is-thinking .face-eyes {
+        animation: face-think 2.6s ease-in-out infinite;
+      }
+      @keyframes face-think {
+        0%, 100% {
+          transform: translate(1.9px, -2.2px);
+        }
+        50% {
+          transform: translate(-1.2px, -2.6px);
+        }
+      }
+      .face.is-typing {
+        animation: face-bob 0.9s ease-in-out infinite;
+      }
+      .face.is-typing .face-eyes {
+        animation: none;
+        transform: translate(0, 1.4px);
+      }
+      @keyframes face-bob {
+        50% {
+          transform: translateY(-1.5px);
+        }
+      }
+      .header.is-offline .face {
+        filter: grayscale(0.85);
+        opacity: 0.65;
+      }
+      .header.is-offline .face-eyes,
+      .header.is-offline .face-blink {
+        animation: none;
+      }
+      /* Connection: a small dot on the face. Steady when connected, pulsing
+         while connecting, grey when offline. */
+      .header-dot {
+        position: absolute;
+        right: -2px;
+        bottom: -2px;
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        border: 2px solid var(--bg);
+        background: #34c759;
+        transition: background 300ms ease, opacity 300ms ease;
+      }
+      .header.is-connecting .header-dot {
+        background: #f5a524;
+        animation: dot-pulse 1.4s ease-in-out infinite;
+      }
+      .header.is-offline .header-dot {
+        background: var(--muted);
+      }
+      @keyframes dot-pulse {
+        50% {
+          opacity: 0.35;
+        }
       }
       .title {
-        margin: 0;
-        font-size: 17px;
-        font-weight: 600;
-        line-height: 1.2;
+        margin: 3px 0 0;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 13px;
+        font-weight: 650;
+        line-height: 18px;
+        letter-spacing: 0.01em;
       }
       .status {
-        font-size: 13px;
+        position: absolute;
+        top: calc(var(--safe-top) + 8px + 38px + 3px + 18px);
+        font-size: 11px;
+        line-height: 14px;
         color: var(--muted);
-        line-height: 1.2;
-        min-height: 1.2em;
+      }
+      /* "Connecting…" only shows if connecting takes a while (not on every launch). */
+      .header.is-connecting .status {
+        animation: status-late 300ms ease 1.5s both;
+      }
+      @keyframes status-late {
+        from {
+          opacity: 0;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .face-blink,
+        .face-eyes,
+        .face.is-thinking .face-eyes,
+        .face.is-typing,
+        .header.is-connecting .header-dot {
+          animation: none;
+        }
       }
       .list {
         flex: 1 1 auto;
@@ -138,7 +279,9 @@
         overscroll-behavior: contain;
         overflow-anchor: none; /* MessageList restores scroll itself */
         -webkit-overflow-scrolling: touch;
-        padding: 12px calc(12px + var(--safe-right)) 12px calc(12px + var(--safe-left));
+        /* The top clears the floating header; messages scroll on underneath it. */
+        padding: calc(12px + var(--safe-top) + var(--header-h)) calc(12px + var(--safe-right)) 12px
+          calc(12px + var(--safe-left));
       }
       .list-wrap {
         position: relative;
@@ -188,7 +331,7 @@
         width: 7px;
         height: 7px;
         border-radius: 50%;
-        background: var(--muted);
+        background: var(--tint, var(--muted));
         animation: typing-dot 1.2s ease-in-out infinite;
       }
       .typing span:nth-child(2) {
@@ -499,7 +642,7 @@
         margin: 0;
       }
       .md a {
-        color: inherit;
+        color: var(--tint, inherit);
         text-decoration: underline;
         text-underline-offset: 2px;
       }
@@ -633,13 +776,46 @@
   </head>
   <body>
     <div id="app">
-      <header class="header">
-        <div class="avatar" aria-hidden="true">H</div>
-        <div class="header-text">
-          <h1 class="title">Hermes</h1>
-          <div class="status" aria-live="polite"></div>
+      <header class="header is-online">
+        <div class="header-face">
+          <svg class="face" viewBox="0 0 40 40" aria-hidden="true">
+            <rect class="face-body" x="1" y="1" width="38" height="38" rx="13" />
+            <g class="face-eyes">
+              <g class="face-blink">
+                <circle cx="14.5" cy="19" r="3.1" />
+                <circle cx="25.5" cy="19" r="3.1" />
+                <circle class="face-glint" cx="15.4" cy="18" r="1" />
+                <circle class="face-glint" cx="26.4" cy="18" r="1" />
+              </g>
+            </g>
+          </svg>
         </div>
+        <h1 class="title"></h1>
       </header>
+      <script>
+        // First paint with the bot's last known name and tint (src/chat/look.ts).
+        try {
+          var look = JSON.parse(localStorage.getItem("hermelien:look") || "null");
+          if (look && typeof look.title === "string") {
+            document.querySelector("#app .title").textContent = look.title;
+            if (look.avatar) {
+              var img = document.createElement("img");
+              img.className = "face face-photo";
+              img.alt = "";
+              img.src = look.avatar;
+              document.querySelector("#app .face").replaceWith(img);
+            }
+            if (look.color && CSS.supports("color", look.color)) {
+              var st = document.documentElement.style;
+              st.setProperty("--tint", look.color);
+              st.setProperty("--accent", look.color);
+              st.setProperty("--accent-ink", "#fff");
+              st.setProperty("--bubble-user", look.color);
+              st.setProperty("--bubble-user-ink", "#fff");
+            }
+          }
+        } catch (e) {}
+      </script>
       <main class="list" aria-label="Conversation"></main>
       <form class="composer" data-composer>
         <textarea rows="1" placeholder="Message" aria-label="Message" enterkeyhint="send"></textarea>
