@@ -5,11 +5,12 @@
 // key carries the agentId (multi-agent everywhere). Media bytes are never
 // stored here (spec: media metadata only).
 
-import { openDB as idbOpen, type DBSchema, type IDBPDatabase, type IDBPTransaction } from "idb";
+import type { DBSchema, IDBPDatabase, IDBPTransaction } from "idb";
 import { isLiveTask } from "../model";
 import type { Agent, Event, Message, Prompt, Snapshot, Task } from "../protocol";
 import { timeOf } from "../time";
 import { applied, applyAck, applyAgentEvent, failSend, optimisticId, type Applied } from "./apply";
+import { openDB as idbOpen } from "./idb";
 
 export const DB_NAME = "hermelien";
 export const DB_VERSION = 3;
