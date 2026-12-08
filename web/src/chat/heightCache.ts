@@ -1,0 +1,59 @@
+// Measured row heights, remembered across launches per agent and list width,
+// so a returning launch has exact heights (and an exact scrollbar) from the
+// first frame. Storage is injected (IndexedDB meta rows in the app, nothing in
+// tests).
+
+export interface HeightStore {
+  get(key: string): Promise<Record<string, number> | undefined>;
+  set(key: string, value: Record<string, number>): Promise<void>;
+}
+
+/** Cap per agent and width, newest kept. */
+export const MAX_ENTRIES = 3000;
+const SAVE_DELAY_MS = 1500;
+
+let store: HeightStore | null = null;
+
+export function setHeightStore(s: HeightStore | null): void {
+  store = s;
+}
+
+// One record per agent, for the latest width only: resizing a desktop window
+// must not leave a trail of per-pixel records behind.
+// Bump LAYOUT when bubble CSS changes, so heights measured under the old layout are dropped.
+const LAYOUT = 2;
+const keyOf = (agentId: string) => `heights:v${LAYOUT}:${agentId}`;
+const WIDTH_KEY = "__width";
+
+export async function loadHeights(agentId: string, width: number): Promise<Map<string, number>> {
+  if (!store || !(width > 0)) return new Map();
+  try {
+    const rec = await store.get(keyOf(agentId));
+    if (!rec || rec[WIDTH_KEY] !== Math.round(width)) return new Map();
+    return new Map(Object.entries(rec).filter(([k, h]) => k !== WIDTH_KEY && h > 0));
+  } catch {
+    return new Map();
+  }
+}
+
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Saves (debounced) the heights of the given ids, in list order. */
+export function saveHeights(agentId: string, width: number, ids: string[], heights: Map<string, number>): void {
+  if (!store || !(width > 0)) return;
+  const key = keyOf(agentId);
+  clearTimeout(timers.get(key));
+  timers.set(
+    key,
+    setTimeout(() => {
+      timers.delete(key);
+      const rec: Record<string, number> = { [WIDTH_KEY]: Math.round(width) };
+      const from = Math.max(0, ids.length - MAX_ENTRIES);
+      for (let i = from; i < ids.length; i++) {
+        const h = heights.get(ids[i]);
+        if (h !== undefined && !ids[i].startsWith("typing:")) rec[ids[i]] = Math.round(h * 10) / 10;
+      }
+      void store?.set(key, rec).catch(() => {});
+    }, SAVE_DELAY_MS),
+  );
+}

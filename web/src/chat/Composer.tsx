@@ -10,7 +10,7 @@
 // keeps focus in the textarea, so the keyboard stays up after sending.
 
 import type { JSX } from "preact";
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { keyboardOpen } from "./viewport";
 
 const MAX_LINES = 6;
@@ -73,6 +73,11 @@ function autosize(el: HTMLTextAreaElement): void {
   el.style.overflowY = want > max ? "auto" : "hidden";
 }
 
+/** A mouse or trackpad is the primary pointer (desktop, iPad with a trackpad excluded at load). */
+export function prefersAutofocus(): boolean {
+  return typeof matchMedia === "function" && matchMedia("(hover: hover) and (pointer: fine)").matches;
+}
+
 export function Composer({ onSend, initialText = "", onDraft }: ComposerProps) {
   const [text, setText] = useState(initialText);
   const ta = useRef<HTMLTextAreaElement>(null);
@@ -80,6 +85,16 @@ export function Composer({ onSend, initialText = "", onDraft }: ComposerProps) {
   useLayoutEffect(() => {
     if (ta.current) autosize(ta.current);
   }, [text]);
+
+  // Desktop: ready to type on load. Not on touch devices, where focusing
+  // would throw the keyboard over the chat every time the app opens.
+  useEffect(() => {
+    const el = ta.current;
+    if (!el || !prefersAutofocus()) return;
+    el.focus({ preventScroll: true });
+    const end = el.value.length;
+    el.setSelectionRange(end, end);
+  }, []);
 
   const update = (v: string) => {
     setText(v);

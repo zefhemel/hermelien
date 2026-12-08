@@ -1,13 +1,15 @@
 // One chat bubble. Agent text is markdown (see markdown.ts); user text is shown
 // as typed. While a reply streams, the bubble subscribes to its own `liveText`
-// signal and re-renders at most once per animation frame, however fast deltas
-// arrive, and nothing else in the list re-renders.
+// signal and reveals the text at a smoothed pace (reveal.ts), re-rendering at
+// most once per animation frame; nothing else in the list re-renders. A
+// streaming reply with no text yet shows typing dots.
 
-import { effect, type Signal } from "@preact/signals";
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { effect } from "@preact/signals";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Message as ChatMessage } from "../protocol";
-import { liveText } from "../store/chat";
+import { freshIds, liveText } from "../store/chat";
 import { renderMarkdown } from "./markdown";
+import { revealStep } from "./reveal";
 
 export interface MessageProps {
   msg: ChatMessage;
@@ -15,51 +17,111 @@ export interface MessageProps {
   onRetry?: (msg: ChatMessage) => void;
 }
 
+/** Id prefix of the placeholder row shown while waiting for a reply to start. */
+export const TYPING_ID_PREFIX = "typing:";
+
+const reducedMotion = () =>
+  typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** The full text received so far: the live signal while streaming, else the journaled text. */
+function received(msg: ChatMessage): string {
+  if (msg.state === "streaming") {
+    const live = liveText.get(msg.id)?.peek();
+    if (live !== undefined && live.length >= msg.text.length) return live;
+  }
+  return msg.text;
+}
+
 /**
- * The text to show: the live signal while streaming (sampled once per frame),
- * else the journaled text. Reads the signal with peek() during render so the
- * component itself is not subscribed to every delta.
+ * The text to show. A message that was streaming while mounted reveals at a
+ * paced rate and keeps revealing after it completes, so the end of a reply
+ * never jumps in at once. History (never seen streaming) shows in full.
  */
-function useFrameText(msg: ChatMessage): string {
-  const live: Signal<string> | undefined = msg.state === "streaming" ? liveText.get(msg.id) : undefined;
-  const [frameText, setFrameText] = useState<string | null>(null);
+function useRevealedText(msg: ChatMessage): string {
+  const msgRef = useRef(msg);
+  msgRef.current = msg;
+  // Mounted with text already there (reopened mid-reply): show it, then pace the rest.
+  const shown = useRef(received(msg).length);
+  const animating = useRef(msg.state === "streaming");
+  if (msg.state === "streaming") animating.current = true;
+  const [, setFrame] = useState(0);
+  const raf = useRef(0);
+  const last = useRef(0);
 
   useEffect(() => {
-    if (!live) return;
-    let raf = 0;
-    let first = true;
-    const dispose = effect(() => {
-      void live.value; // subscribe
-      if (first) {
-        first = false; // the render already shows the current value
-        return;
-      }
-      if (raf) return;
-      raf = requestAnimationFrame(() => {
-        raf = 0;
-        setFrameText(live.peek());
-      });
-    });
-    return () => {
-      dispose();
-      if (raf) cancelAnimationFrame(raf);
-      setFrameText(null);
+    if (!animating.current) return;
+    const tick = (now: number) => {
+      raf.current = 0;
+      const m = msgRef.current;
+      const target = received(m);
+      const dt = last.current ? now - last.current : 1000 / 60;
+      last.current = now;
+      const next = reducedMotion() ? target.length : revealStep(shown.current, target, dt);
+      const changed = next !== shown.current;
+      shown.current = next;
+      const done = next >= target.length && m.state !== "streaming";
+      if (done) animating.current = false;
+      if (changed || done) setFrame((f) => f + 1);
+      if (!done && next < target.length) raf.current = requestAnimationFrame(tick);
+      else last.current = 0;
     };
-  }, [live]);
+    const kick = () => {
+      if (!raf.current) raf.current = requestAnimationFrame(tick);
+    };
+    // New deltas restart the loop when it went idle (a stall).
+    const live = liveText.get(msg.id);
+    const dispose = live
+      ? effect(() => {
+          void live.value;
+          kick();
+        })
+      : undefined;
+    kick();
+    return () => {
+      dispose?.();
+      if (raf.current) cancelAnimationFrame(raf.current);
+      raf.current = 0;
+    };
+  }, [msg.id, msg.state, msg.text]);
 
-  if (!live) return msg.text;
-  return frameText ?? live.peek() ?? msg.text;
+  if (!animating.current) return msg.text;
+  return received(msg).slice(0, shown.current);
+}
+
+function TypingDots() {
+  return (
+    <div class="bubble bubble-agent typing" role="status" aria-label="Typing">
+      <span />
+      <span />
+      <span />
+    </div>
+  );
 }
 
 export function Message({ msg, onRetry }: MessageProps) {
-  const text = useFrameText(msg);
+  const text = useRevealedText(msg);
   const isAgent = msg.role === "agent";
   const html = useMemo(() => (isAgent ? renderMarkdown(text) : ""), [isAgent, text]);
   const failed = msg.state === "failed";
+  // Animate in once: messages sent from this device, and the typing placeholder.
+  const [appear] = useState(
+    () =>
+      msg.id.startsWith(TYPING_ID_PREFIX) ||
+      freshIds.delete(msg.id) ||
+      (msg.clientId ? freshIds.delete(msg.clientId) : false),
+  );
   const cls = `bubble bubble-${msg.role} is-${msg.state}`;
 
+  if (isAgent && msg.state === "streaming" && text === "") {
+    return (
+      <div class={`msg msg-agent${appear ? " appear" : ""}`}>
+        <TypingDots />
+      </div>
+    );
+  }
+
   return (
-    <div class={`msg msg-${msg.role}`}>
+    <div class={`msg msg-${msg.role}${appear ? " appear" : ""}`}>
       {isAgent ? (
         <div class={`${cls} md`} dangerouslySetInnerHTML={{ __html: html }} />
       ) : (

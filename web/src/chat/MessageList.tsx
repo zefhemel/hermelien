@@ -2,21 +2,55 @@
 // scroller. It renders the virtualizer's range between two spacer divs,
 // measures rows with one shared ResizeObserver, and restores scrollTop in a
 // layout effect (before paint) whenever heights, the item count or the
-// viewport change. Scrolling within one viewport of the top pages in older
-// history from /api/history.
+// viewport change.
+//
+// Heights. Rows not laid out yet use a content-aware estimate (estimate.ts),
+// calibrated against real measurements. While idle, a background measurer lays
+// out unmeasured messages off-screen, nearest the viewport first, so real
+// heights are known before the user scrolls to them and the scrollbar settles.
+// Measured heights are remembered per agent and width (heightCache.ts), so a
+// returning launch is exact from the first frame.
+//
+// Momentum. Writing scrollTop during an iOS fling fights the momentum scroll.
+// So while a touch scroll is in flight, a correction is applied as a transform
+// on the content ("deviation") and folded into scrollTop in one frame once the
+// scroll comes to rest.
+//
+// Following the bottom: while the user is at the bottom, content growth (a
+// reply streaming in, a new message) is followed with a short eased scroll
+// instead of a jump per line. Viewport changes (the keyboard opening) still
+// snap instantly. Any user input cancels the follow. Sending pins the list back
+// to the bottom, and "jump to latest" appears when the user has scrolled away.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { render } from "preact";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { isMessage, type Message } from "../protocol";
-import { messages, prependHistory } from "../store/chat";
+import { awaitingReply, messages, prependHistory, status } from "../store/chat";
 import { consumeRestoredAnchor, setUpdateHooks } from "../update";
-import { Message as MessageView } from "./Message";
+import { Calibration, estimateHeight } from "./estimate";
+import { loadHeights, saveHeights } from "./heightCache";
+import { Message as MessageView, TYPING_ID_PREFIX } from "./Message";
 import { Virtualizer, type Range } from "./virtualizer";
 
 const PAGE = 50;
-const OVERSCAN_PX = 800;
-const ESTIMATE_PX = 72;
+const OVERSCAN_PX = 1000;
 const RETRY_MS = 5000;
-const NEAR_TOP_ITEMS = 10;
+/** Page in older history this many viewports before reaching the top. */
+const PREFETCH_VIEWPORTS = 4;
+const NEAR_TOP_ITEMS = 30;
+/** Time constant of the follow-the-bottom ease. */
+const FOLLOW_TAU_MS = 70;
+/** Scroll events this long after user input are the user's. */
+const USER_SCROLL_MS = 300;
+/** A gap between scroll events longer than this ends a momentum scroll. */
+const MOMENTUM_GAP_MS = 150;
+/** How far from the bottom before "jump to latest" shows. */
+const AWAY_PX = 240;
+/** A scroll with no new scroll event for this long has come to rest. */
+const SCROLL_REST_MS = 140;
+/** Background measuring: per-slice time budget and pause while scrolling. */
+const MEASURE_SLICE_MS = 8;
+const MEASURE_BATCH = 12;
 const EMPTY: Message[] = [];
 /** Performance mark set once, when the first messages are laid out (launch-to-paint tests). */
 export const FIRST_MESSAGES_MARK = "hermelien:first-messages";
@@ -48,6 +82,8 @@ function takeRestoredAnchor(agentId: string): SavedAnchor | null {
   restored = null;
   return a;
 }
+/** How long the typing indicator holds on after the status goes quiet. */
+const TYPING_HOLD_MS = 60_000;
 
 export type FetchHistory = (agentId: string, before: string, limit: number) => Promise<Message[]>;
 
@@ -68,6 +104,9 @@ export interface MessageListProps {
   onRetry?: (msg: Message) => void;
 }
 
+/** smooth: ease to the bottom if pinned; snap: set now; auto: keep any running follow. */
+type RestoreMode = "smooth" | "snap" | "auto";
+
 interface ListState {
   agentId: string;
   v: Virtualizer;
@@ -84,12 +123,32 @@ interface ListState {
   retryAt: number;
   /** A saved scroll position to restore once its message is in the list. */
   pendingAnchor: SavedAnchor | null;
+  /** The last sync appended or replaced items at the end (not a first load or prepend). */
+  grewAtEnd: boolean;
+  /** A smooth restore was requested while a re-render was pending. */
+  smoothPending: boolean;
+  /** Content width of the list (px); estimates and the height cache depend on it. */
+  width: number;
+  /** Width key of the height cache (the scroller's clientWidth). */
+  cacheWidth: number;
+  calib: Calibration;
+  /** Content offset applied as a transform while a touch scroll is in flight. */
+  dev: number;
+  touching: boolean;
+  /** Mouse button down on the list (a scrollbar drag). */
+  pointerDown: boolean;
+  /** Scroll events before this time follow user input (wheel, touch, keys, momentum). */
+  userUntil: number;
+  /** When the width last changed: row resizes then are re-wrapping, not new content. */
+  widthChangedAt: number;
+  lastScrollAt: number;
+  restTimer: ReturnType<typeof setTimeout> | undefined;
+  measureTimer: ReturnType<typeof setTimeout> | undefined;
 }
 
 function newState(agentId: string): ListState {
-  return {
+  const s = {
     agentId,
-    v: new Virtualizer({ estimate: () => ESTIMATE_PX, overscanPx: OVERSCAN_PX }),
     synced: EMPTY,
     heights: new Map(),
     index: new Map(),
@@ -98,11 +157,40 @@ function newState(agentId: string): ListState {
     loading: false,
     retryAt: 0,
     pendingAnchor: takeRestoredAnchor(agentId),
-  };
+    grewAtEnd: false,
+    smoothPending: false,
+    width: 0,
+    cacheWidth: 0,
+    calib: new Calibration(),
+    dev: 0,
+    touching: false,
+    pointerDown: false,
+    userUntil: 0,
+    widthChangedAt: 0,
+    lastScrollAt: 0,
+    restTimer: undefined,
+    measureTimer: undefined,
+  } as Omit<ListState, "v"> as ListState;
+  s.v = new Virtualizer({ estimate: (i) => estimateFor(s, i), overscanPx: OVERSCAN_PX });
+  return s;
+}
+
+function rawEstimate(s: ListState, m: Message): number {
+  return estimateHeight(m, s.width > 0 ? s.width : 360);
+}
+
+function estimateFor(s: ListState, i: number): number {
+  const m = s.synced[i];
+  return m ? rawEstimate(s, m) * s.calib.factor(m.role) : 60;
 }
 
 const sameRange = (a: Range, b: Range) =>
   a.start === b.start && a.end === b.end && a.padTop === b.padTop && a.padBottom === b.padBottom;
+
+const reducedMotion = () =>
+  typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const now = () => performance.now();
 
 /** Brings the virtualizer in step with a new message list. */
 function syncCount(s: ListState, list: Message[]): void {
@@ -115,8 +203,12 @@ function syncCount(s: ListState, list: Message[]): void {
     const at = list.findIndex((m) => m.id === old[0].id);
     if (at > 0) prepended = at;
   }
+  s.grewAtEnd = old.length > 0 && prepended === 0;
   s.index = new Map(list.map((m, i) => [m.id, i]));
   const v = s.v;
+  // The user just sent from here: bring them back to the bottom to see it.
+  const known = new Set(old.map((m) => m.id));
+  const sentNow = list.some((m) => m.role === "user" && m.state === "sending" && !known.has(m.id));
   v.batch(() => {
     v.setCount(list.length, { prepended });
     // Indexes can shift for reasons other than a prepend (an optimistic copy
@@ -126,6 +218,7 @@ function syncCount(s: ListState, list: Message[]): void {
       if (h === undefined) v.clearMeasured(i);
       else v.setMeasured(i, h);
     }
+    if (sentNow && old.length > 0) v.pinToBottom();
   });
   // Restore the position saved before an update reload, once the cache is in.
   const a = s.pendingAnchor;
@@ -144,24 +237,82 @@ function savedAnchor(s: ListState): SavedAnchor | null {
   return m ? { agentId: s.agentId, id: m.id, offset: a.offsetFromViewportBottom } : null;
 }
 
-/** Vertical padding of the scroller, which is outside the virtualizer's coordinates. */
-function verticalPadding(el: HTMLElement): number {
+function recordHeight(s: ListState, id: string, h: number): void {
+  const i = s.index.get(id);
+  const m = i === undefined ? undefined : s.synced[i];
+  if (m && !s.heights.has(id) && !id.startsWith(TYPING_ID_PREFIX) && m.state !== "streaming") {
+    if (s.calib.observe(m.role, rawEstimate(s, m), h)) s.v.estimatesChanged();
+  }
+  s.heights.set(id, h);
+  if (i !== undefined) s.v.setMeasured(i, h);
+}
+
+/** Horizontal and vertical padding of the scroller, which is outside the virtualizer's coordinates. */
+function paddings(el: HTMLElement): { x: number; y: number; left: string; right: string } {
   const cs = getComputedStyle(el);
-  return (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+  return {
+    x: (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0),
+    y: (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0),
+    left: cs.paddingLeft,
+    right: cs.paddingRight,
+  };
+}
+
+/** The placeholder row shown after the user's message until the reply starts. */
+function typingRow(agentId: string, after: Message): Message {
+  return {
+    id: TYPING_ID_PREFIX + agentId,
+    agentId,
+    role: "agent",
+    text: "",
+    state: "streaming",
+    createdAt: after.createdAt,
+  };
+}
+
+function Row({ m, onRetry }: { m: Message; onRetry?: (msg: Message) => void }) {
+  return (
+    <div class={`row row-${m.role}`} data-id={m.id}>
+      <MessageView msg={m} onRetry={onRetry} />
+    </div>
+  );
 }
 
 export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: MessageListProps) {
-  const list = messages.value.get(agentId) ?? EMPTY;
+  const base = messages.value.get(agentId) ?? EMPTY;
+  const last = base[base.length - 1];
+  const waiting =
+    !!last &&
+    last.role === "user" &&
+    last.state !== "failed" &&
+    (awaitingReply.value.has(agentId) || (status.value.get(agentId) ?? "") !== "");
+  // Once shown for a message, the indicator stays until the reply arrives (or
+  // a minute passes), so a flickering status can't add and remove a row.
+  const typingFor = useRef<{ id: string; since: number } | null>(null);
+  if (waiting && typingFor.current?.id !== last.id) typingFor.current = { id: last.id, since: Date.now() };
+  const showTyping =
+    !!last &&
+    last.role === "user" &&
+    last.state !== "failed" &&
+    typingFor.current?.id === last.id &&
+    (waiting || Date.now() - typingFor.current.since < TYPING_HOLD_MS);
+  const list = useMemo(() => (showTyping ? [...base, typingRow(agentId, last)] : base), [base, showTyping, agentId, last]);
+
   const stateRef = useRef<ListState | null>(null);
   if (!stateRef.current || stateRef.current.agentId !== agentId) {
     stateRef.current = newState(agentId);
   }
   const s = stateRef.current;
   const scroller = useRef<HTMLElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const measureBox = useRef<HTMLDivElement>(null);
   const observer = useRef<ResizeObserver | null>(null);
   const observed = useRef(new Map<Element, string>());
+  const follow = useRef({ active: false, raf: 0, last: 0 });
   const [, setTick] = useState(0);
   const rerender = useCallback(() => setTick((t) => t + 1), []);
+  const [away, setAway] = useState(false);
+  const [unread, setUnread] = useState(false);
 
   syncCount(s, list);
   const r = s.v.range();
@@ -173,21 +324,208 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
     return () => setUpdateHooks({ scrollAnchor: () => null });
   }, []);
 
+  const applyDev = useCallback(() => {
+    const st = stateRef.current;
+    const c = content.current;
+    if (!st || !c) return;
+    c.style.transform = st.dev ? `translate3d(0, ${-st.dev}px, 0)` : "";
+  }, []);
+
+  /** A touch drag or its momentum is in flight. */
+  const touchScrolling = useCallback(() => {
+    const st = stateRef.current;
+    return !!st && (st.touching || (st.dev !== 0 && now() - st.lastScrollAt < SCROLL_REST_MS));
+  }, []);
+
+  const stopFollow = useCallback((snapToTarget: boolean) => {
+    const f = follow.current;
+    if (!f.active) return;
+    f.active = false;
+    f.last = 0;
+    if (f.raf) cancelAnimationFrame(f.raf);
+    f.raf = 0;
+    // Land exactly on the bottom, so the scroll event that follows keeps the
+    // list pinned (a tap mid-follow must not unpin it).
+    const st = stateRef.current;
+    const el = scroller.current;
+    if (snapToTarget && st && el && st.v.stickToBottom) el.scrollTop = st.v.scrollTopToRestore();
+  }, []);
+
+  const followTick = useCallback((t: number) => {
+    const f = follow.current;
+    f.raf = 0;
+    const st = stateRef.current;
+    const el = scroller.current;
+    if (!f.active || !st || !el) return;
+    if (!st.v.stickToBottom) {
+      f.active = false;
+      return;
+    }
+    const target = st.v.scrollTopToRestore();
+    const cur = el.scrollTop;
+    const dt = f.last ? Math.min(64, t - f.last) : 1000 / 60;
+    f.last = t;
+    let next = cur + (target - cur) * (1 - Math.exp(-dt / FOLLOW_TAU_MS));
+    if (Math.abs(target - next) < 0.75) next = target;
+    el.scrollTop = next;
+    if (next === target || Math.abs(el.scrollTop - target) < 0.75) {
+      f.active = false;
+      f.last = 0;
+    } else {
+      f.raf = requestAnimationFrame(followTick);
+    }
+  }, []);
+
   /**
    * Applies the virtualizer's scroll position. If the range moved, the DOM is
    * out of date (spacer sizes), so re-render first and restore after it.
    */
-  const restore = useCallback(() => {
+  const restore = useCallback(
+    (mode: RestoreMode = "auto") => {
+      const st = stateRef.current;
+      const el = scroller.current;
+      if (!st || !el) return;
+      if (!sameRange(st.v.range(), st.rendered)) {
+        if (mode === "smooth") st.smoothPending = true;
+        rerender();
+        return;
+      }
+      const f = follow.current;
+      const top = st.v.scrollTopToRestore();
+      if (st.v.stickToBottom && st.dev === 0 && (mode === "smooth" || (mode === "auto" && f.active)) && !reducedMotion()) {
+        const delta = top - el.scrollTop;
+        if (delta <= 0.75) return;
+        // Far away (sent while scrolled up, "jump to latest"): jump close, ease the rest.
+        if (delta > el.clientHeight) el.scrollTop = top - Math.min(el.clientHeight / 2, 240);
+        if (!f.active) {
+          f.active = true;
+          f.raf = requestAnimationFrame(followTick);
+        }
+        return;
+      }
+      stopFollow(false);
+      // Mid-fling: shift the content, not the scroll position.
+      if (mode !== "snap" && !st.v.stickToBottom && touchScrolling()) {
+        const delta = top - (el.scrollTop + st.dev);
+        if (Math.abs(delta) >= 0.5) {
+          st.dev += delta;
+          applyDev();
+        }
+        return;
+      }
+      if (st.dev !== 0) {
+        st.dev = 0;
+        applyDev();
+      }
+      if (Math.abs(el.scrollTop - top) >= 1) el.scrollTop = top;
+    },
+    [rerender, followTick, stopFollow, touchScrolling, applyDev],
+  );
+
+  const persist = useCallback(() => {
     const st = stateRef.current;
-    const el = scroller.current;
-    if (!st || !el) return;
-    if (!sameRange(st.v.range(), st.rendered)) {
-      rerender();
-      return;
-    }
-    const top = st.v.scrollTopToRestore();
-    if (Math.abs(el.scrollTop - top) >= 1) el.scrollTop = top;
-  }, [rerender]);
+    if (!st) return;
+    saveHeights(
+      st.agentId,
+      st.cacheWidth,
+      st.synced.map((m) => m.id),
+      st.heights,
+    );
+  }, []);
+
+  /**
+   * Background measuring: lays out unmeasured messages off-screen in small
+   * slices, nearest the viewport first (upward first), pausing while the user
+   * scrolls.
+   */
+  const scheduleMeasure = useCallback(
+    (delay = 120) => {
+      const st = stateRef.current;
+      if (!st || st.measureTimer !== undefined) return;
+      st.measureTimer = setTimeout(() => {
+        st.measureTimer = undefined;
+        const el = scroller.current;
+        const box = measureBox.current;
+        if (!el || !box || stateRef.current !== st) return;
+        if (st.touching || now() - st.lastScrollAt < 250) {
+          scheduleMeasure(250);
+          return;
+        }
+        const t0 = now();
+        let did = 0;
+        while (now() - t0 < MEASURE_SLICE_MS) {
+          const batch = nextUnmeasured(st, MEASURE_BATCH);
+          if (batch.length === 0) break;
+          render(
+            <>
+              {batch.map((m) => (
+                <Row key={m.id} m={m} />
+              ))}
+            </>,
+            box,
+          );
+          const rows = box.querySelectorAll<HTMLElement>(":scope > [data-id]");
+          st.v.batch(() => {
+            for (const row of rows) recordHeight(st, row.dataset.id!, row.getBoundingClientRect().height);
+          });
+          render(null, box);
+          did += batch.length;
+        }
+        if (did > 0) {
+          restore("auto");
+          persist();
+          scheduleMeasure(0);
+        }
+      }, delay);
+    },
+    [restore, persist],
+  );
+
+  /** Width changed (rotation, resize, first layout): re-key heights and reload the cache. */
+  const onWidth = useCallback(
+    (el: HTMLElement) => {
+      const st = stateRef.current;
+      if (!st) return;
+      const pad = paddings(el);
+      const width = el.clientWidth - pad.x;
+      if (width === st.width && el.clientWidth === st.cacheWidth) return;
+      const hadWidth = st.width > 0;
+      st.width = width;
+      st.widthChangedAt = now();
+      st.cacheWidth = el.clientWidth;
+      const box = measureBox.current;
+      if (box) {
+        box.style.width = `${el.clientWidth}px`;
+        box.style.paddingLeft = pad.left;
+        box.style.paddingRight = pad.right;
+      }
+      const agent = st.agentId;
+      const cacheWidth = st.cacheWidth;
+      st.v.batch(() => {
+        if (hadWidth) {
+          // Off-screen heights are for the old width; on-screen rows re-measure themselves.
+          st.heights.clear();
+          for (let i = 0; i < st.synced.length; i++) st.v.clearMeasured(i);
+        }
+        st.v.estimatesChanged();
+      });
+      restore("snap");
+      void loadHeights(agent, cacheWidth).then((cached) => {
+        if (stateRef.current !== st || st.cacheWidth !== cacheWidth || cached.size === 0) return;
+        st.v.batch(() => {
+          for (const [id, h] of cached) {
+            if (st.heights.has(id)) continue;
+            st.heights.set(id, h);
+            const i = st.index.get(id);
+            if (i !== undefined) st.v.setMeasured(i, h);
+          }
+        });
+        restore("auto");
+      });
+      scheduleMeasure(300);
+    },
+    [restore, scheduleMeasure],
+  );
 
   const maybeLoadOlder = useCallback(() => {
     const st = stateRef.current;
@@ -195,13 +533,9 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
     if (!st || !el || st.loading || !st.hasMore || Date.now() < st.retryAt) return;
     const cur = messages.value.get(st.agentId) ?? EMPTY;
     if (cur.length === 0) return; // nothing to page back from yet; sync fills it
-    // The virtualizer's position, not el.scrollTop: right after a render the
-    // DOM may not be restored yet (it is still 0 on the very first frame).
     if (!sameRange(st.v.range(), st.rendered)) return;
-    // Within one viewport of the top, or within a few messages of the first
-    // one: heights above the viewport are estimates until rendered, and
-    // measuring them pushes scrollTop down (to keep the anchor still).
-    if (st.v.scrollTopToRestore() > el.clientHeight && st.rendered.start > NEAR_TOP_ITEMS) return;
+    // Well before the top, so older messages are in (and measured) before the user gets there.
+    if (st.v.scrollTopToRestore() > el.clientHeight * PREFETCH_VIEWPORTS && st.rendered.start > NEAR_TOP_ITEMS) return;
     st.loading = true;
     loadHistory(st.agentId, cur[0].id, PAGE).then(
       (older) => {
@@ -224,40 +558,114 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
     const ro = new ResizeObserver((entries) => {
       const st = stateRef.current;
       if (!st) return;
+      let viewportChanged = false;
+      let lastGrew = false;
+      const lastId = st.synced[st.synced.length - 1]?.id;
       st.v.batch(() => {
         for (const e of entries) {
           const box = e.borderBoxSize?.[0];
           if (e.target === el) {
-            st.v.setViewport(el.clientHeight - verticalPadding(el));
+            viewportChanged = true;
+            st.v.setViewport(el.clientHeight - paddings(el).y);
             continue;
           }
           const id = observed.current.get(e.target);
           if (id === undefined) continue;
           const h = box ? box.blockSize : (e.target as HTMLElement).getBoundingClientRect().height;
+          if (id === lastId && h > (st.heights.get(id) ?? 0)) lastGrew = true;
           recordHeight(st, id, h);
         }
       });
-      restore();
+      if (viewportChanged) onWidth(el);
+      // Ease only for a growing last message (a reply streaming in). The
+      // keyboard opening, a resize re-wrapping rows, or rows above changing
+      // snap: easing those reads as the content bobbing.
+      const rewrapping = now() - st.widthChangedAt < 400;
+      restore(viewportChanged || rewrapping ? "snap" : lastGrew ? "smooth" : "auto");
+      persist();
     });
     observer.current = ro;
     ro.observe(el);
-    stateRef.current?.v.setViewport(el.clientHeight - verticalPadding(el));
+    stateRef.current?.v.setViewport(el.clientHeight - paddings(el).y);
+    onWidth(el);
+
+    const st0 = stateRef.current!;
+    const settleLater = () => {
+      clearTimeout(st0.restTimer);
+      st0.restTimer = setTimeout(() => {
+        if (st0.touching) return;
+        if (st0.dev !== 0) restore("snap"); // fold the deviation into scrollTop
+      }, SCROLL_REST_MS);
+    };
+    // Any user input takes over from the follow, and marks the scroll events
+    // that follow as the user's (only those may move or unpin the list).
+    const markUser = () => {
+      st0.userUntil = now() + USER_SCROLL_MS;
+    };
+    const cancel = () => {
+      markUser();
+      stopFollow(true);
+    };
+    const onTouchStart = () => {
+      cancel();
+      st0.touching = true;
+    };
+    const onTouchEnd = () => {
+      st0.touching = false;
+      st0.lastScrollAt = now();
+      markUser();
+      settleLater();
+    };
+    const onPointerDown = () => {
+      cancel();
+      st0.pointerDown = true;
+    };
+    const onPointerUp = () => {
+      if (!st0.pointerDown) return;
+      st0.pointerDown = false;
+      markUser();
+    };
+    const opts = { passive: true } as const;
+    el.addEventListener("wheel", cancel, opts);
+    el.addEventListener("touchstart", onTouchStart, opts);
+    el.addEventListener("touchmove", markUser, opts);
+    el.addEventListener("touchend", onTouchEnd, opts);
+    el.addEventListener("touchcancel", onTouchEnd, opts);
+    el.addEventListener("pointerdown", onPointerDown, opts);
+    window.addEventListener("pointerup", onPointerUp, opts);
+    window.addEventListener("pointercancel", onPointerUp, opts);
+    el.addEventListener("keydown", cancel);
+    (el as HTMLElement & { __settle?: () => void }).__settle = settleLater;
     return () => {
       ro.disconnect();
       observer.current = null;
       observed.current.clear();
+      el.removeEventListener("wheel", cancel);
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", markUser);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
+      el.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      el.removeEventListener("keydown", cancel);
+      clearTimeout(st0.restTimer);
+      clearTimeout(st0.measureTimer);
+      st0.measureTimer = undefined;
+      stopFollow(false);
     };
-  }, [restore]);
+  }, [restore, stopFollow, onWidth, persist]);
 
   // After every render: observe and measure new rows, unobserve gone ones,
   // then restore scroll before the browser paints.
   useLayoutEffect(() => {
     const el = scroller.current;
+    const c = content.current;
     const ro = observer.current;
-    if (!el || !ro) return;
+    if (!el || !c || !ro) return;
     const seen = new Set<Element>();
     s.v.batch(() => {
-      for (const row of el.querySelectorAll<HTMLElement>(":scope > [data-id]")) {
+      for (const row of c.querySelectorAll<HTMLElement>(":scope > [data-id]")) {
         seen.add(row);
         const id = row.dataset.id!;
         if (observed.current.get(row) !== id) {
@@ -273,38 +681,113 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
         observed.current.delete(row);
       }
     }
-    restore();
+    const smooth = s.grewAtEnd || s.smoothPending;
+    s.grewAtEnd = false;
+    s.smoothPending = false;
+    restore(smooth ? "smooth" : "auto");
     if (!firstMessagesMarked && seen.size > 0) {
       firstMessagesMarked = true;
       // Layout effects run before the browser paints this frame.
       performance.mark?.(FIRST_MESSAGES_MARK);
     }
     maybeLoadOlder();
+    scheduleMeasure();
   });
+
+  // New content while scrolled away: flag it on the jump button.
+  const lastId = base[base.length - 1]?.id;
+  useLayoutEffect(() => {
+    if (away && lastId) setUnread(true);
+  }, [lastId]);
 
   const onScroll = () => {
     const el = scroller.current;
     if (!el) return;
-    s.v.onScroll(el.scrollTop);
+    // Our own follow writes: the virtualizer already sits at the target.
+    if (follow.current.active) return;
+    const t = now();
+    if (!(s.touching || s.pointerDown || t < s.userUntil)) {
+      // Not the user: the browser clamped or re-laid out (a resize, content
+      // re-wrapping). Put the list back where it belongs instead of treating
+      // this as a scroll, which would unpin it from the bottom.
+      restore("snap");
+      return;
+    }
+    // Momentum keeps firing scroll events after the input ends.
+    s.userUntil = Math.max(s.userUntil, t + MOMENTUM_GAP_MS);
+    s.lastScrollAt = t;
+    s.v.onScroll(el.scrollTop + s.dev);
+    if (s.dev !== 0) (el as HTMLElement & { __settle?: () => void }).__settle?.();
     if (!sameRange(s.v.range(), s.rendered)) rerender();
+    const isAway = !s.v.isAtBottom(AWAY_PX);
+    if (isAway !== away) {
+      setAway(isAway);
+      if (!isAway) setUnread(false);
+    }
     maybeLoadOlder();
   };
 
+  const jumpToLatest = () => {
+    setAway(false);
+    setUnread(false);
+    if (s.dev !== 0) restore("snap");
+    s.v.pinToBottom();
+    restore("smooth");
+  };
+
   return (
-    <main class="list" ref={scroller} onScroll={onScroll} aria-label="Conversation">
-      <div class="list-pad" style={{ height: `${r.padTop}px` }} aria-hidden="true" />
-      {list.slice(r.start, r.end).map((m) => (
-        <div class={`row row-${m.role}`} key={m.id} data-id={m.id}>
-          <MessageView msg={m} onRetry={onRetry} />
+    <div class="list-wrap">
+      <main class="list" ref={scroller} onScroll={onScroll} aria-label="Conversation">
+        <div class="list-content" ref={content}>
+          <div class="list-pad" style={{ height: `${r.padTop}px` }} aria-hidden="true" />
+          {list.slice(r.start, r.end).map((m) => (
+            // Keyed by clientId so the optimistic bubble and the server's copy are one row.
+            <Row key={m.clientId || m.id} m={m} onRetry={onRetry} />
+          ))}
+          <div class="list-pad" style={{ height: `${r.padBottom}px` }} aria-hidden="true" />
         </div>
-      ))}
-      <div class="list-pad" style={{ height: `${r.padBottom}px` }} aria-hidden="true" />
-    </main>
+      </main>
+      <div class="measure" ref={measureBox} aria-hidden="true" />
+      <button
+        type="button"
+        class={`jump${away ? " is-visible" : ""}${unread ? " has-unread" : ""}`}
+        aria-label={unread ? "Jump to new messages" : "Jump to latest"}
+        tabIndex={away ? 0 : -1}
+        aria-hidden={!away}
+        // Don't steal focus (and the keyboard) from the composer.
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={jumpToLatest}
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="currentColor" d="M12 20l-7-7 1.4-1.4 4.6 4.6V4h2v12.2l4.6-4.6L19 13z" />
+        </svg>
+      </button>
+    </div>
   );
 }
 
-function recordHeight(s: ListState, id: string, h: number): void {
-  s.heights.set(id, h);
-  const i = s.index.get(id);
-  if (i !== undefined) s.v.setMeasured(i, h);
+/** Up to `n` unmeasured, settled messages nearest the rendered range, older ones first. */
+function nextUnmeasured(s: ListState, n: number): Message[] {
+  const out: Message[] = [];
+  const ok = (i: number) => {
+    const m = s.synced[i];
+    return (
+      !!m &&
+      !s.v.isMeasured(i) &&
+      m.state !== "streaming" &&
+      m.state !== "sending" &&
+      !m.id.startsWith(TYPING_ID_PREFIX)
+    );
+  };
+  let up = s.rendered.start - 1;
+  let down = s.rendered.end;
+  while (out.length < n && (up >= 0 || down < s.synced.length)) {
+    // Two upward for each downward: users mostly scroll back in time.
+    for (let k = 0; k < 2 && up >= 0 && out.length < n; k++, up--) if (ok(up)) out.push(s.synced[up]);
+    if (down < s.synced.length && out.length < n) {
+      if (ok(down)) out.push(s.synced[down]);
+      down++;
+    }
+  }
+  return out;
 }

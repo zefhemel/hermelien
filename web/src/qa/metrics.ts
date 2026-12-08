@@ -27,7 +27,7 @@
 //   i2p       input-to-paint latency of a send (tap on the send button, or
 //             Enter in the composer): event time to the frame after it.
 
-export type SampleKind = "vv" | "gap" | "scrollY" | "jump" | "shift" | "longtask" | "frame" | "i2p";
+export type SampleKind = "vv" | "gap" | "scrollY" | "jump" | "shift" | "longtask" | "frame" | "i2p" | "mv";
 
 export interface Sample {
   k: SampleKind;
@@ -57,6 +57,8 @@ const BATCH_MS = 500;
 const MAX_QUEUE = 5000;
 const FRAME_GAP_MS = 20;
 const JUMP_PX = 2;
+/** Frames per window when checking momentum for jumps. */
+const MOMENTUM_WINDOW = 4;
 const GAP_EPSILON_PX = 0.5;
 /** Input this recent (or a scroll chained to it, e.g. momentum) counts as the user scrolling. */
 const USER_INPUT_MS = 300;
@@ -278,6 +280,8 @@ export function startQA(opts: QAOptions): QAHandle {
     }
   };
 
+  const motions: number[] = [];
+  let lastWindow: number | null = null;
   const checkJump = () => {
     const list = document.querySelector<HTMLElement>("main.list");
     if (!list) {
@@ -294,10 +298,37 @@ export function startQA(opts: QAOptions): QAHandle {
       const dy = anchor.el.getBoundingClientRect().bottom - bottom - anchor.off;
       if (Math.abs(dy) > JUMP_PX) record("jump", round(dy));
     }
+    // During momentum (finger lifted, content still moving) content should
+    // decelerate smoothly. A change the check above can't see (it treats
+    // momentum as user input) is a jump: a correction fighting the fling, the
+    // fling cut short, or content skipping ahead. Motion is compared in
+    // 4-frame windows because rAF and the compositor's scroll updates drift
+    // in and out of phase (single frames read 0, then double).
+    if (anchor && anchor.el.isConnected && !touching && userActive() && !(wasAtBottom && atBottom)) {
+      const motion = anchor.el.getBoundingClientRect().bottom - bottom - anchor.off;
+      record("mv", round(motion));
+      motions.push(motion);
+      if (motions.length === MOMENTUM_WINDOW) {
+        const w = motions.reduce((x, y) => x + y, 0);
+        motions.length = 0;
+        if (lastWindow !== null && Math.abs(lastWindow) > 20) {
+          const faster = Math.abs(w) > Math.abs(lastWindow) * 1.15 + 60;
+          const reversed = w * lastWindow < 0 && Math.abs(w) > 40;
+          const stopped = Math.abs(lastWindow) > 300 && Math.abs(w) < Math.abs(lastWindow) * 0.25;
+          if (faster || reversed || stopped) {
+            record("jump", round(w - lastWindow), { momentum: faster ? "skip" : reversed ? "reverse" : "stop" });
+          }
+        }
+        lastWindow = w;
+      }
+    } else {
+      motions.length = 0;
+      lastWindow = null;
+    }
     // The new anchor: the row crossing the list's bottom edge (or the last
     // row above it).
     let found: { el: Element; off: number } | null = null;
-    const rows = list.querySelectorAll(":scope > [data-id]");
+    const rows = list.querySelectorAll(":scope > .list-content > [data-id]");
     for (let i = rows.length - 1; i >= 0; i--) {
       const r = rows[i].getBoundingClientRect();
       if (r.top < bottom) {

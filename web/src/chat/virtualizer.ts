@@ -190,6 +190,24 @@ export class Virtualizer {
     return Math.max(0, Math.min(max, st));
   }
 
+  /** The estimate function's answers changed (better calibration, new width). */
+  estimatesChanged(): void {
+    this.topsDirty = true;
+    this.settle();
+  }
+
+  /** Whether item i has a real measurement. */
+  isMeasured(i: number): boolean {
+    return i >= 0 && i < this.measured.length && !Number.isNaN(this.measured[i]);
+  }
+
+  /** Pins the list to the bottom again (the user sent a message, or tapped "jump to latest"). */
+  pinToBottom(): void {
+    this.stickToBottom = true;
+    this.anchorIndex = -1;
+    this.settle();
+  }
+
   isAtBottom(thresholdPx = STICK_THRESHOLD_PX): boolean {
     return this.scrollTop + this.viewport >= this.totalHeight() - thresholdPx;
   }

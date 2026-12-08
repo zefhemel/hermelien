@@ -1,9 +1,10 @@
 import { render } from "preact";
 import { ChatView } from "./chat/ChatView";
+import { setHeightStore } from "./chat/heightCache";
 import { installViewport } from "./chat/viewport";
-import { hydrate, liveText, replaceAgents } from "./store/chat";
+import { hydrate, liveText, prependHistory, replaceAgents } from "./store/chat";
 import { getAgents, getMeta, loadRecent, openDB, requestPersist, schedulePurge, setMeta, type DB } from "./store/db";
-import { connect, type Connection } from "./sync/connection";
+import { CACHED_MESSAGES, connect, type Connection } from "./sync/connection";
 import { consumeRestoredDraft, importWithRecovery, setUpdateHooks, startUpdates } from "./update";
 
 let qaStarted: Promise<void> | null = null;
@@ -93,6 +94,14 @@ async function boot(): Promise<void> {
   );
 
   if (db) {
+    const cache = db;
+    setHeightStore({
+      get: (k) => getMeta<Record<string, number>>(cache, k),
+      set: (k, v) => setMeta(cache, k, v),
+    });
+    // First paint used the newest few; now bring in the rest of the cache so
+    // scrolling back (and the scrollbar) doesn't depend on network paging.
+    void loadRecent(cache, agentId, CACHED_MESSAGES).then((all) => prependHistory(agentId, all));
     conn = connect({ url: wsURL(), db });
     void requestPersist();
     schedulePurge(db);
