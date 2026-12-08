@@ -224,4 +224,45 @@ describe("connection", () => {
     expect([...agents.value.keys()]).toEqual(["default"]);
     expect(status.value.has("gone")).toBe(false);
   });
+  it("retry resends a failed message with the same clientId", async () => {
+    const c = start();
+    const s = last();
+    s.serverOpen();
+    await until(() => s.sent.length === 1, "hello");
+    const m = c.send("default", "hi");
+    await until(() => sends(s).length === 1, "send");
+
+    const failed: Message = {
+      id: "u-1",
+      agentId: "default",
+      clientId: m.clientId,
+      role: "user",
+      text: "hi",
+      state: "failed",
+      createdAt: new Date().toISOString(),
+    };
+    s.serverSend({ t: "events", cursor: 1, events: [{ seq: 1, agentId: "default", type: "message.upserted", data: failed }] });
+    s.serverSend({ t: "ack", clientId: m.clientId!, messageId: "u-1" });
+    await until(async () => (await getOutbox(db)).length === 0, "ack");
+    expect(messages.value.get("default")?.map((x) => [x.id, x.state])).toEqual([["u-1", "failed"]]);
+
+    // Retrying a message that is not failed does nothing.
+    c.retry({ ...failed, state: "complete" });
+    c.retry(failed);
+    expect(messages.value.get("default")?.map((x) => [x.id, x.state])).toEqual([["u-1", "sending"]]);
+    await until(() => sends(s).length === 2, "resend");
+    expect(sends(s)[1]).toEqual({ t: "send", clientId: m.clientId, agentId: "default", text: "hi" });
+    expect((await getOutbox(db)).map((o) => o.clientId)).toEqual([m.clientId]);
+
+    s.serverSend({
+      t: "events",
+      cursor: 2,
+      events: [{ seq: 2, agentId: "default", type: "message.upserted", data: { ...failed, state: "complete" } }],
+    });
+    s.serverSend({ t: "ack", clientId: m.clientId!, messageId: "u-1" });
+    await until(async () => (await getOutbox(db)).length === 0, "second ack");
+    await tick(10);
+    expect(messages.value.get("default")?.map((x) => [x.id, x.state])).toEqual([["u-1", "complete"]]);
+    expect((await loadRecent(db, "default")).map((x) => [x.id, x.state])).toEqual([["u-1", "complete"]]);
+  });
 });

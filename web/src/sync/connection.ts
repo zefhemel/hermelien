@@ -45,6 +45,11 @@ export interface ConnectOptions {
 export interface Connection {
   /** Sends a message optimistically; it is queued in the outbox until acked. */
   send(agentId: string, text: string): Message;
+  /**
+   * Resends a failed user message under its original clientId; the server
+   * retries a failed send once per clientId. Other messages are ignored.
+   */
+  retry(msg: Message): void;
   /** Reconnects now if not connected (e.g. the app became visible). */
   wake(): void;
   close(): void;
@@ -266,6 +271,21 @@ export function connect(opts: ConnectOptions): Connection {
         }
       });
       return msg;
+    },
+    retry(msg: Message): void {
+      const clientId = msg.clientId;
+      if (msg.state !== "failed" || msg.role !== "user" || !clientId) return;
+      const next: Message = { ...msg, state: "sending" };
+      upsert(next);
+      enqueue(async () => {
+        await putOutbox(db, next);
+        const s = ws;
+        // It was sent before, possibly on this very socket: send it again.
+        sentOnSocket.delete(clientId);
+        if (isOpen(s) && sendFrame(s, { t: "send", clientId, agentId: msg.agentId, text: msg.text })) {
+          sentOnSocket.add(clientId);
+        }
+      });
     },
     wake,
     close() {

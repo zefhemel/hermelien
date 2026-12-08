@@ -3,6 +3,7 @@
 // viewport-sized app root (see viewport.ts and index.html).
 
 import { useEffect, useRef } from "preact/hooks";
+import type { Message } from "../protocol";
 import { agents, connection, status } from "../store/chat";
 import { Composer } from "./Composer";
 import { MessageList, type FetchHistory } from "./MessageList";
@@ -19,6 +20,7 @@ export interface ChatViewProps {
   initialDraft?: string;
   onDraft?: (text: string) => void;
   loadHistory?: FetchHistory;
+  onRetry?: (msg: Message) => void;
 }
 
 /** Pure: whether a drag on the list should dismiss the keyboard. */
@@ -31,7 +33,7 @@ export function statusLine(agentId: string): string {
   return status.value.get(agentId) ?? "";
 }
 
-export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory }: ChatViewProps) {
+export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, onRetry }: ChatViewProps) {
   const agent = agents.value.get(agentId);
   const name = agent?.name || "Hermes";
   const header = useRef<HTMLElement>(null);
@@ -91,7 +93,7 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory }
           </div>
         </div>
       </header>
-      <MessageList agentId={agentId} loadHistory={loadHistory} />
+      <MessageList agentId={agentId} loadHistory={loadHistory} onRetry={onRetry} />
       <Composer onSend={onSend} initialText={initialDraft} onDraft={onDraft} />
     </>
   );

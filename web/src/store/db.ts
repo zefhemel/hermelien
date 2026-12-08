@@ -280,6 +280,11 @@ export async function applyAck(
   let result: Message;
   if (server) {
     result = fromStored(server);
+    // A retried message is stored under its server id while it is resent.
+    if (result.state === "sending") {
+      result = { ...result, state: "complete" };
+      await messages.put(toStored(result, server.n));
+    }
   } else {
     const base: Message = local
       ? fromStored(local)

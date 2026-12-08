@@ -7,7 +7,8 @@
 
 import { useCallback, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { isMessage, type Message } from "../protocol";
-import { liveText, messages, prependHistory } from "../store/chat";
+import { messages, prependHistory } from "../store/chat";
+import { Message as MessageView } from "./Message";
 import { Virtualizer, type Range } from "./virtualizer";
 
 const PAGE = 50;
@@ -32,6 +33,8 @@ export interface MessageListProps {
   agentId: string;
   /** Overridable for tests. */
   loadHistory?: FetchHistory;
+  /** Resends a failed user message ("Tap to retry"). */
+  onRetry?: (msg: Message) => void;
 }
 
 interface ListState {
@@ -98,7 +101,7 @@ function verticalPadding(el: HTMLElement): number {
   return (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
 }
 
-export function MessageList({ agentId, loadHistory = fetchHistory }: MessageListProps) {
+export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: MessageListProps) {
   const list = messages.value.get(agentId) ?? EMPTY;
   const stateRef = useRef<ListState | null>(null);
   if (!stateRef.current || stateRef.current.agentId !== agentId) {
@@ -232,7 +235,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory }: MessageList
       <div class="list-pad" style={{ height: `${r.padTop}px` }} aria-hidden="true" />
       {list.slice(r.start, r.end).map((m) => (
         <div class={`row row-${m.role}`} key={m.id} data-id={m.id}>
-          <Bubble msg={m} />
+          <MessageView msg={m} onRetry={onRetry} />
         </div>
       ))}
       <div class="list-pad" style={{ height: `${r.padBottom}px` }} aria-hidden="true" />
@@ -244,14 +247,4 @@ function recordHeight(s: ListState, id: string, h: number): void {
   s.heights.set(id, h);
   const i = s.index.get(id);
   if (i !== undefined) s.v.setMeasured(i, h);
-}
-
-/**
- * Minimal bubble. Task 11 replaces it with `Message` (markdown, failed state).
- * Reading the live signal here re-renders only this bubble while streaming.
- */
-function Bubble({ msg }: { msg: Message }) {
-  const live = msg.state === "streaming" ? liveText.get(msg.id) : undefined;
-  const text = live ? live.value : msg.text;
-  return <div class={`bubble bubble-${msg.role}`}>{text}</div>;
 }

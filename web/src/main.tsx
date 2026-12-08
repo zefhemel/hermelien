@@ -63,7 +63,13 @@ async function boot(): Promise<void> {
 
   root.textContent = "";
   render(
-    <ChatView agentId={agentId} onSend={onSend} initialDraft={draft ?? ""} onDraft={onDraft} />,
+    <ChatView
+      agentId={agentId}
+      onSend={onSend}
+      onRetry={(m) => conn?.retry(m)}
+      initialDraft={draft ?? ""}
+      onDraft={onDraft}
+    />,
     root,
   );
 

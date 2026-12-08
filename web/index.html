@@ -147,8 +147,19 @@
       .row-user {
         justify-content: flex-end;
       }
-      .bubble {
+      .msg {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        min-width: 0;
         max-width: min(80%, 40rem);
+      }
+      .msg-user {
+        align-items: flex-end;
+      }
+      .bubble {
+        max-width: 100%;
+        min-width: 0;
         padding: 8px 14px;
         border-radius: var(--radius);
         white-space: pre-wrap;
@@ -162,6 +173,128 @@
         background: var(--bubble-agent);
         color: var(--bubble-agent-ink);
         border: 1px solid var(--line);
+      }
+      .bubble.is-sending {
+        opacity: 0.7;
+      }
+      .bubble.is-failed {
+        border: 1px solid var(--danger);
+      }
+      .msg-failed {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin: 2px 6px 0;
+        font-size: 13px;
+        color: var(--danger);
+      }
+      .retry {
+        margin: 0;
+        padding: 6px 4px; /* a comfortable tap target without a box */
+        border: 0;
+        background: none;
+        color: inherit;
+        font: inherit;
+        font-weight: 600;
+        text-decoration: underline;
+        cursor: pointer;
+      }
+      .retry:active {
+        opacity: 0.5;
+      }
+      /* Markdown inside agent bubbles (src/chat/markdown.ts). */
+      .md {
+        white-space: normal;
+      }
+      .md > :first-child {
+        margin-top: 0;
+      }
+      .md > :last-child {
+        margin-bottom: 0;
+      }
+      .md p,
+      .md ul,
+      .md ol,
+      .md pre,
+      .md blockquote,
+      .md .table-scroll {
+        margin: 0 0 0.6em;
+      }
+      .md h1,
+      .md h2,
+      .md h3,
+      .md h4,
+      .md h5,
+      .md h6 {
+        margin: 0.8em 0 0.4em;
+        font-size: 1em;
+        font-weight: 650;
+      }
+      .md ul,
+      .md ol {
+        padding-left: 1.3em;
+      }
+      .md li > p {
+        margin: 0;
+      }
+      .md a {
+        color: inherit;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+      }
+      .md code {
+        font: 0.875em/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        background: var(--bg);
+        border-radius: 5px;
+        padding: 0.1em 0.3em;
+      }
+      .md pre {
+        overflow-x: auto;
+        padding: 10px 12px;
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        -webkit-overflow-scrolling: touch;
+      }
+      .md pre code {
+        padding: 0;
+        background: none;
+        white-space: pre;
+      }
+      .md blockquote {
+        padding-left: 0.8em;
+        border-left: 3px solid var(--line);
+        color: var(--muted);
+      }
+      .md .table-scroll {
+        overflow-x: auto;
+        max-width: 100%;
+        -webkit-overflow-scrolling: touch;
+      }
+      .md table {
+        border-collapse: collapse;
+        font-size: 0.95em;
+      }
+      .md th,
+      .md td {
+        padding: 4px 10px;
+        border: 1px solid var(--line);
+        text-align: left;
+        vertical-align: top;
+        min-width: 4em;
+      }
+      .md th {
+        white-space: nowrap;
+      }
+      .md img {
+        max-width: 100%;
+        height: auto;
+        border-radius: 8px;
+      }
+      .md hr {
+        border: 0;
+        border-top: 1px solid var(--line);
+        margin: 0.8em 0;
       }
       .composer {
         flex: none;
