@@ -26,6 +26,7 @@ import { render } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { isMessage, type Message } from "../protocol";
 import { awaitingReply, messages, prependHistory, status } from "../store/chat";
+import { noteUnauthorized } from "../server";
 import { consumeRestoredAnchor, setUpdateHooks } from "../update";
 import { Calibration, estimateHeight } from "./estimate";
 import { loadHeights, saveHeights } from "./heightCache";
@@ -91,6 +92,7 @@ export type FetchHistory = (agentId: string, before: string, limit: number) => P
 export const fetchHistory: FetchHistory = async (agentId, before, limit) => {
   const q = new URLSearchParams({ agentId, before, limit: String(limit) });
   const res = await fetch(`/api/history?${q}`, { headers: { Accept: "application/json" } });
+  if (res.status === 401) noteUnauthorized();
   if (!res.ok) throw new Error(`history: HTTP ${res.status}`);
   const body: unknown = await res.json();
   return Array.isArray(body) ? body.filter(isMessage) : [];

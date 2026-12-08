@@ -42,6 +42,12 @@ export interface ConnectOptions {
   WebSocket?: typeof WebSocket;
   minDelayMs?: number;
   maxDelayMs?: number;
+  /**
+   * A socket closed without ever opening (the server is down, or refused the
+   * upgrade, e.g. 401 without a login session: browsers don't show the status).
+   * The app asks /api/session which one it was.
+   */
+  onRejected?: () => void;
 }
 
 export interface Connection {
@@ -125,8 +131,10 @@ export function connect(opts: ConnectOptions): Connection {
     sentOnSocket = new Set();
     const sent = sentOnSocket;
 
+    let opened = false;
     s.onopen = () => {
       if (ws !== s) return;
+      opened = true;
       const reconnected = everOpened;
       attempts = 0;
       everOpened = true;
@@ -171,6 +179,7 @@ export function connect(opts: ConnectOptions): Connection {
       if (closed) return;
       setState("offline");
       scheduleRetry();
+      if (!opened) opts.onRejected?.();
     };
   };
 

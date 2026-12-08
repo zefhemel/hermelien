@@ -4,7 +4,7 @@
 // while it types. A small dot on it says whether we're connected (steady),
 // connecting (pulsing) or offline (grey, with a word under the name).
 
-import type { Ref } from "preact";
+import type { ComponentChildren, Ref } from "preact";
 import { useId } from "preact/hooks";
 import type { ConnectionState } from "../store/chat";
 import type { Look } from "./look";
@@ -126,11 +126,15 @@ export interface HeaderProps {
   innerRef?: Ref<HTMLElement>;
   /** Tapping the face or name (opens the bot's settings). */
   onOpen?: () => void;
+  /** Hide the connection word (something else explains it, e.g. a server update). */
+  hideStatus?: boolean;
+  /** Shown under the name (the update notice). */
+  children?: ComponentChildren;
 }
 
-export function Header({ look, status, connection, innerRef, onOpen }: HeaderProps) {
+export function Header({ look, status, connection, innerRef, onOpen, hideStatus, children }: HeaderProps) {
   const mood = connection === "online" ? moodOf(status) : "idle";
-  const word = CONNECTION_WORD[connection];
+  const word = hideStatus ? "" : CONNECTION_WORD[connection];
   return (
     <header class={`header is-${connection}`} ref={innerRef}>
       <button type="button" class="header-face" onClick={onOpen} aria-label={`${look.title} settings`}>
@@ -138,8 +142,8 @@ export function Header({ look, status, connection, innerRef, onOpen }: HeaderPro
         <span
           class="header-dot"
           role="img"
-          aria-label={connection === "online" ? "Connected" : word}
-          title={connection === "online" ? "Connected" : word}
+          aria-label={connection === "online" ? "Connected" : CONNECTION_WORD[connection]}
+          title={connection === "online" ? "Connected" : CONNECTION_WORD[connection]}
         />
       </button>
       <h1 class="title" onClick={onOpen}>
@@ -148,6 +152,7 @@ export function Header({ look, status, connection, innerRef, onOpen }: HeaderPro
       <div class="status" aria-live="polite">
         {word}
       </div>
+      {children}
     </header>
   );
 }
