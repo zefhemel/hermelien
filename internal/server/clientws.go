@@ -218,38 +218,50 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 		State:     protocol.StateComplete,
 		CreatedAt: st.createdAt,
 	}
-	port := s.agents[f.AgentID]
-	switch {
-	case port == nil:
+	a := s.agents[f.AgentID]
+	if a == nil {
+		// No agent to order it with: journaled failed at once.
 		msg.State = protocol.StateFailed
-	case s.hub.status(f.AgentID) != translate.StatusIdle:
-		// The bot is busy: the message waits in Hermes's queue. (Hermes's
-		// receipt can't tell: it says "queued" for an idle send too.) The
-		// translator follows it from Hermes's pending list from here on.
-		msg.State = protocol.StateQueued
+		if _, err := s.hub.append(protocol.MessageUpserted(msg)); err != nil {
+			s.log.Error("journal user message", "err", err)
+			s.hub.releaseSend(f.ClientID)
+			sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyServer})
+			return
+		}
+		sess.enqueue(protocol.AckFrame{ClientID: f.ClientID, MessageID: msgID})
+		s.hub.finishSend(f.ClientID, sendFailed)
+		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyNoAgent})
+		return
 	}
-	if _, err := s.hub.append(protocol.MessageUpserted(msg)); err != nil {
-		s.log.Error("journal user message", "err", err)
+	// Journaled under the agent's lock, as the translator's updates are: the
+	// busy check and the append see the same state.
+	journaled := a.commit(s, func(*translate.Translator) []protocol.Event {
+		if s.hub.status(f.AgentID) != translate.StatusIdle {
+			// The bot is busy: the message waits in Hermes's queue.
+			// (Hermes's receipt can't tell: it says "queued" for an idle
+			// send too.) The translator follows it from Hermes's pending
+			// list from here on.
+			msg.State = protocol.StateQueued
+		}
+		return []protocol.Event{protocol.MessageUpserted(msg)}
+	})
+	if journaled == nil {
 		s.hub.releaseSend(f.ClientID)
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyServer})
 		return
 	}
 	sess.enqueue(protocol.AckFrame{ClientID: f.ClientID, MessageID: msgID})
-	if port == nil {
-		s.hub.finishSend(f.ClientID, sendFailed)
-		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyNoAgent})
-		return
-	}
 
+	queued := msg.State == protocol.StateQueued
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		ctx, cancel := context.WithTimeout(s.ctx, submitTimeout)
 		defer cancel()
-		res, err := port.Submit(ctx, f.Text, f.ClientID)
+		res, err := a.port.Submit(ctx, f.Text, f.ClientID)
 		if err == nil {
-			if msg.State == protocol.StateQueued && !res.Queued {
-				s.leaveQueue(f.AgentID, msgID, protocol.StateComplete)
+			if queued && !res.Queued {
+				s.leaveQueue(a, msgID, protocol.StateComplete)
 			}
 			s.hub.finishSend(f.ClientID, sendDone)
 			return
@@ -257,14 +269,20 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 		// Failed, or the server is shutting down before Hermes took it: it
 		// must not stay "sent". Journaled failed, the user can retry it (also
 		// after a restart); a retry of the clientId is submitted again, and
-		// Hermes admits a submission_id once, so it never runs twice.
+		// Hermes admits a submission_id once, so it never runs twice. The
+		// message is failed as it is journaled now: the translator may have
+		// changed it since it was sent.
 		if s.ctx.Err() == nil {
 			s.log.Warn("hermes submit failed", "agent", f.AgentID, "err", err)
 		}
-		msg.State = protocol.StateFailed
-		if _, err := s.hub.append(protocol.MessageUpserted(msg)); err != nil {
-			s.log.Error("journal failed message", "err", err)
-		}
+		a.commit(s, func(*translate.Translator) []protocol.Event {
+			m, ok := s.hub.userMessage(msgID)
+			if !ok {
+				m = msg
+			}
+			m.State, m.CanSteer = protocol.StateFailed, false
+			return []protocol.Event{protocol.MessageUpserted(m)}
+		})
 		s.hub.finishSend(f.ClientID, sendFailed)
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyUnreachable})
 	}()

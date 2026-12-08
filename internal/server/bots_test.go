@@ -59,8 +59,7 @@ func TestBotSettingsAPI(t *testing.T) {
 	}
 	defer j.Close()
 	bots := &fakeBots{st: hermes.BotSettings{Title: "Hermie"}}
-	s := New(Config{Bots: bots, Logger: slog.New(slog.DiscardHandler)}, map[string]AgentPort{"default": nil}, j)
-	s.agents["default"] = &stubPort{}
+	s := New(Config{Bots: bots, Logger: slog.New(slog.DiscardHandler)}, map[string]AgentPort{"default": &stubPort{}}, j)
 	hs := httptest.NewServer(s)
 	defer hs.Close()
 

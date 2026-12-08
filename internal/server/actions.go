@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -19,9 +18,9 @@ import (
 // refresh of running tasks.
 //
 // Ordering: every change to an agent's translator that yields journal events
-// happens under that agent's agentRT.mu together with the append (the pump
-// does the same), so an older snapshot of a prompt or task is never
-// journaled after a newer one. Hermes calls are made without the lock.
+// goes through agent.commit, so an older snapshot of a prompt or task is
+// never journaled after a newer one (see agent). Hermes calls are made
+// without the lock.
 
 // Friendly copy for answer and task errors.
 const (
@@ -43,30 +42,6 @@ const (
 	maxSteerText    = 8 << 10
 	refreshAfterAct = 2 * time.Second // a stop is followed by a refresh this soon
 )
-
-// agentRT is one agent's translator and the lock that keeps its journal
-// writes in order.
-type agentRT struct {
-	mu          sync.Mutex
-	reconcileMu sync.Mutex // one reconcile at a time (server.go)
-	tr          *translate.Translator
-	kick        chan struct{} // asks refreshTasks for an early refresh
-}
-
-func newAgentRT(agentID string) *agentRT {
-	return &agentRT{tr: translate.New(agentID), kick: make(chan struct{}, 1)}
-}
-
-// journalLocked appends events from an agent's translator; call with its
-// agentRT.mu held.
-func (s *Server) journalLocked(agentID string, events []protocol.Event) {
-	if len(events) == 0 {
-		return
-	}
-	if _, err := s.hub.append(events...); err != nil {
-		s.log.Error("journal append failed", "agent", agentID, "err", err)
-	}
-}
 
 // answerClaim is an answer frame's clientId: its ack result once known, and
 // the sessions waiting for it while it is in flight.
@@ -147,15 +122,15 @@ func (s *Server) handleAnswer(sess *session, f protocol.AnswerFrame) {
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyBadAnswer})
 		return
 	}
-	port, rt := s.agents[f.AgentID], s.rt[f.AgentID]
-	if port == nil || rt == nil {
+	a := s.agents[f.AgentID]
+	if a == nil {
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyNoAgent})
 		return
 	}
 	if !s.claimAnswer(sess, f.ClientID) {
 		return
 	}
-	ans, err := rt.tr.BeginAnswer(f.PromptID, f.Choice, f.Answers)
+	ans, err := a.tr.BeginAnswer(f.PromptID, f.Choice, f.Answers)
 	switch {
 	case errors.Is(err, translate.ErrPromptClosed):
 		s.finishAnswerClaim(f.ClientID, protocol.ResultAlreadyResolved, "")
@@ -172,21 +147,21 @@ func (s *Server) handleAnswer(sess *session, f protocol.AnswerFrame) {
 	go func() {
 		defer s.wg.Done()
 		ctx, cancel := context.WithTimeout(s.ctx, answerTimeout)
-		res, err := port.Answer(ctx, ans)
+		res, err := a.port.Answer(ctx, ans)
 		cancel()
-		rt.mu.Lock()
 		if err != nil {
-			s.journalLocked(f.AgentID, rt.tr.AbortAnswer(f.PromptID))
-			rt.mu.Unlock()
+			a.commit(s, func(tr *translate.Translator) []protocol.Event { return tr.AbortAnswer(f.PromptID) })
 			if s.ctx.Err() == nil {
 				s.log.Warn("hermes answer failed", "agent", f.AgentID, "err", err)
 			}
 			s.finishAnswerClaim(f.ClientID, "", errCopyAnswer)
 			return
 		}
-		events := rt.tr.FinishAnswer(f.PromptID, res)
-		s.journalLocked(f.AgentID, events)
-		rt.mu.Unlock()
+		var events []protocol.Event
+		a.commit(s, func(tr *translate.Translator) []protocol.Event {
+			events = tr.FinishAnswer(f.PromptID, res)
+			return events
+		})
 		s.finishAnswerClaim(f.ClientID, ackResult(f.PromptID, events, res), "")
 	}()
 }
@@ -237,12 +212,12 @@ func (s *Server) handleTaskAction(sess *session, f protocol.TaskActionFrame) {
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyBadTask})
 		return
 	}
-	port, rt := s.agents[f.AgentID], s.rt[f.AgentID]
-	if port == nil || rt == nil {
+	a := s.agents[f.AgentID]
+	if a == nil {
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyNoAgent})
 		return
 	}
-	target, ok := rt.tr.TaskTarget(f.TaskID)
+	target, ok := a.tr.TaskTarget(f.TaskID)
 	if !ok || target.HermesID == "" || !target.Running {
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyTaskGone})
 		return
@@ -267,14 +242,14 @@ func (s *Server) handleTaskAction(sess *session, f protocol.TaskActionFrame) {
 		switch {
 		case f.Action == protocol.TaskActionSteer:
 			var queued bool
-			queued, err = port.SteerSubagent(ctx, target.HermesID, text)
+			queued, err = a.port.SteerSubagent(ctx, target.HermesID, text)
 			rejected = err == nil && !queued
 		case target.Kind == protocol.TaskSubagent:
-			err = port.StopSubagent(ctx, target.HermesID)
+			err = a.port.StopSubagent(ctx, target.HermesID)
 		case target.Kind == protocol.TaskProcess:
-			err = port.StopProcess(ctx, target.HermesID)
+			err = a.port.StopProcess(ctx, target.HermesID)
 		case target.Kind == protocol.TaskTurn:
-			err = port.StopTurn(ctx, target.Generation)
+			err = a.port.StopTurn(ctx, target.Generation)
 		default:
 			err = errors.New("unknown task kind " + target.Kind)
 		}
@@ -290,7 +265,7 @@ func (s *Server) handleTaskAction(sess *session, f protocol.TaskActionFrame) {
 			sess.enqueue(protocol.AckFrame{ClientID: f.ClientID})
 			if f.Action == protocol.TaskActionStop {
 				select {
-				case rt.kick <- struct{}{}:
+				case a.kick <- struct{}{}:
 				default:
 				}
 			}
@@ -312,15 +287,15 @@ func (s *Server) handleQueueAction(sess *session, f protocol.QueueActionFrame) {
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyBadTask})
 		return
 	}
-	port, rt := s.agents[f.AgentID], s.rt[f.AgentID]
-	if port == nil || rt == nil {
+	a := s.agents[f.AgentID]
+	if a == nil {
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyNoAgent})
 		return
 	}
 	if !s.claimAnswer(sess, f.ClientID) {
 		return
 	}
-	admission := rt.tr.AdmissionFor(f.MessageID)
+	admission := a.tr.AdmissionFor(f.MessageID)
 	msg, known := s.hub.userMessage(f.MessageID)
 	switch {
 	case admission == "" || !known || msg.AgentID != f.AgentID:
@@ -344,9 +319,9 @@ func (s *Server) handleQueueAction(sess *session, f protocol.QueueActionFrame) {
 		state := protocol.StateCancelled
 		if f.Action == protocol.QueueActionSteer {
 			state = protocol.StateSteering
-			res, err = port.SteerQueued(ctx, admission)
+			res, err = a.port.SteerQueued(ctx, admission)
 		} else {
-			res, err = port.CancelQueued(ctx, admission)
+			res, err = a.port.CancelQueued(ctx, admission)
 		}
 		switch {
 		case err != nil:
@@ -355,7 +330,7 @@ func (s *Server) handleQueueAction(sess *session, f protocol.QueueActionFrame) {
 			}
 			s.finishAnswerClaim(f.ClientID, "", errCopyTaskAction)
 		case res == hermes.QueueDone:
-			s.leaveQueue(f.AgentID, f.MessageID, state)
+			s.leaveQueue(a, f.MessageID, state)
 			s.finishAnswerClaim(f.ClientID, protocol.ResultDone, "")
 		case res == hermes.QueueStarted:
 			s.finishClaim(f.ClientID, protocol.ResultStarted, errCopyStarted, "")
@@ -370,26 +345,25 @@ func (s *Server) handleQueueAction(sess *session, f protocol.QueueActionFrame) {
 // leaveQueue journals user message id, while it is still queued, in state:
 // cancelled or steering (what Hermes just did with it), or complete (its
 // turn started).
-func (s *Server) leaveQueue(agentID, id, state string) {
-	rt := s.rt[agentID]
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	m, ok := s.hub.userMessage(id)
-	if !ok || m.State != protocol.StateQueued {
-		return
-	}
-	if state == protocol.StateCancelled {
-		s.hub.cancelledHere(id)
-	}
-	m.State, m.CanSteer = state, false
-	s.journalLocked(agentID, []protocol.Event{protocol.MessageUpserted(m)})
+func (s *Server) leaveQueue(a *agent, id, state string) {
+	a.commit(s, func(*translate.Translator) []protocol.Event {
+		m, ok := s.hub.userMessage(id)
+		if !ok || m.State != protocol.StateQueued {
+			return nil
+		}
+		if state == protocol.StateCancelled {
+			s.hub.cancelledHere(id)
+		}
+		m.State, m.CanSteer = state, false
+		return []protocol.Event{protocol.MessageUpserted(m)}
+	})
 }
 
 // refreshTasks checks running subagents and background processes with
 // Hermes every Config.TaskRefresh (and soon after a stop) while any runs,
 // and journals what changed: work whose own events were missed is settled.
-func (s *Server) refreshTasks(ctx context.Context, agentID string, port AgentPort) {
-	rt := s.rt[agentID]
+func (s *Server) refreshTasks(ctx context.Context, a *agent) {
+	agentID := a.id
 	every := s.cfg.TaskRefresh
 	if every <= 0 {
 		every = taskRefreshEvery
@@ -401,7 +375,7 @@ func (s *Server) refreshTasks(ctx context.Context, agentID string, port AgentPor
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-		case <-rt.kick:
+		case <-a.kick:
 			// Give Hermes a moment to act on the stop.
 			t := time.NewTimer(min(refreshAfterAct, every))
 			select {
@@ -411,27 +385,23 @@ func (s *Server) refreshTasks(ctx context.Context, agentID string, port AgentPor
 			case <-t.C:
 			}
 		}
-		subs, procs := rt.tr.RunningWork()
+		subs, procs := a.tr.RunningWork()
 		if subs {
 			cctx, cancel := context.WithTimeout(ctx, taskTimeout)
-			list, err := port.Subagents(cctx)
+			list, err := a.port.Subagents(cctx)
 			cancel()
 			if err == nil {
-				rt.mu.Lock()
-				s.journalLocked(agentID, rt.tr.ReconcileSubagents(list))
-				rt.mu.Unlock()
+				a.commit(s, func(tr *translate.Translator) []protocol.Event { return tr.ReconcileSubagents(list) })
 			} else if !errors.Is(err, hermes.ErrNotConnected) && ctx.Err() == nil {
 				s.log.Debug("subagent refresh failed", "agent", agentID, "err", err)
 			}
 		}
 		if procs {
 			cctx, cancel := context.WithTimeout(ctx, taskTimeout)
-			list, err := port.Processes(cctx)
+			list, err := a.port.Processes(cctx)
 			cancel()
 			if err == nil {
-				rt.mu.Lock()
-				s.journalLocked(agentID, rt.tr.ReconcileProcesses(list))
-				rt.mu.Unlock()
+				a.commit(s, func(tr *translate.Translator) []protocol.Event { return tr.ReconcileProcesses(list) })
 			} else if !errors.Is(err, hermes.ErrNotConnected) && ctx.Err() == nil {
 				s.log.Debug("process refresh failed", "agent", agentID, "err", err)
 			}

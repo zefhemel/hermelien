@@ -364,18 +364,55 @@ func (h *hub) staleWaiting(agentID string, listed map[string]bool) []protocol.Me
 	return out
 }
 
-// mergeUser decides what of a translator upsert of user message m is
-// journaled. A message the journal lacks is journaled as is. One journaled
-// under another id (a transcript copy), one Hermelien cancelled (final,
-// whatever Hermes reports after), or one whose state and steerability are
-// unchanged is dropped. Otherwise the journaled message takes the new state
-// and steerability, keeping its text and time, except that a waiting message
+// upsertUser journals a translator's events, its user message upserts
+// merged with what is journaled, deciding and appending under one hold of mu
+// (so nothing is journaled between the decision and the append). The
+// translator reports every prompt Hermes lists as pending, Hermelien's own
+// sends too, which were journaled (under the same id) before they were
+// submitted: their state changes (queued, steering, started, cancelled) are
+// journaled, repeats are not.
+//
+// A user message the journal lacks is journaled as is. One journaled under
+// another id (a transcript copy), one Hermelien cancelled (final, whatever
+// Hermes reports after), or one whose state and steerability are unchanged
+// is dropped. Otherwise the journaled message takes the new state and
+// steerability, keeping its text and time, except that a waiting message
 // (queued or steering) seen being sent takes sentAt, the moment it was sent
 // (see translate.Translator.SentAt), so it sits where it took effect. One
 // completed only because a gap hid its run keeps its time (sent false).
-func (h *hub) mergeUser(m protocol.Message, sentAt time.Time, sent bool) (protocol.Message, bool) {
+//
+// It returns what it journaled.
+func (h *hub) upsertUser(evs []protocol.Event, sentAt func(id string) (time.Time, bool)) ([]protocol.Event, error) {
+	if len(evs) == 0 {
+		return nil, nil
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	out := make([]protocol.Event, 0, len(evs))
+	for _, e := range evs {
+		if e.Type == protocol.TypeMessageUpserted {
+			if v, err := e.Decode(); err == nil {
+				if m, ok := v.(protocol.Message); ok && m.Role == protocol.RoleUser {
+					at, sent := sentAt(m.ID)
+					merged, keep := h.mergeUserLocked(m, at, sent)
+					if !keep {
+						continue
+					}
+					e = protocol.MessageUpserted(merged)
+				}
+			}
+		}
+		out = append(out, e)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return h.appendLocked(out...)
+}
+
+// mergeUserLocked decides what of a translator upsert of user message m is
+// journaled (see upsertUser). Callers hold mu.
+func (h *hub) mergeUserLocked(m protocol.Message, sentAt time.Time, sent bool) (protocol.Message, bool) {
 	if m.ClientID != "" {
 		if st := h.sends[m.ClientID]; st != nil && st.messageID != m.ID {
 			return m, false

@@ -15,6 +15,7 @@ import (
 	"hermelien/internal/hermes"
 	"hermelien/internal/journal"
 	"hermelien/internal/protocol"
+	"hermelien/internal/translate"
 )
 
 // fakeAgent is a stubPort that answers prompts and controls tasks as told,
@@ -782,10 +783,9 @@ func TestTaskActionOnEndedOrUnsteerableTask(t *testing.T) {
 	e.feed(fa, hev("subagent.start", "adm", 5, subagentStart))
 	e.waitTask("t:sa-1", protocol.TaskRunning)
 	// A refresh learns it stopped accepting steering.
-	e.rt().mu.Lock()
-	evs := e.rt().tr.ReconcileSubagents([]hermes.Subagent{{ID: "sa-1", Status: "running", AcceptingSteer: false}})
-	e.srv.journalLocked("default", evs)
-	e.rt().mu.Unlock()
+	e.srv.agents["default"].commit(e.srv, func(tr *translate.Translator) []protocol.Event {
+		return tr.ReconcileSubagents([]hermes.Subagent{{ID: "sa-1", Status: "running", AcceptingSteer: false}})
+	})
 	c := e.synced()
 	c.send(protocol.TaskActionFrame{ClientID: "st1", TaskID: "t:sa-1", AgentID: "default", Action: protocol.TaskActionSteer, Text: "hurry"})
 	if x := c.errorFrame("st1"); x.Message != errCopyNoSteer {
@@ -801,8 +801,6 @@ func TestTaskActionOnEndedOrUnsteerableTask(t *testing.T) {
 		t.Fatalf("calls %q", got)
 	}
 }
-
-func (e *env) rt() *agentRT { return e.srv.rt["default"] }
 
 // queuedEnv has the bot busy and Hermelien's send q1 waiting in Hermes's
 // queue as admission A1 (steerable).
@@ -845,7 +843,7 @@ func TestQueueActionCancel(t *testing.T) {
 	// A cancel Hermelien made is final, even against a later "complete".
 	done := got[len(got)-1]
 	done.State = protocol.StateComplete
-	if evs := e.srv.mergeUserMessages([]protocol.Event{protocol.MessageUpserted(done)}, sentNow); len(evs) != 0 {
+	if evs, _ := e.srv.hub.upsertUser([]protocol.Event{protocol.MessageUpserted(done)}, sentNow); len(evs) != 0 {
 		t.Fatalf("own cancel overridden: %+v", evs)
 	}
 	// Hermes's own news of it changes nothing.
@@ -1041,7 +1039,7 @@ func TestReportedCancelYieldsToComplete(t *testing.T) {
 // sentNow reports every message as just sent.
 func sentNow(string) (time.Time, bool) { return time.Now().UTC(), true }
 
-// mergeUser takes the moment a waiting message was sent only when it was seen
+// upsertUser takes the moment a waiting message was sent only when it was seen
 // being sent (queued or steering → complete); other changes, and a completion
 // a gap left unseen, keep the journaled time.
 func TestMergeUserRestampsSentWaiting(t *testing.T) {
@@ -1055,7 +1053,10 @@ func TestMergeUserRestampsSentWaiting(t *testing.T) {
 	sent := func(string) (time.Time, bool) { return later, true }
 	merge := func(m protocol.Message, at func(string) (time.Time, bool)) protocol.Message {
 		t.Helper()
-		evs := e.srv.mergeUserMessages([]protocol.Event{protocol.MessageUpserted(m)}, at)
+		evs, err := e.srv.hub.upsertUser([]protocol.Event{protocol.MessageUpserted(m)}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(evs) != 1 {
 			t.Fatalf("merge of %+v dropped", m)
 		}
@@ -1081,9 +1082,12 @@ func TestMergeUserTakesSendTime(t *testing.T) {
 	later := j.CreatedAt.Add(time.Hour)
 	up := j
 	up.State, up.CanSteer = protocol.StateComplete, false
-	evs := e.srv.mergeUserMessages([]protocol.Event{protocol.MessageUpserted(up)}, func(id string) (time.Time, bool) {
+	evs, err := e.srv.hub.upsertUser([]protocol.Event{protocol.MessageUpserted(up)}, func(id string) (time.Time, bool) {
 		return later, id == "u:q1"
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(evs) != 1 {
 		t.Fatalf("send dropped: %v", evs)
 	}

@@ -110,7 +110,7 @@ const (
 // Run, and serve HTTP with ServeHTTP.
 type Server struct {
 	cfg    Config
-	agents map[string]AgentPort
+	agents map[string]*agent // by agent id
 	j      *journal.Journal
 	hub    *hub
 	log    *slog.Logger
@@ -121,9 +121,6 @@ type Server struct {
 	wg     sync.WaitGroup // background submits
 
 	initSnap protocol.Snapshot
-
-	// rt is each agent's translator (by agent id).
-	rt map[string]*agentRT
 
 	answersMu sync.Mutex
 	answers   map[string]*answerClaim // answer frames by clientId
@@ -139,10 +136,7 @@ type Server struct {
 }
 
 // New returns a server for agents over journal j.
-func New(cfg Config, agents map[string]AgentPort, j *journal.Journal) *Server {
-	if agents == nil {
-		agents = map[string]AgentPort{}
-	}
+func New(cfg Config, ports map[string]AgentPort, j *journal.Journal) *Server {
 	log := cfg.Logger
 	if log == nil {
 		log = slog.Default()
@@ -150,9 +144,11 @@ func New(cfg Config, agents map[string]AgentPort, j *journal.Journal) *Server {
 	if cfg.Static == nil && cfg.StaticDir != "" {
 		cfg.Static = os.DirFS(cfg.StaticDir)
 	}
-	s := &Server{cfg: cfg, agents: agents, j: j, log: log, hub: newHub(j, log), rt: map[string]*agentRT{}, answers: map[string]*answerClaim{}}
-	for id := range agents {
-		s.rt[id] = newAgentRT(id)
+	s := &Server{cfg: cfg, agents: map[string]*agent{}, j: j, log: log, hub: newHub(j, log), answers: map[string]*answerClaim{}}
+	for id, port := range ports {
+		if port != nil {
+			s.agents[id] = newAgent(id, port)
+		}
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	snap, err := s.hub.load()
@@ -228,15 +224,15 @@ func (s *Server) Run(ctx context.Context) error {
 	sort.Strings(ids)
 	var wg sync.WaitGroup
 	for _, id := range ids {
-		port := s.agents[id]
+		a := s.agents[id]
 		if !s.hasMessagesFor(id) {
 			wg.Add(1)
-			go func() { defer wg.Done(); s.backfill(s.ctx, id, port) }()
+			go func() { defer wg.Done(); s.backfill(s.ctx, a) }()
 		}
 		wg.Add(1)
-		go func() { defer wg.Done(); s.pump(s.ctx, id, port) }()
+		go func() { defer wg.Done(); s.pump(s.ctx, a) }()
 		wg.Add(1)
-		go func() { defer wg.Done(); s.refreshTasks(s.ctx, id, port) }()
+		go func() { defer wg.Done(); s.refreshTasks(s.ctx, a) }()
 	}
 	if s.cfg.Bots != nil {
 		wg.Add(1)
@@ -285,7 +281,7 @@ func (s *Server) startup() error {
 	// Open prompts and running tasks: the translators pick them up again
 	// (the next resume settles the prompts; turn tasks end here).
 	for _, id := range ids {
-		events = append(events, s.rt[id].tr.Restore(snap.Prompts, snap.Tasks)...)
+		events = append(events, s.agents[id].tr.Restore(snap.Prompts, snap.Tasks)...)
 	}
 	_, err := s.hub.append(events...)
 	return err
@@ -299,9 +295,8 @@ func (s *Server) hasMessagesFor(agentID string) bool {
 
 // pump translates one agent's Hermes events into journaled events and live
 // deltas.
-func (s *Server) pump(ctx context.Context, agentID string, port AgentPort) {
-	rt := s.rt[agentID]
-	events := port.Events()
+func (s *Server) pump(ctx context.Context, a *agent) {
+	events := a.port.Events()
 	for {
 		var ev hermes.Event
 		var ok bool
@@ -314,30 +309,16 @@ func (s *Server) pump(ctx context.Context, agentID string, port AgentPort) {
 			return
 		}
 		if ev.Kind == hermes.KindResync {
-			s.log.Warn("hermes events may have been missed; reconciling with the transcript", "agent", agentID)
-			s.reconcileLater(agentID, port, s.gapAt(agentID, nil))
+			s.log.Warn("hermes events may have been missed; reconciling with the transcript", "agent", a.id)
+			s.reconcileLater(a, gapAt(a, nil))
 			continue
 		}
 		if ev.Kind == hermes.KindOpenPrompts && ev.Gap {
 			// The first resume since start, or one after a resync: what
 			// happened in between was not replayed.
-			s.reconcileLater(agentID, port, s.gapAt(agentID, &ev))
+			s.reconcileLater(a, gapAt(a, &ev))
 		}
-		rt.mu.Lock()
-		evs, live := rt.tr.Apply(ev)
-		evs = s.mergeUserMessages(evs, rt.tr.SentAt)
-		if len(evs) > 0 {
-			if _, err := s.hub.append(evs...); err != nil {
-				s.log.Error("journal append failed", "agent", agentID, "err", err)
-			}
-		}
-		if ev.Kind == hermes.KindOpenPrompts && ev.Gap {
-			s.journalLocked(agentID, s.settleStaleWaiting(agentID, ev.Pending))
-		}
-		for _, l := range live {
-			s.hub.live(l)
-		}
-		rt.mu.Unlock()
+		a.apply(s, ev)
 	}
 }
 
@@ -356,21 +337,20 @@ type gap struct {
 
 // gapAt captures the replies streaming at a gap; call it from pump, before
 // later events close them.
-func (s *Server) gapAt(agentID string, resumed *hermes.Event) gap {
-	return gap{open: s.rt[agentID].tr.OpenTurns(), resumed: resumed}
+func gapAt(a *agent, resumed *hermes.Event) gap {
+	return gap{open: a.tr.OpenTurns(), resumed: resumed}
 }
 
 // reconcileLater runs reconcile in the background (it reads the transcript
 // from Hermes, so it must not hold up the event pump), one at a time per
 // agent.
-func (s *Server) reconcileLater(agentID string, port AgentPort, g gap) {
-	rt := s.rt[agentID]
+func (s *Server) reconcileLater(a *agent, g gap) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		rt.reconcileMu.Lock()
-		defer rt.reconcileMu.Unlock()
-		s.reconcile(s.ctx, agentID, port, g)
+		a.reconcileMu.Lock()
+		defer a.reconcileMu.Unlock()
+		s.reconcile(s.ctx, a, g)
 	}()
 }
 
@@ -390,12 +370,13 @@ func (s *Server) reconcileLater(agentID string, port AgentPort, g gap) {
 //     prompt that has no finished reply in the journal (its reply came
 //     during the gap). Replies of a turn the journal has are not: the
 //     transcript splits a reply around its tool calls, the journal does not.
-func (s *Server) reconcile(ctx context.Context, agentID string, port AgentPort, g gap) {
+func (s *Server) reconcile(ctx context.Context, a *agent, g gap) {
+	agentID := a.id
 	if !s.hasMessagesFor(agentID) {
 		return // an empty chat is backfilled instead
 	}
 	hctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	raw, err := port.History(hctx, "", reconcileMessages)
+	raw, err := a.port.History(hctx, "", reconcileMessages)
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
@@ -406,47 +387,64 @@ func (s *Server) reconcile(ctx context.Context, agentID string, port AgentPort, 
 	rows := translate.FromHistory(agentID, raw)
 	used := make([]bool, len(rows))
 
-	rt := s.rt[agentID]
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	var events []protocol.Event
-	pending := map[string]bool{}
-	if g.resumed != nil {
-		for _, adm := range g.resumed.Pending {
-			pending[adm.AdmissionID] = true
-		}
-	}
-	for _, t := range g.open {
-		if pending[t.AdmissionID] {
-			continue // still running or queued: its events keep coming
-		}
-		found := -1
-		prefix := strings.TrimSpace(t.Text)
-		for i, m := range rows {
-			if !used[i] && m.Role == protocol.RoleAgent && !m.CreatedAt.Before(t.CreatedAt.Add(-2*time.Second)) &&
-				strings.HasPrefix(strings.TrimSpace(m.Text), prefix) {
-				found = i
-				break
+	// Journal the settled replies first: they count as the journal's below.
+	n := 0
+	a.commit(s, func(tr *translate.Translator) []protocol.Event {
+		var events []protocol.Event
+		pending := map[string]bool{}
+		if g.resumed != nil {
+			for _, adm := range g.resumed.Pending {
+				pending[adm.AdmissionID] = true
 			}
 		}
-		switch {
-		case found >= 0:
-			used[found] = true
-			events = append(events, rt.tr.Settle(t.AdmissionID, rows[found].Text)...)
-		case g.resumed != nil:
-			events = append(events, rt.tr.Abandon(t.AdmissionID)...)
+		for _, t := range g.open {
+			if pending[t.AdmissionID] {
+				continue // still running or queued: its events keep coming
+			}
+			found := -1
+			prefix := strings.TrimSpace(t.Text)
+			for i, m := range rows {
+				if !used[i] && m.Role == protocol.RoleAgent && !m.CreatedAt.Before(t.CreatedAt.Add(-2*time.Second)) &&
+					strings.HasPrefix(strings.TrimSpace(m.Text), prefix) {
+					found = i
+					break
+				}
+			}
+			switch {
+			case found >= 0:
+				used[found] = true
+				events = append(events, tr.Settle(t.AdmissionID, rows[found].Text)...)
+			case g.resumed != nil:
+				events = append(events, tr.Abandon(t.AdmissionID)...)
+			}
 		}
-	}
-	// Journal the settled replies first: they count as the journal's below.
-	s.journalLocked(agentID, events)
-	n := len(events)
-	events = nil
+		n = len(events)
+		return events
+	})
 
-	snap, err := s.j.Snapshot(snapshotPerAgent)
-	if err != nil {
-		s.log.Error("reading the journal failed", "err", err)
-		return
+	ok := true
+	a.commit(s, func(*translate.Translator) []protocol.Event {
+		snap, err := s.j.Snapshot(snapshotPerAgent)
+		if err != nil {
+			s.log.Error("reading the journal failed", "err", err)
+			ok = false
+			return nil
+		}
+		events := s.transcriptGaps(agentID, rows, used, snap)
+		n += len(events)
+		return events
+	})
+	if ok && n > 0 {
+		s.log.Info("reconciled the chat with the transcript", "agent", agentID, "events", n)
 	}
+}
+
+// transcriptGaps is what reconcile journals from the transcript rows not
+// used to settle replies: the user messages the journal lacks, and the
+// replies of turns whose finished reply the journal lacks (see reconcile).
+// snap is the journal as it is now.
+func (s *Server) transcriptGaps(agentID string, rows []protocol.Message, used []bool, snap protocol.Snapshot) []protocol.Event {
+	var events []protocol.Event
 	var users, replies []time.Time // journaled, by CreatedAt
 	for _, m := range snap.Messages {
 		if m.AgentID != agentID {
@@ -507,36 +505,7 @@ func (s *Server) reconcile(ctx context.Context, agentID string, port AgentPort, 
 		}
 		events = append(events, protocol.MessageUpserted(m))
 	}
-	s.journalLocked(agentID, events)
-	if n += len(events); n > 0 {
-		s.log.Info("reconciled the chat with the transcript", "agent", agentID, "events", n)
-	}
-}
-
-// mergeUserMessages passes on the translator's user message upserts that
-// change what is journaled (see hub.mergeUser). The translator reports every
-// prompt Hermes lists as pending, Hermelien's own sends too, which were
-// journaled (under the same id) before they were submitted: their state
-// changes (queued, steering, started, cancelled) are journaled, repeats are
-// not.
-func (s *Server) mergeUserMessages(evs []protocol.Event, sentAt func(id string) (time.Time, bool)) []protocol.Event {
-	out := evs[:0]
-	for _, e := range evs {
-		if e.Type == protocol.TypeMessageUpserted {
-			if v, err := e.Decode(); err == nil {
-				if m, ok := v.(protocol.Message); ok && m.Role == protocol.RoleUser {
-					at, sent := sentAt(m.ID)
-					merged, keep := s.hub.mergeUser(m, at, sent)
-					if !keep {
-						continue
-					}
-					e = protocol.MessageUpserted(merged)
-				}
-			}
-		}
-		out = append(out, e)
-	}
-	return out
+	return events
 }
 
 // settleStaleWaiting completes the journaled waiting messages (queued or
@@ -544,7 +513,7 @@ func (s *Server) mergeUserMessages(evs []protocol.Event, sentAt func(id string) 
 // (or were steered in) while events were missed, say while Hermelien was
 // down, when no translator followed them. As the translator does for the
 // ones it follows, a message gone across a gap counts as sent. Call after
-// the resume's own events are journaled, with the agent's agentRT.mu held.
+// the resume's own events are journaled, with the agent's mu held.
 func (s *Server) settleStaleWaiting(agentID string, pending []hermes.PendingAdmission) []protocol.Event {
 	listed := map[string]bool{}
 	for _, p := range pending {
@@ -562,23 +531,25 @@ func (s *Server) settleStaleWaiting(agentID string, pending []hermes.PendingAdmi
 
 // backfill journals the latest Bot Chat messages of an agent whose chat is
 // empty in the journal (first run).
-func (s *Server) backfill(ctx context.Context, agentID string, port AgentPort) {
+func (s *Server) backfill(ctx context.Context, a *agent) {
+	agentID := a.id
 	delay := time.Second
 	for attempt := 1; ; attempt++ {
 		hctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		raw, err := port.History(hctx, "", backfillMessages)
+		raw, err := a.port.History(hctx, "", backfillMessages)
 		cancel()
 		if err == nil {
-			var events []protocol.Event
-			for _, m := range s.filterHistory(translate.FromHistory(agentID, raw)) {
-				if !s.hub.hasMessage(m.ID) {
-					events = append(events, protocol.MessageUpserted(m))
+			added := a.commit(s, func(*translate.Translator) []protocol.Event {
+				var events []protocol.Event
+				for _, m := range s.filterHistory(translate.FromHistory(agentID, raw)) {
+					if !s.hub.hasMessage(m.ID) {
+						events = append(events, protocol.MessageUpserted(m))
+					}
 				}
-			}
-			if _, err := s.hub.append(events...); err != nil {
-				s.log.Error("journal backfill failed", "agent", agentID, "err", err)
-			} else if len(events) > 0 {
-				s.log.Info("backfilled chat history", "agent", agentID, "messages", len(events))
+				return events
+			})
+			if len(added) > 0 {
+				s.log.Info("backfilled chat history", "agent", agentID, "messages", len(added))
 			}
 			return
 		}
@@ -630,11 +601,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	agentID, before := q.Get("agentId"), q.Get("before")
-	port := s.agents[agentID]
-	if port == nil {
+	a := s.agents[agentID]
+	if a == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown agent."})
 		return
 	}
+	port := a.port
 	limit := historyDefault
 	if v, err := strconv.Atoi(q.Get("limit")); err == nil && v > 0 {
 		limit = min(v, historyMax)
