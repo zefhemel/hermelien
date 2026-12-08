@@ -244,6 +244,25 @@ describe("update machinery", () => {
     u.dispose();
   });
 
+  it("defers while a field outside the composer (the login form) has focus on touch", async () => {
+    vi.advanceTimersByTime(10_000); // not a fresh launch any more
+    let loginFocused = true;
+    const w = new FakeWorker();
+    container.reg.waiting = w;
+    const u = createUpdater(deps({ fieldFocused: () => loginFocused }));
+    await u.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(skipWaitingPosts(w)).toBe(0);
+    expect(reload).not.toHaveBeenCalled();
+
+    // Leaving the field re-judges it (no composer signal changes here).
+    loginFocused = false;
+    win.dispatchEvent(new Event("focusout"));
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(skipWaitingPosts(w)).toBe(1);
+    u.dispose();
+  });
+
   it("applies on visibility hidden", async () => {
     vi.advanceTimersByTime(10_000);
     composer.value = { focused: true, text: "draft in progress" };

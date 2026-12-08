@@ -49,6 +49,8 @@ export interface UpdateDeps {
   composerFocused: ReadonlySignal<boolean>;
   composerHasText: ReadonlySignal<boolean>;
   streaming: ReadonlySignal<boolean>;
+  /** A field outside the composer has focus, on a screen without one (the login form). */
+  fieldFocused(): boolean;
   /** The composer's text, saved before an update reload. */
   draft(): string;
   /** Persist the draft durably (IndexedDB). A sessionStorage copy is always written too. */
@@ -126,6 +128,7 @@ function defaultDeps(): UpdateDeps {
     composerFocused,
     composerHasText,
     streaming,
+    fieldFocused: () => typeof document !== "undefined" && otherFieldFocused(document),
     draft: () => composerText.peek(),
     saveDraft: () => {},
     scrollAnchor: () => anchorSource(),
@@ -230,7 +233,7 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
       fresh: isFreshLaunch() || isFreshResume(),
       // On desktop the composer is autofocused, so focus alone doesn't mean
       // "typing"; on touch devices it means the keyboard is up.
-      composerFocused: d.composerFocused.peek() && !finePointer(),
+      composerFocused: (d.composerFocused.peek() || d.fieldFocused()) && !finePointer(),
       composerText: d.composerHasText.peek(),
       streaming: d.streaming.peek(),
       idleMs: d.now() - lastActivity,
@@ -252,13 +255,17 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
     else if (p.k === "applying") phase.value = { k: "applying", worker: w };
   };
 
+  const rejudge = () => {
+    if (phase.peek().k === "pending") queueMicrotask(evaluate);
+  };
+
   // A change in the composer or the stream re-judges a pending update, once
   // the current event's listeners have noted any activity. (Entering pending
   // judges it right away: toPending.)
   cleanups.push(
     effect(() => {
       void [d.composerFocused.value, d.composerHasText.value, d.streaming.value];
-      if (phase.peek().k === "pending") queueMicrotask(evaluate);
+      rejudge();
     }),
     () => clearTimeout(idleTimer),
   );
@@ -285,6 +292,8 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
       for (const type of ["keydown", "input", "wheel", "touchstart", "pointerdown"]) {
         listen(d.win, type, onActivity, { capture: true, passive: true });
       }
+      // Focus leaving a field outside the composer has no signal (fieldFocused).
+      listen(d.win, "focusout", rejudge, { capture: true });
       // A scroll is the user's only after their input (momentum, a held key).
       // Before it, the message list scrolled itself into place on launch,
       // which must not end the fresh-launch window (U-ios-3).
@@ -380,6 +389,16 @@ export function importWithRecovery<T>(load: () => Promise<T>): Promise<T> {
     (current ?? createUpdater()).onChunkError(err);
     throw err;
   });
+}
+
+/**
+ * An editable element has focus while no composer is mounted: the login
+ * form, whose fields must keep an update from reloading under the user.
+ */
+export function otherFieldFocused(doc: Document): boolean {
+  const a = doc.activeElement as HTMLElement | null;
+  const editable = !!a && (a.isContentEditable || /^(TEXTAREA|INPUT)$/.test(a.tagName));
+  return editable && !doc.querySelector("[data-composer]");
 }
 
 /** Mouse/trackpad primary pointer: the composer is autofocused there. */
