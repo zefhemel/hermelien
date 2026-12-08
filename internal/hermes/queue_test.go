@@ -160,7 +160,6 @@ func refusedRecording(t *testing.T, src, method, reason string) string {
 }
 
 func TestQueueRefusals(t *testing.T) {
-	rec := func(name string) string { return rectest.Path(t, recDir+name) }
 	cases := []struct {
 		reason string
 		want   hermes.QueueResult // "" = an error
@@ -179,7 +178,7 @@ func TestQueueRefusals(t *testing.T) {
 				name, method, src, keys = "steer/"+tc.reason, "prompt.steer_queued", "queue-steer.jsonl", 2
 			}
 			t.Run(name, func(t *testing.T) {
-				s := fakegw.New(refusedRecording(t, rec(src), method, tc.reason))
+				s := fakegw.New(refusedRecording(t, rectest.Path(t, recDir+src), method, tc.reason))
 				defer s.Close()
 				a, ctx := startAgent(t, s)
 				for _, key := range []string{"k1", "k2", "k3"}[:keys] {
