@@ -221,15 +221,15 @@ func controlResult(method string, res promptResponseResult, err error) (AnswerRe
 // controlPayload is an approval.request / clarify.request payload, and an
 // entry of session.resume's prompts.
 type controlPayload struct {
-	Kind                string          `json:"kind"`
-	PromptID            string          `json:"prompt_id"`
-	ExecutionGeneration json.RawMessage `json:"execution_generation"`
-	Command             string          `json:"command"`
-	Description         string          `json:"description"`
-	Choices             []string        `json:"choices"`
-	TimeoutS            json.RawMessage `json:"timeout_s"`
-	Question            string          `json:"question"`
-	MultiSelect         bool            `json:"multi_select"`
+	Kind                string   `json:"kind"`
+	PromptID            string   `json:"prompt_id"`
+	ExecutionGeneration jsonInt  `json:"execution_generation"`
+	Command             string   `json:"command"`
+	Description         string   `json:"description"`
+	Choices             []string `json:"choices"`
+	TimeoutS            jsonInt  `json:"timeout_s"`
+	Question            string   `json:"question"`
+	MultiSelect         bool     `json:"multi_select"`
 }
 
 func promptFromControl(raw json.RawMessage) (OpenPrompt, bool) {
@@ -244,9 +244,9 @@ func promptFromControl(raw json.RawMessage) (OpenPrompt, bool) {
 // payload's own). ok is false for a kind other than approval or clarify.
 func (pl controlPayload) prompt(gen int64) (OpenPrompt, bool) {
 	if gen == 0 {
-		gen = jsonInt(pl.ExecutionGeneration)
+		gen = int64(pl.ExecutionGeneration)
 	}
-	p := OpenPrompt{ID: pl.PromptID, Generation: gen, TimeoutS: int(jsonInt(pl.TimeoutS))}
+	p := OpenPrompt{ID: pl.PromptID, Generation: gen, TimeoutS: int(pl.TimeoutS)}
 	switch pl.Kind {
 	case "approval":
 		p.Kind, p.Command, p.Description, p.Choices = PromptApproval, pl.Command, pl.Description, pl.Choices
@@ -307,13 +307,13 @@ func promptFromConnection(raw json.RawMessage) (OpenPrompt, bool) {
 		return OpenPrompt{}, false
 	}
 	var pl struct {
-		OpID           string          `json:"op_id"`
-		TimeoutSeconds json.RawMessage `json:"timeout_seconds"`
+		OpID           string  `json:"op_id"`
+		TimeoutSeconds jsonInt `json:"timeout_seconds"`
 	}
 	if json.Unmarshal(raw, &pl) != nil || pl.OpID == "" {
 		return OpenPrompt{}, false
 	}
-	return OpenPrompt{ID: pl.OpID, Kind: PromptOnComputer, Method: "connection.request", TimeoutS: int(jsonInt(pl.TimeoutSeconds))}, true
+	return OpenPrompt{ID: pl.OpID, Kind: PromptOnComputer, Method: "connection.request", TimeoutS: int(pl.TimeoutSeconds)}, true
 }
 
 // openPrompts lists the prompts open according to a session.resume result.
@@ -354,26 +354,4 @@ func (a *Agent) serverRequest(ctx context.Context, f Frame) {
 	}
 	a.asked.remember(p)
 	a.emit(ctx, Event{AgentID: a.id, Body: PromptOpened{Prompt: p}})
-}
-
-// jsonInt reads a JSON number (or numeric string); 0 for null or anything else.
-func jsonInt(raw json.RawMessage) int64 {
-	if len(raw) == 0 {
-		return 0
-	}
-	var n json.Number
-	if json.Unmarshal(raw, &n) != nil {
-		var s string
-		if json.Unmarshal(raw, &s) != nil {
-			return 0
-		}
-		n = json.Number(s)
-	}
-	if i, err := n.Int64(); err == nil {
-		return i
-	}
-	if f, err := n.Float64(); err == nil {
-		return int64(f)
-	}
-	return 0
 }

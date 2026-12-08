@@ -1,6 +1,9 @@
 package hermes
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Raw Hermes payloads that Hermelien uses, as observed on the session-authority
 // /api/ws path (docs/hermes-protocol-notes.md). Only the fields we read.
@@ -62,7 +65,7 @@ type sessionResumeResult struct {
 	Running         bool               `json:"running"`
 	Pending         []PendingAdmission `json:"pending"`
 
-	ExecutionGeneration json.RawMessage   `json:"execution_generation"`
+	ExecutionGeneration jsonInt           `json:"execution_generation"`
 	Prompts             []json.RawMessage `json:"prompts"`       // open controls, shaped like their events' payloads
 	OpenRequests        []openRequest     `json:"open_requests"` // open server requests
 	PendingConnection   json.RawMessage   `json:"pending_connection"`
@@ -109,22 +112,22 @@ type sessionEvent struct {
 	AdmissionID string          `json:"admission_id"`
 	Payload     json.RawMessage `json:"payload"`
 	// ExecutionGeneration is the turn's generation (a number, or null).
-	ExecutionGeneration json.RawMessage `json:"execution_generation"`
+	ExecutionGeneration jsonInt `json:"execution_generation"`
 }
 
 // generation is the event's execution_generation, from its params or, when
 // absent there, its payload.
 func (e sessionEvent) generation() int64 {
-	if g := jsonInt(e.ExecutionGeneration); g != 0 {
+	if g := int64(e.ExecutionGeneration); g != 0 {
 		return g
 	}
 	var pl struct {
-		ExecutionGeneration json.RawMessage `json:"execution_generation"`
+		ExecutionGeneration jsonInt `json:"execution_generation"`
 	}
 	if json.Unmarshal(e.Payload, &pl) != nil {
 		return 0
 	}
-	return jsonInt(pl.ExecutionGeneration)
+	return int64(pl.ExecutionGeneration)
 }
 
 type promptSubmitParams struct {
@@ -165,8 +168,8 @@ type transcriptResult struct {
 type transcriptRow struct {
 	Role      string          `json:"role"`
 	Text      json.RawMessage `json:"text"` // string or null
-	Timestamp float64         `json:"timestamp"`
-	RowID     json.RawMessage `json:"row_id"` // number or null
+	Timestamp unixSeconds     `json:"timestamp"`
+	RowID     jsonID          `json:"row_id"` // number, string or null
 	RowKind   string          `json:"row_kind"`
 	// DisplayKind marks an automation turn's user row (e.g.
 	// "async_delegation_complete", "process_complete"): Hermes wrote it.
@@ -207,4 +210,57 @@ type clarifyLockParams struct {
 type clarifyLockResult struct {
 	Status    string   `json:"status"`
 	Remaining []string `json:"remaining"`
+}
+
+// The wire types below decode leniently: null, a missing field or a value of
+// the wrong kind leaves the zero value and is never an error.
+
+// jsonID is an identifier Hermes sends as a number or a string; its text is
+// the JSON number's literal or the string.
+type jsonID string
+
+func (id *jsonID) UnmarshalJSON(b []byte) error {
+	var s string
+	var n json.Number
+	if json.Unmarshal(b, &s) == nil {
+		*id = jsonID(s)
+	} else if json.Unmarshal(b, &n) == nil {
+		*id = jsonID(n)
+	}
+	return nil
+}
+
+// unixSeconds is a Unix time in seconds, with a fraction; 0, null or
+// anything else is the zero time. Convert with time.Time(u).
+type unixSeconds time.Time
+
+func (u *unixSeconds) UnmarshalJSON(b []byte) error {
+	var f float64
+	if json.Unmarshal(b, &f) != nil || f <= 0 {
+		return nil
+	}
+	sec := int64(f)
+	*u = unixSeconds(time.Unix(sec, int64((f-float64(sec))*1e9)).UTC())
+	return nil
+}
+
+// jsonInt is an integer Hermes sends as a number or a numeric string; 0 for
+// null or anything else.
+type jsonInt int64
+
+func (n *jsonInt) UnmarshalJSON(b []byte) error {
+	var num json.Number
+	if json.Unmarshal(b, &num) != nil {
+		var s string
+		if json.Unmarshal(b, &s) != nil {
+			return nil
+		}
+		num = json.Number(s)
+	}
+	if i, err := num.Int64(); err == nil {
+		*n = jsonInt(i)
+	} else if f, err := num.Float64(); err == nil {
+		*n = jsonInt(f)
+	}
+	return nil
 }

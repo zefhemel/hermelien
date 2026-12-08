@@ -14,6 +14,8 @@ const (
 	historyCacheMax    = 1000
 )
 
+var errNotFound = errors.New("hermes transcript message not found")
+
 var errCursorReset = errors.New("hermes transcript cursor was reset")
 
 // transcriptPager pages the Bot Chat's transcript backwards in time. It
@@ -41,11 +43,10 @@ func (p transcriptPager) history(ctx context.Context, s *Session, before string,
 }
 
 func (p transcriptPager) page(ctx context.Context, s *Session, before string, limit int, useCache bool) ([]RawMessage, error) {
-	sid := s.ID
 	var out []RawMessage // oldest first
 	cursor := ""
 	if before != "" {
-		key := sid + "\x00" + before
+		key := s.ID + "\x00" + before
 		cached, ok := p.pages.Get(key)
 		if !useCache {
 			p.pages.Delete(key)
@@ -54,27 +55,13 @@ func (p transcriptPager) page(ctx context.Context, s *Session, before string, li
 		if ok {
 			cursor = cached
 		} else {
-			// Unknown position (e.g. after a restart): walk back from the
-			// latest page to the message.
-			found := false
-			for i := 0; i < historySeekPages && !found; i++ {
-				msgs, next, err := transcriptPage(ctx, s, cursor, transcriptMaxLimit)
-				if err != nil {
-					return nil, err
-				}
-				for j, m := range msgs {
-					if m.ID == before {
-						out, found = msgs[:j], true
-						break
-					}
-				}
-				cursor = next
-				if cursor == "" {
-					break
-				}
-			}
-			if !found {
+			var err error
+			out, cursor, err = p.seek(ctx, s, before)
+			if errors.Is(err, errNotFound) {
 				return nil, nil
+			}
+			if err != nil {
+				return nil, err
 			}
 			if len(out) >= limit {
 				// Trimmed: no cursor lines up with the oldest returned
@@ -86,11 +73,50 @@ func (p transcriptPager) page(ctx context.Context, s *Session, before string, li
 			}
 		}
 	}
-	for i := 0; len(out) < limit && i < historyMaxPages; i++ {
-		want := min(limit-len(out), transcriptMaxLimit)
+	older, cursor, err := p.pageBack(ctx, s, cursor, limit-len(out))
+	if err != nil {
+		return nil, err
+	}
+	out = append(older, out...)
+	if len(out) > 0 && cursor != "" {
+		p.pages.Put(s.ID+"\x00"+out[0].ID, cursor)
+	}
+	return out, nil
+}
+
+// seek walks back from the latest page to the message with ID before and
+// returns the messages older than it on its page (oldest first) and the
+// cursor of the page before that ("" when it was the transcript's first).
+// errNotFound means the message is not within historySeekPages pages.
+func (p transcriptPager) seek(ctx context.Context, s *Session, before string) (prefix []RawMessage, cursor string, err error) {
+	for i := 0; i < historySeekPages; i++ {
+		msgs, next, err := transcriptPage(ctx, s, cursor, transcriptMaxLimit)
+		if err != nil {
+			return nil, "", err
+		}
+		for j, m := range msgs {
+			if m.ID == before {
+				return msgs[:j], next, nil
+			}
+		}
+		cursor = next
+		if cursor == "" {
+			break
+		}
+	}
+	return nil, "", errNotFound
+}
+
+// pageBack reads backwards from cursor until it has n chat bubbles, the
+// transcript starts or historyMaxPages pages are read. It returns them
+// oldest first and the cursor that continues before them.
+func (p transcriptPager) pageBack(ctx context.Context, s *Session, cursor string, n int) ([]RawMessage, string, error) {
+	var out []RawMessage
+	for i := 0; len(out) < n && i < historyMaxPages; i++ {
+		want := min(n-len(out), transcriptMaxLimit)
 		msgs, next, err := transcriptPage(ctx, s, cursor, want)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		out = append(msgs, out...)
 		cursor = next
@@ -98,10 +124,7 @@ func (p transcriptPager) page(ctx context.Context, s *Session, before string, li
 			break
 		}
 	}
-	if len(out) > 0 && cursor != "" {
-		p.pages.Put(sid+"\x00"+out[0].ID, cursor)
-	}
-	return out, nil
+	return out, cursor, nil
 }
 
 // transcriptPage fetches one session.transcript page (order "latest", so the
@@ -131,21 +154,10 @@ func (r transcriptRow) bubble() (RawMessage, bool) {
 	if json.Unmarshal(r.Text, &text) != nil || text == "" {
 		return RawMessage{}, false
 	}
-	var id json.Number
-	if json.Unmarshal(r.RowID, &id) != nil || id == "" {
-		var s string
-		if json.Unmarshal(r.RowID, &s) != nil || s == "" {
-			return RawMessage{}, false
-		}
-		id = json.Number(s)
+	if r.RowID == "" {
+		return RawMessage{}, false
 	}
-	sec := int64(r.Timestamp)
-	m := RawMessage{
-		ID:        id.String(),
-		Role:      r.Role,
-		Text:      text,
-		CreatedAt: time.Unix(sec, int64((r.Timestamp-float64(sec))*1e9)).UTC(),
-	}
+	m := RawMessage{ID: string(r.RowID), Role: r.Role, Text: text, CreatedAt: time.Time(r.Timestamp)}
 	if r.DisplayMetadata != nil {
 		m.SubmissionID = r.DisplayMetadata.SubmissionID
 	}

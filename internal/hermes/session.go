@@ -145,7 +145,7 @@ func (s *Session) Resume(ctx context.Context) (ResumeSnapshot, error) {
 	if err := s.c.Call(ctx, "session.resume", sessionResumeParams{SessionID: s.ID, OmitMessages: true}, &res); err != nil {
 		return ResumeSnapshot{}, fmt.Errorf("session.resume: %w", err)
 	}
-	s.Epoch, s.LastSeq, s.Generation = res.ReplayEpoch, res.LastSequence, jsonInt(res.ExecutionGeneration)
+	s.Epoch, s.LastSeq, s.Generation = res.ReplayEpoch, res.LastSequence, int64(res.ExecutionGeneration)
 	var pending []PendingAdmission
 	for _, p := range res.Pending {
 		if p.AdmissionID != "" {

@@ -16,7 +16,7 @@ func TestDecodeEvent(t *testing.T) {
 	pending := []PendingAdmission{{AdmissionID: "adm2", InputID: "in2", Text: "next", Status: "queued", Controls: []string{"steer"}}}
 	cases := []struct {
 		name, kind, payload string
-		gen                 json.RawMessage // params execution_generation
+		gen                 jsonInt // params execution_generation
 		want                EventBody
 		wantGen             int64
 	}{
@@ -131,7 +131,7 @@ func TestDecodeEvent(t *testing.T) {
 			want: TodoList{Todos: []Todo{{ID: "1", Content: "Read", Status: TodoCompleted}, {ID: "2", Content: "Fix", Status: TodoInProgress}}},
 		},
 		{
-			name: "approval", kind: "approval.request", gen: json.RawMessage(`89`),
+			name: "approval", kind: "approval.request", gen: 89,
 			payload: `{"choices":["once","deny","session","always"],"command":"rm -rf /tmp/x","description":"delete in root path","execution_generation":89,"kind":"approval","prompt_id":"ap1","timeout_s":300}`,
 			want:    PromptOpened{Prompt: OpenPrompt{ID: "ap1", Kind: PromptApproval, Generation: 89, Command: "rm -rf /tmp/x", Description: "delete in root path", Choices: []string{"once", "deny", "session", "always"}, TimeoutS: 300}},
 			wantGen: 89,

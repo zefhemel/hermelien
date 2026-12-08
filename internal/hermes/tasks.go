@@ -57,15 +57,15 @@ type sessionInterruptParams struct {
 
 type subagentListResult struct {
 	Subagents []struct {
-		SubagentID     string  `json:"subagent_id"`
-		ParentID       string  `json:"parent_id"`
-		Depth          int     `json:"depth"`
-		Goal           string  `json:"goal"`
-		Status         string  `json:"status"`
-		ToolCount      int     `json:"tool_count"`
-		LastTool       string  `json:"last_tool"`
-		StartedAt      float64 `json:"started_at"`
-		AcceptingSteer bool    `json:"accepting_steer"`
+		SubagentID     string      `json:"subagent_id"`
+		ParentID       string      `json:"parent_id"`
+		Depth          int         `json:"depth"`
+		Goal           string      `json:"goal"`
+		Status         string      `json:"status"`
+		ToolCount      int         `json:"tool_count"`
+		LastTool       string      `json:"last_tool"`
+		StartedAt      unixSeconds `json:"started_at"`
+		AcceptingSteer bool        `json:"accepting_steer"`
 	} `json:"subagents"`
 }
 
@@ -84,13 +84,13 @@ type processKillResult struct {
 
 type processListResult struct {
 	Processes []struct {
-		SessionID    string  `json:"session_id"` // the process id
-		Command      string  `json:"command"`
-		Status       string  `json:"status"`
-		ExitCode     *int    `json:"exit_code"`
-		StartedEpoch float64 `json:"started_epoch"`
-		ExitedAt     float64 `json:"exited_at"`
-		OutputTail   string  `json:"output_tail"`
+		SessionID    string      `json:"session_id"` // the process id
+		Command      string      `json:"command"`
+		Status       string      `json:"status"`
+		ExitCode     *int        `json:"exit_code"`
+		StartedEpoch unixSeconds `json:"started_epoch"`
+		ExitedAt     unixSeconds `json:"exited_at"`
+		OutputTail   string      `json:"output_tail"`
 	} `json:"processes"`
 }
 
@@ -108,7 +108,7 @@ func (a *Agent) Subagents(ctx context.Context) ([]Subagent, error) {
 	for _, r := range res.Subagents {
 		out = append(out, Subagent{
 			ID: r.SubagentID, ParentID: r.ParentID, Goal: r.Goal, Status: subagentStatus(r.Status), LastTool: r.LastTool,
-			Depth: r.Depth, ToolCount: r.ToolCount, StartedAt: epochTime(r.StartedAt), AcceptingSteer: r.AcceptingSteer,
+			Depth: r.Depth, ToolCount: r.ToolCount, StartedAt: time.Time(r.StartedAt), AcceptingSteer: r.AcceptingSteer,
 		})
 	}
 	return out, nil
@@ -160,7 +160,7 @@ func (a *Agent) Processes(ctx context.Context) ([]Process, error) {
 	for _, r := range res.Processes {
 		out = append(out, Process{
 			ID: r.SessionID, Command: r.Command, Status: r.Status, ExitCode: r.ExitCode,
-			StartedAt: epochTime(r.StartedEpoch), ExitedAt: epochTime(r.ExitedAt), OutputTail: r.OutputTail,
+			StartedAt: time.Time(r.StartedEpoch), ExitedAt: time.Time(r.ExitedAt), OutputTail: r.OutputTail,
 		})
 	}
 	return out, nil
@@ -218,13 +218,4 @@ func noLiveTurn(err error) bool {
 func processGone(err error) bool {
 	e := asRPCError(err)
 	return e.HasReason("process_not_found") || e.legacyCode(4044)
-}
-
-// epochTime converts Unix seconds (with fraction) to UTC; 0 is the zero time.
-func epochTime(f float64) time.Time {
-	if f <= 0 {
-		return time.Time{}
-	}
-	sec := int64(f)
-	return time.Unix(sec, int64((f-float64(sec))*1e9)).UTC()
 }
