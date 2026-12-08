@@ -362,7 +362,16 @@ func promptFromControl(raw json.RawMessage) (OpenPrompt, bool) {
 	if json.Unmarshal(raw, &pl) != nil || pl.PromptID == "" {
 		return OpenPrompt{}, false
 	}
-	p := OpenPrompt{ID: pl.PromptID, Generation: jsonInt(pl.ExecutionGeneration), TimeoutS: int(jsonInt(pl.TimeoutS))}
+	return pl.prompt(0)
+}
+
+// prompt is the control as an open prompt, of the generation gen (0: the
+// payload's own). ok is false for a kind other than approval or clarify.
+func (pl controlPayload) prompt(gen int64) (OpenPrompt, bool) {
+	if gen == 0 {
+		gen = jsonInt(pl.ExecutionGeneration)
+	}
+	p := OpenPrompt{ID: pl.PromptID, Generation: gen, TimeoutS: int(jsonInt(pl.TimeoutS))}
 	switch pl.Kind {
 	case "approval":
 		p.Kind, p.Command, p.Description, p.Choices = PromptApproval, pl.Command, pl.Description, pl.Choices
@@ -469,7 +478,7 @@ func (a *Agent) serverRequest(ctx context.Context, f Frame) {
 		return
 	}
 	a.rememberQuestions(p)
-	a.emit(ctx, Event{AgentID: a.id, Kind: KindServerRequest, Request: p})
+	a.emit(ctx, Event{AgentID: a.id, Kind: KindServerRequest, Request: p, Body: PromptOpened{Prompt: p}})
 }
 
 // jsonInt reads a JSON number (or numeric string); 0 for null or anything else.

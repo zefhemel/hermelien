@@ -46,6 +46,9 @@ type Event struct {
 	Gap     bool
 	Running bool
 	Pending []PendingAdmission
+
+	// Body is what the event says (see EventBody).
+	Body EventBody
 }
 
 // RawMessage is one chat bubble of the Bot Chat transcript.
@@ -377,6 +380,7 @@ func (a *Agent) setup(ctx context.Context, c *Conn) error {
 	a.emit(ctx, Event{
 		AgentID: a.id, Kind: KindOpenPrompts, Generation: jsonInt(res.ExecutionGeneration), Prompts: open,
 		Gap: a.gap, Running: res.Running, Pending: pending,
+		Body: ResumeSnapshot{Prompts: open, Gap: a.gap, Running: res.Running, Pending: pending},
 	})
 	a.gap = false
 	return nil
@@ -446,7 +450,7 @@ func (a *Agent) replay(ctx context.Context, c *Conn, gapFill bool) error {
 				}
 				if p, ok := promptFromRequest(or.ID, or.Method, or.Params); ok {
 					a.rememberQuestions(p)
-					a.emit(ctx, Event{AgentID: a.id, Kind: KindServerRequest, Request: p})
+					a.emit(ctx, Event{AgentID: a.id, Kind: KindServerRequest, Request: p, Body: PromptOpened{Prompt: p}})
 				}
 			}
 			gapFill = false // once per gap
@@ -463,7 +467,7 @@ func (a *Agent) replay(ctx context.Context, c *Conn, gapFill bool) error {
 func (a *Agent) resync(ctx context.Context, epoch string, seq int64) {
 	a.epoch, a.lastSeq = epoch, seq
 	a.gap = true
-	a.emit(ctx, Event{AgentID: a.id, Kind: KindResync})
+	a.emit(ctx, Event{AgentID: a.id, Kind: KindResync, Body: Resync{}})
 }
 
 // deliver emits ev unless it was already delivered. It reports whether it
@@ -489,7 +493,9 @@ func (a *Agent) deliver(ctx context.Context, ev sessionEvent) bool {
 		a.lastSeq = ev.Seq
 		cursor = a.epoch + ":" + strconv.FormatInt(ev.Seq, 10)
 	}
-	a.emit(ctx, Event{AgentID: a.id, Kind: ev.Type, Cursor: cursor, AdmissionID: ev.AdmissionID, Payload: ev.Payload, Generation: ev.generation()})
+	e := decodeEvent(ev)
+	e.AgentID, e.Kind, e.Cursor, e.Payload = a.id, ev.Type, cursor, ev.Payload
+	a.emit(ctx, e)
 	return true
 }
 
