@@ -5,7 +5,7 @@
 // min(92%, 40rem) wide (user min(85%, 40rem)) with 8px/14px padding, 3px row padding, markdown blocks
 // with 0.6em gaps.
 
-import type { Message } from "../protocol";
+import type { Message, Prompt } from "../protocol";
 
 const LINE = 22.4; // 16px × 1.4
 const CODE_LINE = 20;
@@ -100,6 +100,34 @@ export function estimateHeight(msg: Message, listWidth: number): number {
   if (inCode) h += codeLines * CODE_LINE + PRE_PAD, blocks++;
   endBlock();
   return chrome + h + Math.max(0, blocks - 1) * BLOCK_GAP;
+}
+
+// Prompt cards (PromptCard.tsx, .prompt-* in index.html): 12px/14px padding,
+// 40px buttons, 13px notes.
+const CARD_PAD_Y = 24;
+const CARD_PAD_X = 28;
+const BUTTON_ROW = 50; // 40px buttons + 10px gap above
+const OPTION = 46; // 40px option + 6px gap
+const NOTE = 22;
+
+/** Estimated row height (px) of a prompt card in a list `listWidth` wide. */
+export function estimatePromptHeight(p: Prompt, listWidth: number): number {
+  if (p.state !== "open") return ROW_PAD + 28; // collapsed to one line
+  const cardW = Math.min(listWidth * 0.92, 640);
+  const textW = Math.max(80, cardW - CARD_PAD_X - BORDER);
+  let h = ROW_PAD + CARD_PAD_Y + BORDER + wrapped(p.title, textW, CHAR_W) * LINE;
+  if (p.kind === "on_computer") return h + NOTE;
+  if (p.kind === "approval") {
+    if (p.detail) h += 8 + 12 + wrapped(p.detail, textW - 16, 7.2) * CODE_LINE;
+    if (p.cautious) h += NOTE;
+    return h + BUTTON_ROW;
+  }
+  for (const q of p.questions ?? []) {
+    h += 8 + wrapped(q.text, textW, CHAR_W) * LINE;
+    const n = q.choices?.length ?? 0;
+    h += n > 0 ? n * (q.multi ? 40 : OPTION) + 40 : 64; // options + "Other…", or a text field
+  }
+  return h + BUTTON_ROW;
 }
 
 /**

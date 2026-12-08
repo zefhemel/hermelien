@@ -3,7 +3,20 @@
 // so neither re-renders the list.
 
 import { signal, type Signal } from "@preact/signals";
-import type { Agent, Live, Message } from "../protocol";
+import type {
+  Agent,
+  AnswerFrame,
+  AnswerResult,
+  AckFrame,
+  ApprovalChoice,
+  Live,
+  Message,
+  Prompt,
+  QuestionAnswer,
+  Task,
+  TaskAction,
+  TaskActionFrame,
+} from "../protocol";
 
 /** Messages per agent, oldest first. Replaced (never mutated) on every change. */
 export const messages: Signal<Map<string, Message[]>> = signal(new Map());
@@ -56,6 +69,9 @@ export function resetChat(): void {
   status.value = new Map();
   agents.value = new Map();
   connection.value = "connecting";
+  promptSignals.clear();
+  taskSignals.clear();
+  requester = null;
 }
 
 function timeOf(m: Message): number {
@@ -173,4 +189,145 @@ export function upsertAgent(a: Agent): void {
 export function replaceAgents(list: Agent[]): void {
   agents.value = new Map(list.map((a) => [a.id, a]));
   status.value = new Map(list.map((a) => [a.id, a.status]));
+}
+
+// ---- Prompts and tasks -------------------------------------------------------
+
+const promptSignals: Map<string, Signal<Prompt[]>> = new Map();
+const taskSignals: Map<string, Signal<Task[]>> = new Map();
+
+function signalFor<T>(map: Map<string, Signal<T[]>>, agentId: string): Signal<T[]> {
+  let s = map.get(agentId);
+  if (!s) {
+    s = signal<T[]>([]);
+    map.set(agentId, s);
+  }
+  return s;
+}
+
+/** An agent's prompts (open and closed), oldest first. Replaced on every change. */
+export function prompts(agentId: string): Signal<Prompt[]> {
+  return signalFor(promptSignals, agentId);
+}
+
+/** An agent's background tasks, oldest first. Replaced on every change. */
+export function tasks(agentId: string): Signal<Task[]> {
+  return signalFor(taskSignals, agentId);
+}
+
+const ms = (t: string | undefined) => {
+  const v = t ? Date.parse(t) : NaN;
+  return Number.isFinite(v) ? v : 0;
+};
+const byCreated = (a: Prompt, b: Prompt) => ms(a.createdAt) - ms(b.createdAt);
+const byStarted = (a: Task, b: Task) => ms(a.startedAt) - ms(b.startedAt);
+
+function upsertInto<T extends { id: string }>(sig: Signal<T[]>, item: T, order: (a: T, b: T) => number): void {
+  const list = sig.value.filter((x) => x.id !== item.id);
+  list.push(item);
+  list.sort(order);
+  sig.value = list;
+}
+
+export function hydratePrompts(agentId: string, list: Prompt[]): void {
+  prompts(agentId).value = [...list].sort(byCreated);
+}
+
+export function hydrateTasks(agentId: string, list: Task[]): void {
+  tasks(agentId).value = [...list].sort(byStarted);
+}
+
+export function upsertPrompt(p: Prompt): void {
+  upsertInto(prompts(p.agentId), p, byCreated);
+}
+
+export function upsertTask(t: Task): void {
+  upsertInto(tasks(t.agentId), t, byStarted);
+}
+
+/** Every agent with prompts or tasks in memory. */
+export function promptAgents(): string[] {
+  return [...new Set([...promptSignals.keys(), ...taskSignals.keys()])];
+}
+
+// ---- Answers and task actions ------------------------------------------------
+
+/** What the connection offers for frames that are acked by clientId. */
+export type Requester = (f: AnswerFrame | TaskActionFrame) => Promise<AckFrame>;
+
+let requester: Requester | null = null;
+
+/** Set by the sync connection while it exists. */
+export function setRequester(r: Requester): void {
+  requester = r;
+}
+
+/** Called by a connection that closes; a newer connection's requester stays. */
+export function releaseRequester(r: Requester): void {
+  if (requester === r) requester = null;
+}
+
+export const OFFLINE_COPY = "You're offline";
+
+function newClientId(): string {
+  const c = globalThis.crypto;
+  if (c?.randomUUID) return c.randomUUID();
+  const b = new Uint8Array(16);
+  c.getRandomValues(b);
+  return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+const APPROVAL_SUMMARY: Record<ApprovalChoice, string> = {
+  once: "Allowed once",
+  always: "Always allowed",
+  deny: "Not allowed",
+};
+
+/** The summary the server journals for an answer (see internal/translate). */
+export function answerSummary(p: Prompt, a: { choice?: ApprovalChoice; answers?: QuestionAnswer[] }): string {
+  if (a.choice) return APPROVAL_SUMMARY[a.choice];
+  const byId = new Map((a.answers ?? []).map((x) => [x.questionId, x]));
+  return (p.questions ?? [])
+    .map((q) => {
+      const x = byId.get(q.id);
+      if (!x || x.skipped) return "skipped";
+      return [...(x.choices ?? []), ...(x.other?.trim() ? [x.other.trim()] : [])].join(", ");
+    })
+    .join("; ");
+}
+
+/**
+ * Answers a prompt. Resolves with Hermes's result once the server acks;
+ * rejects with a message fit to show (offline, or the server's error), in
+ * which case the prompt stays open. Answers are never queued while offline.
+ */
+export async function answerPrompt(
+  p: Prompt,
+  a: { choice?: ApprovalChoice; answers?: QuestionAnswer[] },
+): Promise<AnswerResult> {
+  if (!requester) throw new Error(OFFLINE_COPY);
+  const frame: AnswerFrame = { t: "answer", clientId: newClientId(), promptId: p.id, agentId: p.agentId };
+  if (a.choice) frame.choice = a.choice;
+  else frame.answers = a.answers ?? [];
+  const ack = await requester(frame);
+  const result: AnswerResult = ack.result ?? "resolved";
+  // The journaled prompt usually arrives before the ack; if it hasn't, show
+  // the outcome now (the journaled copy replaces this one when it comes).
+  const cur = prompts(p.agentId).value.find((x) => x.id === p.id);
+  if (cur && cur.state === "open") {
+    upsertPrompt(
+      result === "resolved"
+        ? { ...cur, state: "answered", answer: answerSummary(cur, a) }
+        : { ...cur, state: result === "expired" ? "expired" : "answered_elsewhere" },
+    );
+  }
+  return result;
+}
+
+/** Stops or steers a task. Rejects with a message fit to show. */
+export async function taskAction(t: Task, action: TaskAction, text?: string): Promise<void> {
+  if (!requester) throw new Error(OFFLINE_COPY);
+  const frame: TaskActionFrame = { t: "task", clientId: newClientId(), taskId: t.id, agentId: t.agentId, action };
+  if (action === "steer") frame.text = text ?? "";
+  await requester(frame);
 }

@@ -1,0 +1,55 @@
+import { describe, expect, it } from "vitest";
+import type { Message, Prompt } from "../protocol";
+import { buildTimeline, isPromptRow } from "./timeline";
+
+const msg = (id: string, sec: number, role: "user" | "agent" = "agent"): Message => ({
+  id,
+  agentId: "default",
+  role,
+  text: id,
+  state: "complete",
+  createdAt: new Date(Date.UTC(2026, 11, 8, 10, 0, sec)).toISOString(),
+});
+const prompt = (id: string, sec: number, over: Partial<Prompt> = {}): Prompt => ({
+  id,
+  agentId: "default",
+  kind: "approval",
+  state: "open",
+  createdAt: new Date(Date.UTC(2026, 11, 8, 10, 0, sec)).toISOString(),
+  messageId: "",
+  title: id,
+  detail: "",
+  cautious: false,
+  answer: "",
+  ...over,
+});
+const ids = (items: ReturnType<typeof buildTimeline>) => items.map((i) => (isPromptRow(i) ? i.prompt.id : i.id));
+
+describe("buildTimeline", () => {
+  it("puts a card after its message, else by time", () => {
+    const msgs = [msg("u1", 1, "user"), msg("a1", 2), msg("u2", 10, "user"), msg("a2", 11)];
+    const items = buildTimeline(msgs, [
+      prompt("p:late", 5, { messageId: "a1" }),
+      prompt("p:first", 3, { messageId: "a1" }),
+      prompt("p:loose", 12),
+    ]);
+    expect(ids(items)).toEqual(["u1", "a1", "p:first", "p:late", "u2", "a2", "p:loose"]);
+  });
+
+  it("leaves out closed cards older than the loaded messages, keeps open ones", () => {
+    const msgs = [msg("a5", 50)];
+    const items = buildTimeline(msgs, [prompt("p:old", 1, { state: "answered" }), prompt("p:open", 2)]);
+    expect(ids(items)).toEqual(["p:open", "a5"]);
+  });
+
+  it("gives a closed card a new row id", () => {
+    const [open] = buildTimeline([], [prompt("p:1", 1)]);
+    const [closed] = buildTimeline([], [prompt("p:1", 1, { state: "expired" })]);
+    expect(open.id).not.toBe(closed.id);
+  });
+
+  it("returns the message list itself when there are no cards", () => {
+    const msgs = [msg("a1", 1)];
+    expect(buildTimeline(msgs, [])).toBe(msgs);
+  });
+});

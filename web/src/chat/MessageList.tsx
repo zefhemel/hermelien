@@ -21,16 +21,21 @@
 // instead of a jump per line. Viewport changes (the keyboard opening) still
 // snap instantly. Any user input cancels the follow. Sending pins the list back
 // to the bottom, and "jump to latest" appears when the user has scrolled away.
+//
+// Rows are messages and prompt cards (timeline.ts); a card is placed after the
+// message it belongs to and is measured like a message.
 
 import { render } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { isMessage, type Message } from "../protocol";
-import { awaitingReply, messages, prependHistory, status } from "../store/chat";
+import { answerPrompt, awaitingReply, connection, messages, prependHistory, prompts, status } from "../store/chat";
 import { noteUnauthorized } from "../server";
 import { consumeRestoredAnchor, setUpdateHooks } from "../update";
-import { Calibration, estimateHeight } from "./estimate";
+import { Calibration, estimateHeight, estimatePromptHeight } from "./estimate";
 import { loadHeights, saveHeights } from "./heightCache";
 import { Message as MessageView, TYPING_ID_PREFIX } from "./Message";
+import { cardModule, loadCards } from "./lazyCards";
+import { buildTimeline, isPromptRow, type Item } from "./timeline";
 import { Virtualizer, type Range } from "./virtualizer";
 
 const PAGE = 50;
@@ -61,6 +66,7 @@ const MEASURE_BATCH = 12;
  */
 const SCROLL_WRITE_SETTLE_MS = 120;
 const EMPTY: Message[] = [];
+const NO_ITEMS: Item[] = [];
 /** Performance mark set once, when the first messages are laid out (launch-to-paint tests). */
 export const FIRST_MESSAGES_MARK = "hermelien:first-messages";
 let firstMessagesMarked = false;
@@ -120,8 +126,8 @@ type RestoreMode = "smooth" | "snap" | "auto";
 interface ListState {
   agentId: string;
   v: Virtualizer;
-  /** The list the virtualizer's count was last synced to. */
-  synced: Message[];
+  /** The rows the virtualizer's count was last synced to. */
+  synced: Item[];
   /** Measured row heights by message id; survive re-indexing. */
   heights: Map<string, number>;
   /** Index of each message id in `synced`. */
@@ -163,7 +169,7 @@ interface ListState {
 function newState(agentId: string): ListState {
   const s = {
     agentId,
-    synced: EMPTY,
+    synced: NO_ITEMS,
     heights: new Map(),
     index: new Map(),
     rendered: { start: 0, end: 0, padTop: 0, padBottom: 0 },
@@ -191,8 +197,9 @@ function newState(agentId: string): ListState {
   return s;
 }
 
-function rawEstimate(s: ListState, m: Message): number {
-  return estimateHeight(m, s.width > 0 ? s.width : 360);
+function rawEstimate(s: ListState, m: Item): number {
+  const w = s.width > 0 ? s.width : 360;
+  return isPromptRow(m) ? estimatePromptHeight(m.prompt, w) : estimateHeight(m, w);
 }
 
 function estimateFor(s: ListState, i: number): number {
@@ -208,8 +215,8 @@ const reducedMotion = () =>
 
 const now = () => performance.now();
 
-/** Brings the virtualizer in step with a new message list. */
-function syncCount(s: ListState, list: Message[]): void {
+/** Brings the virtualizer in step with a new row list. */
+function syncCount(s: ListState, list: Item[]): void {
   if (list === s.synced) return;
   const old = s.synced;
   s.synced = list;
@@ -296,7 +303,23 @@ function typingRow(agentId: string, after: Message): Message {
   };
 }
 
-function Row({ m, onRetry }: { m: Message; onRetry?: (msg: Message) => void }) {
+function Row({ m, onRetry }: { m: Item; onRetry?: (msg: Message) => void }) {
+  if (isPromptRow(m)) {
+    const p = m.prompt;
+    const mod = cardModule.value;
+    if (!mod) void loadCards().catch(() => {});
+    return (
+      <div class="row row-card" data-id={m.id}>
+        {mod ? (
+          <mod.PromptCard prompt={p} online={connection.value === "online"} onAnswer={(a) => answerPrompt(p, a)} />
+        ) : (
+          <div class="prompt-card">
+            <p class="prompt-title">{p.title}</p>
+          </div>
+        )}
+      </div>
+    );
+  }
   return (
     <div class={`row row-${m.role}`} data-id={m.id}>
       <MessageView msg={m} onRetry={onRetry} />
@@ -322,7 +345,12 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
     last.state !== "failed" &&
     typingFor.current?.id === last.id &&
     (waiting || Date.now() - typingFor.current.since < TYPING_HOLD_MS);
-  const list = useMemo(() => (showTyping ? [...base, typingRow(agentId, last)] : base), [base, showTyping, agentId, last]);
+  const cards = prompts(agentId).value;
+  const timeline = useMemo(() => buildTimeline(base, cards), [base, cards]);
+  const list = useMemo<Item[]>(
+    () => (showTyping ? [...timeline, typingRow(agentId, last)] : timeline),
+    [timeline, showTyping, agentId, last],
+  );
 
   const stateRef = useRef<ListState | null>(null);
   if (!stateRef.current || stateRef.current.agentId !== agentId) {
@@ -818,9 +846,9 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
   );
 }
 
-/** Up to `n` unmeasured, settled messages nearest the rendered range, older ones first. */
-function nextUnmeasured(s: ListState, n: number): Message[] {
-  const out: Message[] = [];
+/** Up to `n` unmeasured, settled rows nearest the rendered range, older ones first. */
+function nextUnmeasured(s: ListState, n: number): Item[] {
+  const out: Item[] = [];
   const ok = (i: number) => {
     const m = s.synced[i];
     return (
@@ -828,7 +856,9 @@ function nextUnmeasured(s: ListState, n: number): Message[] {
       !s.v.isMeasured(i) &&
       m.state !== "streaming" &&
       m.state !== "sending" &&
-      !m.id.startsWith(TYPING_ID_PREFIX)
+      !m.id.startsWith(TYPING_ID_PREFIX) &&
+      // A card's placeholder isn't its height.
+      !(isPromptRow(m) && !cardModule.value)
     );
   };
   let up = s.rendered.start - 1;

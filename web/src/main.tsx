@@ -1,17 +1,20 @@
 import { effect } from "@preact/signals";
 import { render } from "preact";
 import { ChatView, type ChatViewProps } from "./chat/ChatView";
+import { loadCards } from "./chat/lazyCards";
 import { LOOK_KEY } from "./chat/look";
 import { setHeightStore } from "./chat/heightCache";
 import { installViewport } from "./chat/viewport";
-import { hydrate, liveText, prependHistory, replaceAgents } from "./store/chat";
+import { hydrate, hydratePrompts, hydrateTasks, liveText, prependHistory, replaceAgents } from "./store/chat";
 import { LoginView } from "./LoginView";
 import { fetchSession, logout, needsLogin, session } from "./server";
 import {
   DB_NAME,
   getAgents,
   getMeta,
+  loadPrompts,
   loadRecent,
+  loadTasks,
   openDB,
   requestPersist,
   schedulePurge,
@@ -92,13 +95,17 @@ async function boot(): Promise<void> {
   try {
     db = await openDB();
     agentId = (await getMeta<string>(db, "lastAgent")) ?? DEFAULT_AGENT;
-    const [recent, cachedAgents, savedDraft] = await Promise.all([
+    const [recent, cachedAgents, cachedPrompts, cachedTasks, savedDraft] = await Promise.all([
       loadRecent(db, agentId),
       getAgents(db),
+      loadPrompts(db, agentId),
+      loadTasks(db, agentId),
       draft === null ? getMeta<string>(db, draftKey(agentId)) : Promise.resolve(undefined),
     ]);
     replaceAgents(cachedAgents);
     hydrate(agentId, recent);
+    hydratePrompts(agentId, cachedPrompts);
+    hydrateTasks(agentId, cachedTasks);
     draft ??= savedDraft ?? null;
   } catch (err) {
     // No IndexedDB (e.g. some private modes): run without a cache.
@@ -181,6 +188,11 @@ async function boot(): Promise<void> {
   if (import.meta.env.PROD) {
     requestAnimationFrame(() => setTimeout(startUpdates, 0));
   }
+
+  // Prompt cards are a separate chunk: fetch it while idle, before one is needed.
+  const preloadCards = () => void loadCards().catch(() => {});
+  if (typeof requestIdleCallback === "function") requestIdleCallback(preloadCards, { timeout: 5000 });
+  else setTimeout(preloadCards, 2000);
 }
 
 void boot();

@@ -6,7 +6,7 @@
 // applied to IndexedDB first and then to the in-memory store, strictly in
 // arrival order.
 
-import type { ClientFrame, Message, ServerFrame } from "../protocol";
+import type { AckFrame, AnswerFrame, ClientFrame, Message, ServerFrame, TaskActionFrame } from "../protocol";
 import { parseServerFrame } from "../protocol";
 import {
   applyAck,
@@ -14,7 +14,9 @@ import {
   applySnapshot,
   getCursor,
   getOutbox,
+  loadPrompts,
   loadRecent,
+  loadTasks,
   putOutbox,
   type DB,
 } from "../store/db";
@@ -24,12 +26,20 @@ import {
   markAwaiting,
   connection as connectionState,
   hydrate,
+  hydratePrompts,
+  hydrateTasks,
   messages,
+  OFFLINE_COPY,
+  promptAgents,
   remove,
   replaceAgents,
+  releaseRequester,
+  setRequester,
   setStatus,
   upsert,
   upsertAgent,
+  upsertPrompt,
+  upsertTask,
   type ConnectionState,
 } from "../store/chat";
 import { checkForUpdates } from "../update";
@@ -58,6 +68,13 @@ export interface Connection {
    * retries a failed send once per clientId. Other messages are ignored.
    */
   retry(msg: Message): void;
+  /**
+   * Sends an answer or task action and resolves with its ack, or rejects with
+   * a message fit to show. Never queued: it fails at once while offline. If
+   * the socket drops before the ack, it is resent (same clientId, so the
+   * server handles it once) when the connection comes back, until it times out.
+   */
+  request(f: AnswerFrame | TaskActionFrame): Promise<AckFrame>;
   /** Reconnects now if not connected (e.g. the app became visible). */
   wake(): void;
   close(): void;
@@ -72,6 +89,17 @@ function newClientId(): string {
   const b = new Uint8Array(16);
   c.getRandomValues(b);
   return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+/** How long an answer or task action may wait for its ack. */
+export const REQUEST_TIMEOUT_MS = 30_000;
+export const REQUEST_TIMEOUT_COPY = "Couldn't send that. Try again.";
+
+interface PendingRequest {
+  frame: AnswerFrame | TaskActionFrame;
+  resolve: (a: AckFrame) => void;
+  reject: (e: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 /** How many cached messages a chat holds in memory (the IndexedDB purge keeps 2000). */
@@ -90,6 +118,16 @@ export function connect(opts: ConnectOptions): Connection {
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   /** clientIds already sent on the current socket (send and flush never double up). */
   let sentOnSocket = new Set<string>();
+  /** Answers and task actions waiting for their ack, by clientId. */
+  const pending = new Map<string, PendingRequest>();
+  const settle = (clientId: string): PendingRequest | undefined => {
+    const p = pending.get(clientId);
+    if (p) {
+      pending.delete(clientId);
+      clearTimeout(p.timer);
+    }
+    return p;
+  };
 
   // All DB work runs through one queue, so frames apply in order and the hello
   // cursor reflects every frame received before the reconnect.
@@ -150,6 +188,11 @@ export function connect(opts: ConnectOptions): Connection {
             sent.add(item.clientId);
           }
         }
+        // Answers and task actions the old socket may not have delivered.
+        for (const p of pending.values()) {
+          if (ws !== s || !isOpen(s)) return;
+          sendFrame(s, p.frame);
+        }
       });
     };
     s.onmessage = (ev: MessageEvent) => {
@@ -202,6 +245,8 @@ export function connect(opts: ConnectOptions): Connection {
           if (e.type === "message.upserted") upsert(e.data);
           else if (e.type === "agent.upserted") upsertAgent(e.data);
           else if (e.type === "agent.status") setStatus(e.agentId, e.data.status);
+          else if (e.type === "prompt.upserted") upsertPrompt(e.data);
+          else if (e.type === "task.upserted") upsertTask(e.data);
         }
         break;
       }
@@ -210,9 +255,25 @@ export function connect(opts: ConnectOptions): Connection {
         replaceAgents(f.agents);
         const ids = new Set([...messages.value.keys(), ...f.agents.map((a) => a.id), ...f.messages.map((m) => m.agentId)]);
         for (const id of ids) hydrate(id, await loadRecent(db, id, CACHED_MESSAGES));
+        const withCards = new Set([
+          ...ids,
+          ...promptAgents(),
+          ...f.prompts.map((p) => p.agentId),
+          ...f.tasks.map((t) => t.agentId),
+        ]);
+        for (const id of withCards) {
+          hydratePrompts(id, await loadPrompts(db, id));
+          hydrateTasks(id, await loadTasks(db, id));
+        }
         break;
       }
       case "ack": {
+        // Events before the ack are applied by now (frames run in order).
+        const p = settle(f.clientId);
+        if (p) {
+          p.resolve(f);
+          break;
+        }
         const r = await applyAck(db, f.clientId, f.messageId);
         if (r) {
           if (r.removedId !== r.message.id) remove(r.message.agentId, r.removedId);
@@ -220,7 +281,11 @@ export function connect(opts: ConnectOptions): Connection {
         }
         break;
       }
-      case "error":
+      case "error": {
+        const p = f.clientId ? settle(f.clientId) : undefined;
+        p?.reject(new Error(f.message));
+        break;
+      }
       case "live":
         break;
     }
@@ -264,7 +329,24 @@ export function connect(opts: ConnectOptions): Connection {
 
   open();
 
+  const request = (frame: AnswerFrame | TaskActionFrame): Promise<AckFrame> => {
+    const s = ws;
+    if (closed || !isOpen(s)) return Promise.reject(new Error(OFFLINE_COPY));
+    return new Promise<AckFrame>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (settle(frame.clientId)) reject(new Error(REQUEST_TIMEOUT_COPY));
+      }, REQUEST_TIMEOUT_MS);
+      pending.set(frame.clientId, { frame, resolve, reject, timer });
+      if (!sendFrame(s, frame)) {
+        settle(frame.clientId);
+        reject(new Error(OFFLINE_COPY));
+      }
+    });
+  };
+  setRequester(request);
+
   return {
+    request,
     send(agentId: string, text: string): Message {
       const clientId = newClientId();
       const msg: Message = {
@@ -307,6 +389,8 @@ export function connect(opts: ConnectOptions): Connection {
     close() {
       closed = true;
       clearTimeout(retryTimer);
+      releaseRequester(request);
+      for (const id of [...pending.keys()]) settle(id)?.reject(new Error(OFFLINE_COPY));
       if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
         window.removeEventListener("online", onOnline);
         window.removeEventListener("offline", onOffline);

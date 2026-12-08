@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Message } from "../protocol";
-import { Calibration, estimateHeight } from "./estimate";
+import type { Message, Prompt } from "../protocol";
+import { Calibration, estimateHeight, estimatePromptHeight } from "./estimate";
 
 const m = (role: "user" | "agent", text: string): Message => ({
   id: "x",
@@ -63,5 +63,34 @@ describe("Calibration", () => {
     expect(c.factor("agent")).toBeLessThan(1.31);
     for (let i = 0; i < 200; i++) c.observe("user", 100, 1000);
     expect(c.factor("user")).toBeLessThanOrEqual(2);
+  });
+});
+
+describe("estimatePromptHeight", () => {
+  const base: Prompt = {
+    id: "p:1",
+    agentId: "default",
+    kind: "approval",
+    state: "open",
+    createdAt: "2026-12-08T10:00:00Z",
+    messageId: "",
+    title: "Hermes wants to delete a folder",
+    detail: "rm -rf build",
+    cautious: false,
+    choices: ["once", "always", "deny"],
+    answer: "",
+  };
+
+  it("is small once closed and grows with questions", () => {
+    const open = estimatePromptHeight(base, 360);
+    expect(open).toBeGreaterThan(100);
+    expect(estimatePromptHeight({ ...base, state: "answered" }, 360)).toBeLessThan(40);
+    const q = (n: number): Prompt => ({
+      ...base,
+      kind: "question",
+      choices: undefined,
+      questions: Array.from({ length: n }, (_, i) => ({ id: `q${i}`, text: "Which?", choices: ["a", "b", "c"], recommended: -1, multi: false })),
+    });
+    expect(estimatePromptHeight(q(2), 360)).toBeGreaterThan(estimatePromptHeight(q(1), 360) + 100);
   });
 });

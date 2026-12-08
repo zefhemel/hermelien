@@ -1,8 +1,19 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ClientFrame, Message, ServerFrame } from "../protocol";
-import { getCursor, getOutbox, loadRecent, openDB, type DB } from "../store/db";
-import { agents, connection, messages, resetChat, status } from "../store/chat";
+import type { ClientFrame, Message, Prompt, ServerFrame, Task } from "../protocol";
+import { getCursor, getOutbox, loadPrompts, loadRecent, loadTasks, openDB, type DB } from "../store/db";
+import {
+  agents,
+  answerPrompt,
+  connection,
+  hydratePrompts,
+  messages,
+  prompts,
+  resetChat,
+  status,
+  taskAction,
+  tasks,
+} from "../store/chat";
 import { connect, type Connection } from "./connection";
 
 class MockSocket {
@@ -286,5 +297,154 @@ describe("connection rejections", () => {
     last().serverOpen();
     last().serverDrop(); // an open socket dropping is just offline
     expect(rejected).toBe(1);
+  });
+});
+
+describe("prompts and tasks", () => {
+  const prompt = (over: Partial<Prompt> = {}): Prompt => ({
+    id: "p:1",
+    agentId: "default",
+    kind: "approval",
+    state: "open",
+    createdAt: "2026-12-08T10:00:00Z",
+    messageId: "a1",
+    title: "Hermes wants to delete a folder",
+    detail: "rm -rf build",
+    cautious: false,
+    choices: ["once", "always", "deny"],
+    answer: "",
+    ...over,
+  });
+  const task = (over: Partial<Task> = {}): Task => ({
+    id: "t:1",
+    agentId: "default",
+    kind: "subagent",
+    state: "running",
+    title: "Research",
+    summary: "",
+    startedAt: "2026-12-08T10:00:00Z",
+    canSteer: true,
+    canStop: true,
+    messageId: "a1",
+    ...over,
+  });
+
+  async function online() {
+    const c = start();
+    const s = last();
+    s.serverOpen();
+    await until(() => s.sent.length === 1, "hello");
+    return { c, s };
+  }
+
+  it("applies prompt.upserted and persists to IndexedDB", async () => {
+    const { s } = await online();
+    s.serverSend({
+      t: "events",
+      cursor: 7,
+      events: [
+        { seq: 6, agentId: "default", type: "prompt.upserted", data: prompt() },
+        { seq: 7, agentId: "default", type: "task.upserted", data: task() },
+      ],
+    });
+    await until(() => prompts("default").value.length === 1, "prompt in store");
+    expect(tasks("default").value.map((t) => t.id)).toEqual(["t:1"]);
+    expect((await loadPrompts(db, "default")).map((p) => [p.id, p.state])).toEqual([["p:1", "open"]]);
+    expect((await loadTasks(db, "default")).map((t) => t.id)).toEqual(["t:1"]);
+
+    s.serverSend({
+      t: "events",
+      cursor: 8,
+      events: [{ seq: 8, agentId: "default", type: "prompt.upserted", data: prompt({ state: "answered", answer: "Allowed once" }) }],
+    });
+    await until(() => prompts("default").value[0]?.state === "answered", "prompt replaced");
+    expect(prompts("default").value).toHaveLength(1);
+    expect((await loadPrompts(db, "default")).map((p) => p.state)).toEqual(["answered"]);
+    expect(prompts("other").value).toEqual([]);
+  });
+
+  it("snapshot replaces prompts", async () => {
+    const { s } = await online();
+    s.serverSend({
+      t: "events",
+      cursor: 3,
+      events: [
+        { seq: 1, agentId: "default", type: "prompt.upserted", data: prompt({ id: "p:gone" }) },
+        { seq: 2, agentId: "default", type: "prompt.upserted", data: prompt({ id: "p:done", state: "answered", answer: "Allowed once" }) },
+        { seq: 3, agentId: "default", type: "task.upserted", data: task({ id: "t:gone" }) },
+      ],
+    });
+    await until(() => prompts("default").value.length === 2, "prompts in");
+    s.serverSend({
+      t: "snapshot",
+      cursor: 500,
+      agents: [],
+      messages: [],
+      prompts: [prompt({ id: "p:new", createdAt: "2026-12-08T11:00:00Z" })],
+      tasks: [task({ id: "t:new" })],
+    });
+    await until(async () => (await getCursor(db)) === 500, "snapshot applied");
+    // Open prompts not in the snapshot are gone; finished ones stay (they can't change).
+    await until(() => prompts("default").value.some((p) => p.id === "p:new"), "store replaced");
+    expect(prompts("default").value.map((p) => p.id)).toEqual(["p:done", "p:new"]);
+    expect((await loadPrompts(db, "default")).map((p) => p.id).sort()).toEqual(["p:done", "p:new"]);
+    expect(tasks("default").value.map((t) => t.id)).toEqual(["t:new"]);
+  });
+
+  it("answerPrompt sends an answer frame and resolves with the ack's result", async () => {
+    const { s } = await online();
+    const p = prompt();
+    hydratePrompts("default", [p]);
+    const r = answerPrompt(p, { choice: "once" });
+    await until(() => s.sent.some((f) => f.t === "answer"), "answer sent");
+    const f = s.sent.find((x) => x.t === "answer")!;
+    expect(f).toMatchObject({ t: "answer", promptId: "p:1", agentId: "default", choice: "once" });
+    s.serverSend({ t: "ack", clientId: (f as { clientId: string }).clientId, messageId: "", result: "resolved" });
+    await expect(r).resolves.toBe("resolved");
+    // Collapses even if the journaled event is still on its way.
+    expect(prompts("default").value[0]).toMatchObject({ state: "answered", answer: "Allowed once" });
+  });
+
+  it("answerPrompt rejects with the server's error and keeps the prompt open", async () => {
+    const { s } = await online();
+    const p = prompt();
+    hydratePrompts("default", [p]);
+    const r = answerPrompt(p, { choice: "deny" });
+    await until(() => s.sent.some((f) => f.t === "answer"), "answer sent");
+    const f = s.sent.find((x) => x.t === "answer") as { clientId: string };
+    s.serverSend({ t: "error", clientId: f.clientId, message: "Couldn't send your answer. Try again." });
+    await expect(r).rejects.toThrow("Couldn't send your answer. Try again.");
+    expect(prompts("default").value[0].state).toBe("open");
+  });
+
+  it("answers fail at once while offline", async () => {
+    start();
+    await expect(answerPrompt(prompt(), { choice: "once" })).rejects.toThrow("You're offline");
+  });
+
+  it("an answer in flight is resent with the same clientId after a reconnect", async () => {
+    const { s } = await online();
+    const p = prompt();
+    const r = answerPrompt(p, { choice: "once" });
+    await until(() => s.sent.some((f) => f.t === "answer"), "answer sent");
+    const f = s.sent.find((x) => x.t === "answer") as { clientId: string };
+    s.serverDrop();
+    await until(() => MockSocket.instances.length === 2, "reconnect");
+    const s2 = last();
+    s2.serverOpen();
+    await until(() => s2.sent.some((x) => x.t === "answer"), "answer resent");
+    expect((s2.sent.find((x) => x.t === "answer") as { clientId: string }).clientId).toBe(f.clientId);
+    s2.serverSend({ t: "ack", clientId: f.clientId, messageId: "", result: "already_resolved" });
+    await expect(r).resolves.toBe("already_resolved");
+  });
+
+  it("taskAction sends a task frame and resolves on a bare ack", async () => {
+    const { s } = await online();
+    const r = taskAction(task(), "steer", "focus on the tests");
+    await until(() => s.sent.some((f) => f.t === "task"), "task sent");
+    const f = s.sent.find((x) => x.t === "task") as { clientId: string };
+    expect(f).toMatchObject({ t: "task", taskId: "t:1", agentId: "default", action: "steer", text: "focus on the tests" });
+    s.serverSend({ t: "ack", clientId: f.clientId, messageId: "" });
+    await expect(r).resolves.toBeUndefined();
   });
 });

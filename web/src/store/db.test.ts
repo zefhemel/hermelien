@@ -1,12 +1,14 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openDB as idbOpen } from "idb";
-import type { Event, Message } from "../protocol";
+import type { Event, Message, Prompt, Task } from "../protocol";
 import {
   applyEvents,
   applySnapshot,
   getCursor,
+  loadPrompts,
   loadRecent,
+  loadTasks,
   openDB,
   purge,
   putOutbox,
@@ -112,6 +114,8 @@ describe("db", () => {
     try {
       expect((await loadRecent(db2, "default")).map((m) => m.id)).toEqual(["m1", "m2", "m3"]);
       expect(await loadRecent(db2, "default")).toEqual([msg("default", 1), msg("default", 2), msg("default", 3)]);
+      expect(await loadPrompts(db2, "default")).toEqual([]);
+      expect(await loadTasks(db2, "default")).toEqual([]);
     } finally {
       db2.close();
       indexedDB.deleteDatabase(name);
@@ -142,6 +146,8 @@ describe("db", () => {
       cursor: 5000,
       agents: [{ id: "default", name: "Hermes", title: "", avatar: "", status: "", unread: 0 }],
       messages: fresh,
+      prompts: [],
+      tasks: [],
     });
 
     const recent = await loadRecent(db, "default");
@@ -162,6 +168,25 @@ describe("db", () => {
     await putOutbox(db, msg("default", -5, { id: "c-old", clientId: "c-old", state: "sending" }));
     // A small agent is untouched.
     await applyEvents(db, [upserted(msg("small", 1), total + 1)], total + 1);
+    // Cards from before the oldest kept message go, unless still open or running.
+    const at = (sec: number) => new Date(T0 + sec * 1000).toISOString();
+    const p = (id: string, state: Prompt["state"], sec: number): Event => ({
+      seq: 0,
+      agentId: "default",
+      type: "prompt.upserted",
+      data: { id, agentId: "default", kind: "approval", state, createdAt: at(sec), messageId: "", title: "", detail: "", cautious: false, answer: "" },
+    });
+    const t = (id: string, state: Task["state"], sec: number): Event => ({
+      seq: 0,
+      agentId: "default",
+      type: "task.upserted",
+      data: { id, agentId: "default", kind: "process", state, title: "", summary: "", startedAt: at(sec), canSteer: false, canStop: false, messageId: "" },
+    });
+    await applyEvents(
+      db,
+      [p("p:old", "answered", -10), p("p:open", "open", -10), p("p:new", "answered", 50), t("t:old", "done", -10), t("t:run", "running", -10)],
+      total + 2,
+    );
 
     const removed = await purge(db);
     expect(removed).toBe(100);
@@ -173,6 +198,8 @@ describe("db", () => {
     expect(ids.has("m100")).toBe(true);
     expect(ids.has(`m${total - 1}`)).toBe(true);
     expect(keys.some((k) => k[0] === "small")).toBe(true);
+    expect((await loadPrompts(db, "default")).map((x) => x.id)).toEqual(["p:open", "p:new"]);
+    expect((await loadTasks(db, "default")).map((x) => x.id)).toEqual(["t:run"]);
     expect(await purge(db)).toBe(0);
   }, 30_000); // writes 2100 messages to fake IndexedDB; slow under machine load
 });

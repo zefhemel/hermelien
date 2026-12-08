@@ -1,14 +1,15 @@
-// IndexedDB cache: messages per agent, agents, the outbox and sync metadata.
+// IndexedDB cache: messages per agent, agents, prompts and tasks, the outbox
+// and sync metadata.
 //
 // The cache is what the app paints from on launch, before the network. Every
 // key carries the agentId (multi-agent everywhere). Media bytes are never
 // stored here (spec: media metadata only).
 
 import { openDB as idbOpen, type DBSchema, type IDBPDatabase, type IDBPTransaction } from "idb";
-import type { Agent, Event, Message, Snapshot } from "../protocol";
+import type { Agent, Event, Message, Prompt, Snapshot, Task } from "../protocol";
 
 export const DB_NAME = "hermelien";
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
 
 /**
  * A cached message. `ts` is the parsed `createdAt` (ms), used for ordering;
@@ -41,12 +42,14 @@ interface HermelienDB extends DBSchema {
     indexes: { byAgentTime: [string, number, number] };
   };
   agents: { key: string; value: Agent };
+  prompts: { key: [string, string]; value: Prompt };
+  tasks: { key: [string, string]; value: Task };
   outbox: { key: string; value: OutboxItem };
   meta: { key: string; value: MetaRow };
 }
 
 export type DB = IDBPDatabase<HermelienDB>;
-type StoreName = "messages" | "agents" | "outbox" | "meta";
+type StoreName = "messages" | "agents" | "prompts" | "tasks" | "outbox" | "meta";
 type RWTx<S extends StoreName[]> = IDBPTransaction<HermelienDB, S, "readwrite">;
 
 export function openDB(name: string = DB_NAME): Promise<DB> {
@@ -72,6 +75,10 @@ export function openDB(name: string = DB_NAME): Promise<DB> {
         // variable number of fraction digits, which does not sort as text),
         // then by write order.
         messages.createIndex("byAgentTime", ["agentId", "ts", "n"]);
+      }
+      if (oldVersion < 3) {
+        db.createObjectStore("prompts", { keyPath: ["agentId", "id"] });
+        db.createObjectStore("tasks", { keyPath: ["agentId", "id"] });
       }
     },
   });
@@ -134,9 +141,28 @@ async function putServerMessage(tx: RWTx<StoreName[]>, m: Message): Promise<void
   await store.put(toStored(m, n ?? nextN()));
 }
 
+function idRange(agentId: string): IDBKeyRange {
+  // [agentId] sorts before every [agentId, id], and an array after any string.
+  return IDBKeyRange.bound([agentId], [agentId, []]);
+}
+
+/** An agent's cached prompts (open and closed), oldest first. */
+export async function loadPrompts(db: DB, agentId: string): Promise<Prompt[]> {
+  const rows = await db.getAll("prompts", idRange(agentId));
+  return rows.sort((a, b) => timeOf(a.createdAt) - timeOf(b.createdAt));
+}
+
+/** An agent's cached tasks, oldest first. */
+export async function loadTasks(db: DB, agentId: string): Promise<Task[]> {
+  const rows = await db.getAll("tasks", idRange(agentId));
+  return rows.sort((a, b) => timeOf(a.startedAt) - timeOf(b.startedAt));
+}
+
+const taskRunning = (t: Task) => t.state === "running" || t.state === "needs_you";
+
 /** Applies journal events and advances the cursor, in one transaction. */
 export async function applyEvents(db: DB, events: Event[], cursor: number): Promise<void> {
-  const tx = db.transaction(["messages", "agents", "meta"], "readwrite");
+  const tx = db.transaction(["messages", "agents", "prompts", "tasks", "meta"], "readwrite");
   for (const e of events) {
     switch (e.type) {
       case "message.upserted":
@@ -151,6 +177,12 @@ export async function applyEvents(db: DB, events: Event[], cursor: number): Prom
         if (a) await agents.put({ ...a, status: e.data.status });
         break;
       }
+      case "prompt.upserted":
+        await tx.objectStore("prompts").put(e.data);
+        break;
+      case "task.upserted":
+        await tx.objectStore("tasks").put(e.data);
+        break;
     }
   }
   await tx.objectStore("meta").put({ k: "cursor", v: cursor });
@@ -159,10 +191,13 @@ export async function applyEvents(db: DB, events: Event[], cursor: number): Prom
 
 /**
  * Replaces the cache with a snapshot (the cursor was older than the server's
- * compacted journal). Optimistic messages still in the outbox are kept.
+ * compacted journal). Optimistic messages still in the outbox are kept. The
+ * snapshot lists only open prompts and running or recent tasks, so cached
+ * prompts and tasks that are still open or running are replaced by it, and
+ * finished ones (which can't change any more) are kept.
  */
 export async function applySnapshot(db: DB, s: Snapshot): Promise<void> {
-  const tx = db.transaction(["messages", "agents", "outbox", "meta"], "readwrite");
+  const tx = db.transaction(["messages", "agents", "prompts", "tasks", "outbox", "meta"], "readwrite");
   const pending = new Set(await tx.objectStore("outbox").getAllKeys());
   const messages = tx.objectStore("messages");
   let cur = await messages.openCursor();
@@ -174,16 +209,28 @@ export async function applySnapshot(db: DB, s: Snapshot): Promise<void> {
   await agents.clear();
   for (const a of s.agents) await agents.put(a);
   for (const m of s.messages) await putServerMessage(tx as RWTx<StoreName[]>, m);
+  const prompts = tx.objectStore("prompts");
+  for (let pc = await prompts.openCursor(); pc; pc = await pc.continue()) {
+    if (pc.value.state === "open") await pc.delete();
+  }
+  for (const p of s.prompts) await prompts.put(p);
+  const tasks = tx.objectStore("tasks");
+  for (let tc = await tasks.openCursor(); tc; tc = await tc.continue()) {
+    if (taskRunning(tc.value)) await tc.delete();
+  }
+  for (const t of s.tasks) await tasks.put(t);
   await tx.objectStore("meta").put({ k: "cursor", v: s.cursor });
   await tx.done;
 }
 
 /**
  * Removes each agent's oldest messages beyond the newest `perAgent`. Messages
- * waiting in the outbox are never removed. Returns the number removed.
+ * waiting in the outbox are never removed. Closed prompts and ended tasks
+ * older than an agent's oldest remaining message go too (their place in the
+ * chat is gone). Returns the number of messages removed.
  */
 export async function purge(db: DB, perAgent = 2000): Promise<number> {
-  const tx = db.transaction(["messages", "outbox"], "readwrite");
+  const tx = db.transaction(["messages", "outbox", "prompts", "tasks"], "readwrite");
   const pending = new Set(await tx.objectStore("outbox").getAllKeys());
   const store = tx.objectStore("messages");
   const agentIds = new Set((await store.getAllKeys()).map((k) => k[0]));
@@ -200,6 +247,15 @@ export async function purge(db: DB, perAgent = 2000): Promise<number> {
         removed++;
       }
       cur = await cur.continue();
+    }
+    const oldest = (await index.openCursor(agentRange(agentId)))?.value.ts ?? 0;
+    const prompts = tx.objectStore("prompts");
+    for (let pc = await prompts.openCursor(idRange(agentId)); pc; pc = await pc.continue()) {
+      if (pc.value.state !== "open" && timeOf(pc.value.createdAt) < oldest) await pc.delete();
+    }
+    const tasks = tx.objectStore("tasks");
+    for (let tc = await tasks.openCursor(idRange(agentId)); tc; tc = await tc.continue()) {
+      if (!taskRunning(tc.value) && timeOf(tc.value.startedAt) < oldest) await tc.delete();
     }
   }
   await tx.done;

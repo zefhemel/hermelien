@@ -637,6 +637,242 @@
       .retry:active {
         opacity: 0.5;
       }
+      /* Prompt cards in the timeline (src/chat/PromptCard.tsx): approvals,
+         questions and "do this on the computer". */
+      .prompt-card {
+        box-sizing: border-box;
+        width: min(92%, 40rem);
+        padding: 12px 14px;
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        background: var(--surface);
+        color: var(--ink);
+      }
+      .prompt-card.is-cautious {
+        border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
+      }
+      .prompt-title {
+        margin: 0;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      .prompt-detail {
+        display: block;
+        margin: 8px 0 0;
+        padding: 6px 8px;
+        border-radius: 8px;
+        background: var(--bg);
+        font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-height: 9em;
+        overflow-y: auto;
+      }
+      .prompt-caution,
+      .prompt-note,
+      .prompt-offline,
+      .prompt-error {
+        margin: 8px 0 0;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .prompt-caution,
+      .prompt-error {
+        color: var(--danger);
+      }
+      .prompt-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        margin-top: 10px;
+      }
+      .prompt-btn,
+      .prompt-choice {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 40px;
+        padding: 0 16px;
+        border: 0;
+        border-radius: 20px;
+        background: none;
+        color: var(--ink);
+        font: inherit;
+        font-size: 15px;
+        cursor: pointer;
+        -webkit-tap-highlight-color: transparent;
+        transition: transform 80ms ease, opacity 80ms ease;
+      }
+      .prompt-btn.is-primary {
+        background: var(--accent);
+        color: var(--accent-ink);
+        font-weight: 600;
+      }
+      .prompt-btn.is-secondary {
+        border: 1px solid var(--line);
+      }
+      .prompt-btn.is-quiet {
+        padding: 0 10px;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .prompt-btn:active:not(:disabled),
+      .prompt-choice:active:not(:disabled) {
+        transform: scale(0.97);
+        opacity: 0.8;
+      }
+      .prompt-btn:disabled,
+      .prompt-choice:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      .prompt-btn.is-pending,
+      .prompt-choice.is-pending {
+        opacity: 1;
+      }
+      .prompt-spinner {
+        flex: none;
+        width: 12px;
+        height: 12px;
+        border: 2px solid currentColor;
+        border-right-color: transparent;
+        border-radius: 50%;
+        animation: prompt-spin 700ms linear infinite;
+      }
+      @keyframes prompt-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      .prompt-q {
+        min-width: 0;
+        margin: 10px 0 0;
+        padding: 0;
+        border: 0;
+      }
+      .prompt-q:first-child {
+        margin-top: 0;
+      }
+      .prompt-q-text {
+        padding: 0;
+        margin: 0 0 8px;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      .prompt-options {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .prompt-option {
+        position: relative;
+        display: flex;
+      }
+      .prompt-choice {
+        flex: 1;
+        justify-content: flex-start;
+        min-width: 0;
+        padding: 8px 12px;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        text-align: left;
+        overflow-wrap: anywhere;
+      }
+      .prompt-option:has(.prompt-badge) .prompt-choice {
+        padding-right: 112px;
+      }
+      .prompt-choice.is-picked {
+        border-color: var(--accent);
+        box-shadow: inset 0 0 0 1px var(--accent);
+      }
+      .prompt-badge {
+        flex: none;
+        padding: 2px 6px;
+        border-radius: 6px;
+        background: var(--line);
+        color: var(--muted);
+        font-size: 11px;
+        font-weight: 600;
+        pointer-events: none;
+      }
+      .prompt-option .prompt-badge {
+        position: absolute;
+        right: 10px;
+        top: 50%;
+        transform: translateY(-50%);
+      }
+      .prompt-check {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-height: 36px;
+        overflow-wrap: anywhere;
+        cursor: pointer;
+      }
+      .prompt-check input {
+        flex: none;
+        width: 20px;
+        height: 20px;
+        margin: 0;
+        accent-color: var(--accent);
+      }
+      .prompt-other {
+        margin-top: 4px;
+        align-self: flex-start;
+      }
+      .prompt-text {
+        box-sizing: border-box;
+        display: block;
+        width: 100%;
+        margin-top: 6px;
+        padding: 8px 10px;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        background: var(--bg);
+        color: var(--ink);
+        font: inherit;
+        font-size: 16px; /* no zoom on focus in iOS */
+        resize: vertical;
+      }
+      /* Closed: one quiet line. */
+      .prompt-card.is-closed {
+        display: flex;
+        align-items: baseline;
+        gap: 6px;
+        min-width: 0;
+        padding: 4px 6px;
+        border: 0;
+        background: none;
+        font-size: 13px;
+        color: var(--muted);
+        white-space: nowrap;
+      }
+      .prompt-outcome {
+        flex: none;
+        max-width: 70%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        color: var(--ink);
+        font-weight: 500;
+      }
+      .prompt-closed-title {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .prompt-closed-title::before {
+        content: "· ";
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .prompt-btn,
+        .prompt-choice {
+          transition: none;
+        }
+        .prompt-spinner {
+          animation-duration: 1.6s;
+        }
+      }
       /* Markdown inside agent bubbles (src/chat/markdown.ts). */
       .md {
         white-space: normal;
