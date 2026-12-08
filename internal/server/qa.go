@@ -23,6 +23,33 @@ import (
 // (input-to-paint latency of a send, ms). The server keeps the newest
 // metricsRing samples.
 
+const (
+	metricsRing    = 10000 // samples kept by /debug/metrics
+	metricsMaxBody = 1 << 20
+)
+
+// qaHandler serves the QA-only /debug endpoints: the metrics the QA build of
+// the PWA posts, and the scenario label the simulator driver sets.
+type qaHandler struct {
+	metricsMu sync.Mutex
+	metrics   []metricsBatch // oldest first
+	metricsN  int            // samples in metrics
+
+	scenarioMu sync.Mutex
+	scenario   string
+}
+
+func newQAHandler() *qaHandler { return &qaHandler{} }
+
+// mount registers the QA endpoints on mux.
+func (q *qaHandler) mount(mux *http.ServeMux) {
+	mux.HandleFunc("POST /debug/metrics", q.postMetrics)
+	mux.HandleFunc("GET /debug/metrics", q.getMetrics)
+	mux.HandleFunc("GET /debug/metrics/summary", q.getMetricsSummary)
+	mux.HandleFunc("PUT /debug/scenario", q.putScenario)
+	mux.HandleFunc("GET /debug/scenario", q.getScenario)
+}
+
 type metricSample struct {
 	K string  `json:"k"`
 	V float64 `json:"v"`
@@ -46,7 +73,7 @@ type MetricsSummary struct {
 	P95InputToPaintMs float64 `json:"p95InputToPaintMs"` // nearest rank; 0 without sends
 }
 
-func (s *Server) postMetrics(w http.ResponseWriter, r *http.Request) {
+func (q *qaHandler) postMetrics(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, metricsMaxBody+1))
 	if err != nil || len(body) > metricsMaxBody {
 		http.Error(w, "bad body", http.StatusBadRequest)
@@ -60,48 +87,48 @@ func (s *Server) postMetrics(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
-	s.metricsMu.Lock()
-	s.metrics = append(s.metrics, metricsBatch{Scenario: head.Scenario, Samples: head.Samples, Raw: body})
-	s.metricsN += len(head.Samples)
+	q.metricsMu.Lock()
+	q.metrics = append(q.metrics, metricsBatch{Scenario: head.Scenario, Samples: head.Samples, Raw: body})
+	q.metricsN += len(head.Samples)
 	drop := 0
-	for s.metricsN > metricsRing && drop < len(s.metrics)-1 {
-		s.metricsN -= len(s.metrics[drop].Samples)
+	for q.metricsN > metricsRing && drop < len(q.metrics)-1 {
+		q.metricsN -= len(q.metrics[drop].Samples)
 		drop++
 	}
 	if drop > 0 {
-		s.metrics = append([]metricsBatch(nil), s.metrics[drop:]...)
+		q.metrics = append([]metricsBatch(nil), q.metrics[drop:]...)
 	}
-	s.metricsMu.Unlock()
+	q.metricsMu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // getMetrics answers GET /debug/metrics?scenario= with the posted batches,
 // oldest first.
-func (s *Server) getMetrics(w http.ResponseWriter, r *http.Request) {
+func (q *qaHandler) getMetrics(w http.ResponseWriter, r *http.Request) {
 	scenario := r.URL.Query().Get("scenario")
-	s.metricsMu.Lock()
+	q.metricsMu.Lock()
 	out := []json.RawMessage{}
-	for _, b := range s.metrics {
+	for _, b := range q.metrics {
 		if scenario == "" || b.Scenario == scenario {
 			out = append(out, b.Raw)
 		}
 	}
-	s.metricsMu.Unlock()
+	q.metricsMu.Unlock()
 	writeJSON(w, http.StatusOK, out)
 }
 
 // getMetricsSummary answers GET /debug/metrics/summary?scenario= with a
 // MetricsSummary per scenario.
-func (s *Server) getMetricsSummary(w http.ResponseWriter, r *http.Request) {
+func (q *qaHandler) getMetricsSummary(w http.ResponseWriter, r *http.Request) {
 	scenario := r.URL.Query().Get("scenario")
-	s.metricsMu.Lock()
+	q.metricsMu.Lock()
 	byScenario := map[string][]metricSample{}
-	for _, b := range s.metrics {
+	for _, b := range q.metrics {
 		if scenario == "" || b.Scenario == scenario {
 			byScenario[b.Scenario] = append(byScenario[b.Scenario], b.Samples...)
 		}
 	}
-	s.metricsMu.Unlock()
+	q.metricsMu.Unlock()
 	out := make(map[string]MetricsSummary, len(byScenario))
 	for name, samples := range byScenario {
 		out[name] = summarize(samples)
@@ -154,27 +181,22 @@ func summarize(samples []metricSample) MetricsSummary {
 // QA clients (web/src/qa/metrics.ts) poll GET /debug/scenario and label their
 // samples with it from then on.
 
-type qaScenario struct {
-	mu   sync.Mutex
-	name string
-}
-
-func (q *qaScenario) put(w http.ResponseWriter, r *http.Request) {
+func (q *qaHandler) putScenario(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 256))
 	if err != nil {
 		http.Error(w, "bad body", http.StatusBadRequest)
 		return
 	}
-	q.mu.Lock()
-	q.name = strings.TrimSpace(string(body))
-	q.mu.Unlock()
+	q.scenarioMu.Lock()
+	q.scenario = strings.TrimSpace(string(body))
+	q.scenarioMu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (q *qaScenario) get(w http.ResponseWriter, r *http.Request) {
-	q.mu.Lock()
-	name := q.name
-	q.mu.Unlock()
+func (q *qaHandler) getScenario(w http.ResponseWriter, r *http.Request) {
+	q.scenarioMu.Lock()
+	name := q.scenario
+	q.scenarioMu.Unlock()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]string{"scenario": name})
 }

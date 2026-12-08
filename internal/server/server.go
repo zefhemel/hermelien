@@ -7,14 +7,10 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
-	"os"
 	"sort"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -49,13 +45,10 @@ type AgentPort interface {
 
 // Config configures a Server.
 type Config struct {
-	Addr string
 	// Static is the built PWA (web/dist): the embedded copy, or os.DirFS of a
 	// directory (read on every request, so a rebuild is live at once).
 	Static fs.FS
-	// StaticDir, when Static is nil, serves this directory (os.DirFS).
-	StaticDir string
-	QA        bool // enables /debug/metrics
+	QA     bool // enables /debug/metrics and /debug/scenario
 
 	// AgentInfo describes the agents (name, title, avatar) by id, as the
 	// initial looks (read once by New). Agents without an entry are shown by id.
@@ -93,8 +86,6 @@ const (
 	historyTimeout   = 30 * time.Second
 	historySeekPages = 10
 	taskRefreshEvery = 15 * time.Second
-	metricsRing      = 10000 // samples kept by /debug/metrics
-	metricsMaxBody   = 1 << 20
 )
 
 // Server serves Hermelien. Create it with New, start the agent pumps with
@@ -116,13 +107,7 @@ type Server struct {
 
 	answers *claims // answer and queueAction frames, handled once per clientId
 
-	etags sync.Map // static file name -> ETag (files without a mod time)
-
 	looks looks // agent names, colours and pictures; Config is read-only after New
-
-	metricsMu sync.Mutex
-	metrics   []metricsBatch // oldest first
-	metricsN  int            // samples in metrics
 }
 
 // New returns a server for agents over journal j.
@@ -130,9 +115,6 @@ func New(cfg Config, ports map[string]AgentPort, j *journal.Journal) *Server {
 	log := cfg.Logger
 	if log == nil {
 		log = slog.Default()
-	}
-	if cfg.Static == nil && cfg.StaticDir != "" {
-		cfg.Static = os.DirFS(cfg.StaticDir)
 	}
 	idx := newMsgIndex()
 	s := &Server{cfg: cfg, agents: map[string]*agent{}, j: j, log: log, hub: newHub(j, log, idx), idx: idx, answers: newClaims()}
@@ -168,15 +150,10 @@ func New(cfg Config, ports map[string]AgentPort, j *journal.Journal) *Server {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found."})
 	})
 	if cfg.QA {
-		s.mux.HandleFunc("POST /debug/metrics", s.postMetrics)
-		s.mux.HandleFunc("GET /debug/metrics", s.getMetrics)
-		s.mux.HandleFunc("GET /debug/metrics/summary", s.getMetricsSummary)
-		qs := &qaScenario{}
-		s.mux.HandleFunc("PUT /debug/scenario", qs.put)
-		s.mux.HandleFunc("GET /debug/scenario", qs.get)
+		newQAHandler().mount(s.mux)
 	}
 	s.mux.HandleFunc("/debug/", http.NotFound)
-	s.mux.HandleFunc("/", s.serveStatic)
+	s.mux.Handle("/", &staticHandler{fs: cfg.Static, log: log})
 	return s
 }
 
@@ -240,58 +217,4 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
-}
-
-// ---- seeding (perf tests) ----------------------------------------------------
-
-// Seed journals n synthetic messages for agentID (perf tests with a fake
-// gateway). It does nothing if the journal already holds them.
-func (s *Server) Seed(agentID string, n int) error {
-	if n <= 0 || s.idx.hasMessage("seed:0") {
-		return nil
-	}
-	start := time.Now().Add(-time.Duration(n) * time.Minute).UTC()
-	const batch = 1000
-	events := make([]protocol.Event, 0, batch)
-	for i := 0; i < n; i++ {
-		role := protocol.RoleUser
-		if i%2 == 1 {
-			role = protocol.RoleAgent
-		}
-		events = append(events, protocol.MessageUpserted(protocol.Message{
-			ID:        "seed:" + strconv.Itoa(i),
-			AgentID:   agentID,
-			Role:      role,
-			Text:      seedText(i),
-			State:     protocol.StateComplete,
-			CreatedAt: start.Add(time.Duration(i) * time.Minute),
-		}))
-		if len(events) == batch || i == n-1 {
-			if _, err := s.hub.append(events...); err != nil {
-				return fmt.Errorf("seed: %w", err)
-			}
-			events = events[:0]
-		}
-	}
-	return nil
-}
-
-// seedText varies message length and shape the way a real chat does.
-func seedText(i int) string {
-	switch i % 7 {
-	case 0:
-		return fmt.Sprintf("Message %d: short one.", i)
-	case 1:
-		return fmt.Sprintf("Reply %d. %s", i, strings.Repeat("A sentence of an ordinary answer that wraps over a few lines. ", 1+i%5))
-	case 2:
-		return fmt.Sprintf("Question %d?", i)
-	case 3:
-		return fmt.Sprintf("Here is code for %d:\n\n```go\nfunc f%d() int {\n\treturn %d\n}\n```\n\nThat should do it.", i, i, i)
-	case 4:
-		return fmt.Sprintf("Ok %d", i)
-	case 5:
-		return fmt.Sprintf("Summary %d:\n\n- first point\n- second point with **bold**\n- third point\n\n| a | b |\n|---|---|\n| %d | %d |", i, i, i*2)
-	default:
-		return fmt.Sprintf("Thanks! (%d)", i)
-	}
 }

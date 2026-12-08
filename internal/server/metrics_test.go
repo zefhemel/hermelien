@@ -5,13 +5,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
 
 func qaServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	hs := httptest.NewServer(New(Config{StaticDir: t.TempDir(), QA: true}, nil, openJournal(t)))
+	hs := httptest.NewServer(New(Config{Static: os.DirFS(t.TempDir()), QA: true}, nil, openJournal(t)))
 	t.Cleanup(hs.Close)
 	return hs
 }

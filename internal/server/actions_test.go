@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -154,7 +155,7 @@ func newActionEnv(t *testing.T, fa *fakeAgent, cfg Config, prep func(j *journal.
 	if prep != nil {
 		prep(j)
 	}
-	cfg.StaticDir = t.TempDir()
+	cfg.Static = os.DirFS(t.TempDir())
 	srv := New(cfg, map[string]AgentPort{"default": fa}, j)
 	done := make(chan struct{})
 	go func() { srv.Run(ctx); close(done) }()

@@ -7,10 +7,12 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"mime"
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 )
 
 // ---- static files ------------------------------------------------------------
@@ -38,11 +40,18 @@ var contentTypes = map[string]string{
 	".map":         "application/json",
 }
 
-// serveStatic serves the built PWA from disk (no in-memory caching, so a
+// staticHandler serves the built PWA from fs (nil: every path is a 404).
+type staticHandler struct {
+	fs    fs.FS
+	etags sync.Map // static file name -> ETag (files without a mod time)
+	log   *slog.Logger
+}
+
+// ServeHTTP serves the built PWA from disk (no in-memory caching, so a
 // rebuild is live at once). Extensionless paths that accept HTML get
 // index.html (client routes); any other missing file is a plain 404, never
 // index.html, so a stale chunk fails as a missing script, not a MIME error.
-func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
+func (s *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -64,8 +73,8 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 // serveFile serves the static file at URL path p and reports whether it
 // existed. Files without a modification time (the embedded copy) get a
 // content-hash ETag instead, so no-cache revalidation still answers 304.
-func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, p string) bool {
-	if s.cfg.Static == nil {
+func (s *staticHandler) serveFile(w http.ResponseWriter, r *http.Request, p string) bool {
+	if s.fs == nil {
 		return false
 	}
 	for _, seg := range strings.Split(p, "/") {
@@ -77,7 +86,7 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, p string) boo
 	if !fs.ValidPath(name) {
 		return false
 	}
-	f, err := s.cfg.Static.Open(name)
+	f, err := s.fs.Open(name)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			s.log.Warn("static file", "path", p, "err", err)
@@ -130,7 +139,7 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, p string) boo
 
 // etag returns a strong ETag of a static file's content, hashed once: files
 // without a modification time are the embedded copy, which never changes.
-func (s *Server) etag(name string, content io.ReadSeeker) (string, error) {
+func (s *staticHandler) etag(name string, content io.ReadSeeker) (string, error) {
 	if v, ok := s.etags.Load(name); ok {
 		return v.(string), nil
 	}

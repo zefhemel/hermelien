@@ -67,7 +67,7 @@ func newEnv(t *testing.T, prep func(j *journal.Journal), recordings ...string) *
 	if prep != nil {
 		prep(j)
 	}
-	srv := New(Config{StaticDir: t.TempDir()}, map[string]AgentPort{"default": a}, j)
+	srv := New(Config{Static: os.DirFS(t.TempDir())}, map[string]AgentPort{"default": a}, j)
 	srvDone := make(chan struct{})
 	go func() { srv.Run(ctx); close(srvDone) }()
 	hs := httptest.NewServer(srv)
@@ -503,7 +503,7 @@ func newStubEnv(t *testing.T, port AgentPort, prep func(j *journal.Journal)) *en
 	if prep != nil {
 		prep(j)
 	}
-	srv := New(Config{StaticDir: t.TempDir()}, map[string]AgentPort{"default": port}, j)
+	srv := New(Config{Static: os.DirFS(t.TempDir())}, map[string]AgentPort{"default": port}, j)
 	done := make(chan struct{})
 	go func() { srv.Run(ctx); close(done) }()
 	hs := httptest.NewServer(srv)
@@ -655,7 +655,7 @@ func staticServer(t *testing.T) (string, *httptest.Server) {
 	write("version.json", `{"buildId":"b1"}`)
 	write("assets/index-Drlz2TxO.js", "console.log(1)")
 	write("icons/icon-192.png", "png")
-	srv := New(Config{StaticDir: dir}, nil, openJournal(t))
+	srv := New(Config{Static: os.DirFS(dir)}, nil, openJournal(t))
 	hs := httptest.NewServer(srv)
 	t.Cleanup(hs.Close)
 	return dir, hs
@@ -759,7 +759,7 @@ func TestDebugMetricsOnlyInQA(t *testing.T) {
 	if res.StatusCode != http.StatusNotFound {
 		t.Fatalf("non-QA /debug/metrics: status %d", res.StatusCode)
 	}
-	qa := httptest.NewServer(New(Config{StaticDir: t.TempDir(), QA: true}, nil, openJournal(t)))
+	qa := httptest.NewServer(New(Config{Static: os.DirFS(t.TempDir()), QA: true}, nil, openJournal(t)))
 	defer qa.Close()
 	post, err := http.Post(qa.URL+"/debug/metrics", "application/json",
 		strings.NewReader(`{"scenario":"s1","ua":"x","standalone":false,"samples":[{"k":"gap","v":0}]}`))
@@ -896,7 +896,7 @@ func TestSendInFlightAtShutdownIsMarkedFailed(t *testing.T) {
 	port := newStubPort(0, time.Now())
 	port.hang = true
 	j := openJournal(t)
-	srv := New(Config{StaticDir: t.TempDir()}, map[string]AgentPort{"default": port}, j)
+	srv := New(Config{Static: os.DirFS(t.TempDir())}, map[string]AgentPort{"default": port}, j)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { srv.Run(ctx); close(done) }()

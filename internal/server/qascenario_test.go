@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -44,7 +45,7 @@ func TestQAScenarioDriverSetAndGet(t *testing.T) {
 }
 
 func TestQAScenarioDriverOnlyWithQA(t *testing.T) {
-	hs := httptest.NewServer(New(Config{StaticDir: t.TempDir()}, nil, openJournal(t)))
+	hs := httptest.NewServer(New(Config{Static: os.DirFS(t.TempDir())}, nil, openJournal(t)))
 	t.Cleanup(hs.Close)
 	res, _ := get(t, hs.URL+"/debug/scenario", "")
 	if res.StatusCode != http.StatusNotFound {

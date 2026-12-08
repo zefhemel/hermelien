@@ -175,8 +175,13 @@ func run() error {
 			}
 		},
 	}
+	if err := seedMessages(j, agentID, *seed); err != nil {
+		return err
+	}
+	if *seed > 0 {
+		log.Info("seeded messages", "n", *seed)
+	}
 	srv := server.New(server.Config{
-		Addr:           *addr,
 		Static:         staticFS,
 		QA:             *qa,
 		AgentInfo:      map[string]protocol.Agent{agentID: info},
@@ -188,12 +193,6 @@ func run() error {
 		Auth:           login,
 		Logger:         log,
 	}, map[string]server.AgentPort{agentID: agent}, j)
-	if *seed > 0 {
-		if err := srv.Seed(agentID, *seed); err != nil {
-			return err
-		}
-		log.Info("seeded messages", "n", *seed)
-	}
 	if staticFS == nil {
 		log.Warn("no built PWA (not embedded, and no web/dist here); only the API is served")
 	}
