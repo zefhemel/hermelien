@@ -411,11 +411,16 @@ func (t *Translator) openPromptFor(messageID string) bool {
 
 // Restore makes the translator aware of prompts and tasks journaled before a
 // restart: open prompts are closed (expired) if the next resume does not list
-// them, and become answerable once it does; running tasks keep receiving
-// updates. Closed prompts and ended tasks are ignored.
-func (t *Translator) Restore(prompts []protocol.Prompt, tasks []protocol.Task) {
+// them, and become answerable once it does; running subagent and process
+// tasks keep receiving updates. Running turn (checklist) tasks are ended as
+// failed, like the restart fails their turns' messages: the translator no
+// longer knows the turn, so nothing else would end them (a turn still running
+// starts its task again with its next todo.updated). The returned events
+// journal that. Closed prompts and ended tasks are ignored.
+func (t *Translator) Restore(prompts []protocol.Prompt, tasks []protocol.Task) []protocol.Event {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	var events []protocol.Event
 	for _, p := range prompts {
 		if p.State != protocol.PromptOpen || p.AgentID != t.agentID || t.prompts[p.ID] != nil {
 			continue
@@ -429,8 +434,17 @@ func (t *Translator) Restore(prompts []protocol.Prompt, tasks []protocol.Task) {
 		if tk.State != protocol.TaskRunning && tk.State != protocol.TaskNeedsYou {
 			continue
 		}
-		t.addTask(restoredTask(tk))
+		te := restoredTask(tk)
+		if tk.Kind == protocol.TaskTurn {
+			// Not tracked: a later todo.updated of the same turn starts it anew.
+			te.t.State = protocol.TaskRunning
+			ended := t.endTask(te, protocol.TaskFailed, "")
+			events = append(events, ended...)
+			continue
+		}
+		t.addTask(te)
 	}
+	return events
 }
 
 // BeginAnswer checks the owner's answer to a prompt and turns it into the

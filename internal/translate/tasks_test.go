@@ -211,3 +211,26 @@ func TestTaskNeedsYou(t *testing.T) {
 		t.Fatalf("%+v", ts)
 	}
 }
+
+// After a restart the translator has lost its turns (the server marks their
+// messages failed), so a checklist task restored as running would never end:
+// Restore ends it, and a turn that is in fact still running starts it again
+// with its next todo.updated. Subagent and process tasks keep running.
+func TestRestoreEndsTurnTasks(t *testing.T) {
+	tr := newTest()
+	turnTask := protocol.Task{ID: "t:turn:adm", AgentID: "default", Kind: protocol.TaskTurn, State: protocol.TaskRunning, Title: titleChecklist, CanStop: true, MessageID: "a:adm",
+		Steps: []protocol.Step{{ID: "1", Tool: "todo", Detail: "Read", State: protocol.StepRunning}}}
+	sub := protocol.Task{ID: "t:sa-1", AgentID: "default", Kind: protocol.TaskSubagent, State: protocol.TaskRunning, Title: "Clean up", CanStop: true, CanSteer: true}
+	evs := tr.Restore(nil, []protocol.Task{turnTask, sub})
+	ts := tasks(t, evs)
+	if len(ts) != 1 || ts[0].ID != "t:turn:adm" || ts[0].State != protocol.TaskFailed || ts[0].EndedAt == nil || ts[0].CanStop {
+		t.Fatalf("%+v", ts)
+	}
+	if _, ok := tr.TaskTarget("t:sa-1"); !ok {
+		t.Error("subagent task not restored")
+	}
+	evs, _ = tr.Apply(ev("todo.updated", "adm", 9, `{"revision":3,"todos":[{"id":"1","content":"Read","status":"in_progress"}]}`))
+	if ts := tasks(t, evs); len(ts) != 1 || ts[0].ID != "t:turn:adm" || ts[0].State != protocol.TaskRunning || ts[0].EndedAt != nil {
+		t.Fatalf("%+v", ts)
+	}
+}
