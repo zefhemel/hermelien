@@ -1,13 +1,13 @@
 package server
 
 import (
-	"container/list"
 	"hash/fnv"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"hermelien/internal/bounded"
 	"hermelien/internal/protocol"
 	"hermelien/internal/translate"
 )
@@ -57,10 +57,10 @@ type msgIndex struct {
 	// A translator upsert of either is journaled only if it changes its
 	// state (see upsertUser).
 	users  map[string]protocol.Message
-	recent *fifo[string, recentUser]
+	recent *bounded.FIFO[string, recentUser]
 	// sends tracks the newest sendMemory user sends by clientId, across
 	// agents (idempotency).
-	sends *fifo[string, *sendState]
+	sends *bounded.FIFO[string, *sendState]
 	// cancels are the waiting user messages Hermelien itself cancelled in
 	// Hermes's queue, until they are journaled cancelled (then the recent
 	// window remembers it): final, Hermes's later news of them changes
@@ -71,7 +71,7 @@ type msgIndex struct {
 	// agentTexts holds a hash of each agent's newest finished replies'
 	// texts: a reconcile with the transcript after a gap recognizes replies
 	// it already has (see Server.reconcile).
-	agentTexts map[string]*fifo[uint64, struct{}]
+	agentTexts map[string]*bounded.FIFO[uint64, struct{}]
 	// turnMarks holds each agent's newest turnMemory messages (by
 	// CreatedAt) as turn marks, by id: the sent user messages that bound a
 	// turn and the finished replies that answer it (see journalView).
@@ -114,11 +114,11 @@ func newMsgIndex() *msgIndex {
 		msgTimes:   map[string]time.Time{},
 		agentMsgs:  map[string]int{},
 		users:      map[string]protocol.Message{},
-		recent:     newFifo[string, recentUser](userWindow),
-		sends:      newFifo[string, *sendState](sendMemory),
+		recent:     bounded.New[string, recentUser](userWindow),
+		sends:      bounded.New[string, *sendState](sendMemory),
 		cancels:    map[string]bool{},
 		statuses:   map[string]string{},
-		agentTexts: map[string]*fifo[uint64, struct{}]{},
+		agentTexts: map[string]*bounded.FIFO[uint64, struct{}]{},
 		turnMarks:  map[string]map[string]turnMark{},
 	}
 }
@@ -145,33 +145,33 @@ func (x *msgIndex) index(m protocol.Message) {
 	if m.Role == protocol.RoleAgent && m.State != protocol.StateStreaming && m.Text != "" {
 		texts := x.agentTexts[m.AgentID]
 		if texts == nil {
-			texts = newFifo[uint64, struct{}](replyMemory)
+			texts = bounded.New[uint64, struct{}](replyMemory)
 			x.agentTexts[m.AgentID] = texts
 		}
-		texts.put(textHash(m.Text), struct{}{})
+		texts.Put(textHash(m.Text), struct{}{})
 	}
 	if m.Role != protocol.RoleUser {
 		return
 	}
-	prev, hadRecent := x.recent.get(m.ID)
+	prev, hadRecent := x.recent.Get(m.ID)
 	if waitingState(m.State) {
 		if hadRecent {
 			if prev.cancelledHere {
 				x.cancels[m.ID] = true
 			}
-			x.recent.delete(m.ID)
+			x.recent.Delete(m.ID)
 		}
 		x.users[m.ID] = m
 	} else {
 		delete(x.users, m.ID)
-		x.recent.put(m.ID, recentUser{msg: m, cancelledHere: x.cancels[m.ID] || (hadRecent && prev.cancelledHere)})
+		x.recent.Put(m.ID, recentUser{msg: m, cancelledHere: x.cancels[m.ID] || (hadRecent && prev.cancelledHere)})
 		delete(x.cancels, m.ID)
 	}
 	if m.ClientID != "" {
-		st, ok := x.sends.get(m.ClientID)
+		st, ok := x.sends.Get(m.ClientID)
 		if !ok {
 			st = &sendState{status: sendDone, messageID: m.ID, createdAt: m.CreatedAt}
-			x.sends.put(m.ClientID, st)
+			x.sends.Put(m.ClientID, st)
 		}
 		if m.State == protocol.StateFailed && st.status != sendSubmitting {
 			st.status = sendFailed
@@ -281,7 +281,7 @@ func (x *msgIndex) knownReply(agentID, text string) bool {
 	if texts == nil {
 		return false
 	}
-	_, ok := texts.get(textHash(text))
+	_, ok := texts.Get(textHash(text))
 	return ok
 }
 
@@ -309,7 +309,7 @@ func (x *msgIndex) userLocked(id string) (protocol.Message, bool) {
 	if m, ok := x.users[id]; ok {
 		return m, true
 	}
-	r, ok := x.recent.get(id)
+	r, ok := x.recent.Get(id)
 	return r.msg, ok
 }
 
@@ -318,7 +318,7 @@ func (x *msgIndex) userLocked(id string) (protocol.Message, bool) {
 func (x *msgIndex) sentUserAt(id string) (time.Time, bool) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	r, ok := x.recent.get(id)
+	r, ok := x.recent.Get(id)
 	if !ok || (r.msg.State != protocol.StateComplete && r.msg.State != protocol.StateFailed) {
 		return time.Time{}, false
 	}
@@ -344,7 +344,7 @@ func (x *msgIndex) staleWaiting(agentID string, listed map[string]bool) []protoc
 		if m.AgentID != agentID || listed[m.ClientID] {
 			continue
 		}
-		if st, ok := x.sends.get(m.ClientID); ok && st.status == sendSubmitting {
+		if st, ok := x.sends.Get(m.ClientID); ok && st.status == sendSubmitting {
 			continue
 		}
 		out = append(out, m)
@@ -372,7 +372,7 @@ func (x *msgIndex) upsertUser(m protocol.Message, sentAt time.Time, sent bool) (
 	if x.cancels[m.ID] || (j.State == m.State && j.CanSteer == m.CanSteer) {
 		return m, false
 	}
-	if r, ok := x.recent.get(m.ID); ok && r.cancelledHere {
+	if r, ok := x.recent.Get(m.ID); ok && r.cancelledHere {
 		return m, false
 	}
 	if sent && m.State == protocol.StateComplete && waitingState(j.State) {
@@ -395,7 +395,7 @@ func (x *msgIndex) journaledAs(clientID string) string {
 // message with a clientId is journaled under (Hermelien's sends and the
 // translator's prompts alike), if msgTimes has it.
 func (x *msgIndex) journaledAsLocked(clientID string) string {
-	if st, ok := x.sends.get(clientID); ok {
+	if st, ok := x.sends.Get(clientID); ok {
 		return st.messageID
 	}
 	if id := translate.UserMessageID(clientID); x.hasMessageLocked(id) {
@@ -416,11 +416,11 @@ func (x *msgIndex) hasMessageLocked(id string) bool {
 func (x *msgIndex) claimSend(clientID, messageID string, now time.Time) (sendState, bool) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	st, ok := x.sends.get(clientID)
+	st, ok := x.sends.Get(clientID)
 	switch {
 	case !ok:
 		st = &sendState{status: sendSubmitting, messageID: messageID, createdAt: now}
-		x.sends.put(clientID, st)
+		x.sends.Put(clientID, st)
 		return *st, true
 	case st.status == sendFailed:
 		st.status = sendSubmitting
@@ -433,7 +433,7 @@ func (x *msgIndex) claimSend(clientID, messageID string, now time.Time) (sendSta
 func (x *msgIndex) finishSend(clientID string, status sendStatus) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if st, ok := x.sends.get(clientID); ok {
+	if st, ok := x.sends.Get(clientID); ok {
 		st.status = status
 	}
 }
@@ -442,60 +442,11 @@ func (x *msgIndex) finishSend(clientID string, status sendStatus) {
 func (x *msgIndex) releaseSend(clientID string) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if st, ok := x.sends.get(clientID); ok && st.status == sendSubmitting {
+	if st, ok := x.sends.Get(clientID); ok && st.status == sendSubmitting {
 		if _, journaled := x.msgTimes[st.messageID]; journaled {
 			st.status = sendFailed
 		} else {
-			x.sends.delete(clientID)
+			x.sends.Delete(clientID)
 		}
 	}
 }
-
-// fifo is a map that keeps its newest max entries (by last put), dropping
-// the oldest. Not safe for concurrent use.
-type fifo[K comparable, V any] struct {
-	max   int
-	byKey map[K]*list.Element
-	order *list.List // of fifoEntry, oldest first
-}
-
-type fifoEntry[K comparable, V any] struct {
-	key K
-	val V
-}
-
-func newFifo[K comparable, V any](max int) *fifo[K, V] {
-	return &fifo[K, V]{max: max, byKey: map[K]*list.Element{}, order: list.New()}
-}
-
-func (f *fifo[K, V]) get(k K) (V, bool) {
-	if e, ok := f.byKey[k]; ok {
-		return e.Value.(fifoEntry[K, V]).val, true
-	}
-	var zero V
-	return zero, false
-}
-
-// put sets k to v, making it the newest entry.
-func (f *fifo[K, V]) put(k K, v V) {
-	if e, ok := f.byKey[k]; ok {
-		e.Value = fifoEntry[K, V]{k, v}
-		f.order.MoveToBack(e)
-		return
-	}
-	f.byKey[k] = f.order.PushBack(fifoEntry[K, V]{k, v})
-	for f.order.Len() > f.max {
-		oldest := f.order.Front()
-		delete(f.byKey, oldest.Value.(fifoEntry[K, V]).key)
-		f.order.Remove(oldest)
-	}
-}
-
-func (f *fifo[K, V]) delete(k K) {
-	if e, ok := f.byKey[k]; ok {
-		f.order.Remove(e)
-		delete(f.byKey, k)
-	}
-}
-
-func (f *fifo[K, V]) len() int { return len(f.byKey) }

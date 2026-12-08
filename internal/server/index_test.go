@@ -35,10 +35,10 @@ func TestIndexForgetsCompletedSends(t *testing.T) {
 	if n := len(idx.users); n != 0 {
 		t.Errorf("%d users still indexed", n)
 	}
-	if n := idx.sends.len(); n != sendMemory {
+	if n := idx.sends.Len(); n != sendMemory {
 		t.Errorf("%d sends remembered, want %d", n, sendMemory)
 	}
-	if n := idx.recent.len(); n != userWindow {
+	if n := idx.recent.Len(); n != userWindow {
 		t.Errorf("%d recent users, want %d", n, userWindow)
 	}
 	if !idx.hasMessagesFor("default") || idx.hasMessagesFor("other") {
@@ -66,7 +66,7 @@ func TestRecentUserWindowIsCapped(t *testing.T) {
 	for i := range userWindow + 10 {
 		idx.index(userMsg(fmt.Sprintf("c%d", i), protocol.StateComplete, base.Add(time.Duration(i)*time.Second)))
 	}
-	if n := idx.recent.len(); n != userWindow {
+	if n := idx.recent.Len(); n != userWindow {
 		t.Fatalf("%d recent users, want %d", n, userWindow)
 	}
 	for i := range 10 {
@@ -115,7 +115,7 @@ func TestKnownRepliesAreCapped(t *testing.T) {
 		idx.index(protocol.Message{ID: fmt.Sprintf("a:%d", i), AgentID: "default", Role: protocol.RoleAgent,
 			Text: fmt.Sprintf("reply %d", i), State: protocol.StateComplete, CreatedAt: at})
 	}
-	if n := idx.agentTexts["default"].len(); n != replyMemory {
+	if n := idx.agentTexts["default"].Len(); n != replyMemory {
 		t.Fatalf("%d texts, want %d", n, replyMemory)
 	}
 	if idx.knownReply("default", "reply 0") || !idx.knownReply("default", fmt.Sprintf("reply %d", replyMemory+9)) {

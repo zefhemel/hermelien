@@ -62,10 +62,27 @@ func TestClaimsBoundedFIFO(t *testing.T) {
 	for i := 0; i <= claimMemory; i++ {
 		c.claim(s, fmt.Sprint("c", i))
 	}
-	if len(c.m) != claimMemory {
-		t.Fatalf("remembers %d, want %d", len(c.m), claimMemory)
+	if c.m.Len() != claimMemory {
+		t.Fatalf("remembers %d, want %d", c.m.Len(), claimMemory)
 	}
 	if !c.claim(s, "c0") {
 		t.Fatal("the oldest claim should have been forgotten")
+	}
+}
+
+// A clientId claimed again after fail() keeps its full place in the FIFO: the
+// forgotten first claim must not evict the new one early.
+func TestClaimsRetryAfterFailIsNotEvictedEarly(t *testing.T) {
+	c := newClaims()
+	s := testSession()
+	c.claim(s, "c0")
+	c.fail("c0", "nope")
+	c.claim(s, "c0")
+	c.succeed("c0", "done", "")
+	for i := 1; i < claimMemory; i++ {
+		c.claim(s, fmt.Sprint("c", i))
+	}
+	if c.claim(s, "c0") {
+		t.Fatal("the retried claim was evicted before claimMemory newer ones")
 	}
 }

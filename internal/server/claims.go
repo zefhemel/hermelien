@@ -4,6 +4,7 @@ import (
 	"slices"
 	"sync"
 
+	"hermelien/internal/bounded"
 	"hermelien/internal/protocol"
 )
 
@@ -23,12 +24,11 @@ type claim struct {
 // once per clientId. A bounded FIFO remembers the outcomes, so a repeat is
 // acked again without being handled. (Sends are deduplicated by msgIndex.)
 type claims struct {
-	mu  sync.Mutex
-	m   map[string]*claim
-	ids []string // clientIds, oldest first (bounds m)
+	mu sync.Mutex
+	m  *bounded.FIFO[string, *claim] // by clientId
 }
 
-func newClaims() *claims { return &claims{m: map[string]*claim{}} }
+func newClaims() *claims { return &claims{m: bounded.New[string, *claim](claimMemory)} }
 
 // claim decides what a frame with clientID does: handle it (first), or not
 // (a repeat). A repeat of a finished frame is acked again with its result
@@ -37,7 +37,7 @@ func newClaims() *claims { return &claims{m: map[string]*claim{}} }
 func (c *claims) claim(sess *session, clientID string) (first bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if cl, seen := c.m[clientID]; seen {
+	if cl, seen := c.m.Get(clientID); seen {
 		if cl.result != "" {
 			sess.enqueue(protocol.AckFrame{ClientID: clientID, Result: cl.result})
 			if cl.note != "" {
@@ -48,12 +48,7 @@ func (c *claims) claim(sess *session, clientID string) (first bool) {
 		}
 		return false
 	}
-	c.m[clientID] = &claim{waiters: []*session{sess}}
-	c.ids = append(c.ids, clientID)
-	for len(c.ids) > claimMemory {
-		delete(c.m, c.ids[0])
-		c.ids = c.ids[1:]
-	}
+	c.m.Put(clientID, &claim{waiters: []*session{sess}})
 	return true
 }
 
@@ -62,7 +57,7 @@ func (c *claims) claim(sess *session, clientID string) (first bool) {
 // a result that is a refusal.
 func (c *claims) succeed(clientID, result, note string) {
 	c.mu.Lock()
-	cl := c.m[clientID]
+	cl, _ := c.m.Get(clientID)
 	var waiters []*session
 	if cl != nil {
 		waiters, cl.waiters = cl.waiters, nil
@@ -81,11 +76,11 @@ func (c *claims) succeed(clientID, result, note string) {
 // is handled afresh.
 func (c *claims) fail(clientID, msg string) {
 	c.mu.Lock()
-	cl := c.m[clientID]
+	cl, _ := c.m.Get(clientID)
 	var waiters []*session
 	if cl != nil {
 		waiters, cl.waiters = cl.waiters, nil
-		delete(c.m, clientID)
+		c.m.Delete(clientID)
 	}
 	c.mu.Unlock()
 	for _, w := range waiters {
