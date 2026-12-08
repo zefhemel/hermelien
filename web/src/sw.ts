@@ -9,6 +9,7 @@
 import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from "workbox-precaching";
 import { NavigationRoute, registerRoute } from "workbox-routing";
 import { AVATAR_CACHE } from "./avatarCache";
+import { onNotificationClick, onPush, onSubscriptionChange } from "./push/sw";
 
 declare const self: ServiceWorkerGlobalScope;
 declare const __BUILD_ID__: string;
@@ -57,3 +58,8 @@ self.addEventListener("message", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
+
+// Push notifications (src/push/sw.ts).
+self.addEventListener("push", (event) => event.waitUntil(onPush(event.data, self)));
+self.addEventListener("notificationclick", (event) => event.waitUntil(onNotificationClick(event.notification, self)));
+self.addEventListener("pushsubscriptionchange", (event) => event.waitUntil(onSubscriptionChange(self, fetch)));
