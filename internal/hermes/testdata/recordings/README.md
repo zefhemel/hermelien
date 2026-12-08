@@ -12,11 +12,17 @@ To record them, with Hermes running (the probe sends a few short test prompts
 to the `default` profile):
 
 ```sh
-for s in describe chat markdown long tools history replay dupe; do
+for s in describe chat markdown long tools history replay dupe \
+         approval clarify clarify-batch subagent process; do
   go run ./cmd/hermes-probe -profile default -script $s \
     -out internal/hermes/testdata/recordings/$s.jsonl
 done
 ```
+
+The M2 scripts (`approval` … `process`) wait until the Bot Chat is idle,
+answer approvals with "once" (never "always"), and switch the profile to
+`/approvals manual` for the `approval` recording only, restoring
+`/approvals smart` afterwards.
 
 The translator's golden files (`internal/translate/testdata/golden/`) are
 derived from these recordings; after re-recording, regenerate them with

@@ -35,7 +35,9 @@ const botChatTitle = "Bot Chat"
 
 func main() {
 	profile := flag.String("profile", "default", "Hermes profile to attach to")
-	script := flag.String("script", "describe", "script: describe|chat|markdown|long|tools|history|replay|since|dupe")
+	script := flag.String("script", "describe", "script: describe|chat|markdown|long|tools|history|replay|since|dupe|approval|approval-smart|clarify|clarify-batch|subagent|process")
+	lastSeen := flag.Int64("last-seen", 0, "since: replay the event ring after this seq")
+	secondAnswer := flag.Bool("second-answer", true, "approval: answer the approval a second time to record already_resolved")
 	out := flag.String("out", "", "recording output file (jsonl); empty = stdout")
 	hermesBin := flag.String("hermes-bin", "hermes", "hermes CLI binary")
 	timeout := flag.Duration("timeout", 5*time.Minute, "overall timeout")
@@ -61,7 +63,7 @@ func main() {
 		defer f.Close()
 		w = f
 	}
-	p := &probe{profile: *profile, hermesBin: *hermesBin, rec: &recorder{w: w, start: time.Now()}}
+	p := &probe{profile: *profile, hermesBin: *hermesBin, rec: &recorder{w: w, start: time.Now()}, secondAnswer: *secondAnswer, lastSeen: *lastSeen}
 
 	var err error
 	switch *script {
@@ -85,6 +87,18 @@ func main() {
 		err = p.since(ctx)
 	case "dupe":
 		err = p.dupe(ctx)
+	case "approval":
+		err = p.approval(ctx, true)
+	case "approval-smart":
+		err = p.approval(ctx, false)
+	case "clarify":
+		err = p.clarify(ctx, false)
+	case "clarify-batch":
+		err = p.clarify(ctx, true)
+	case "subagent":
+		err = p.subagent(ctx)
+	case "process":
+		err = p.process(ctx)
 	default:
 		err = fmt.Errorf("unknown script %q", *script)
 	}
@@ -204,6 +218,10 @@ type probe struct {
 	rec       *recorder
 	nconn     int
 	tail      time.Duration // how long to keep recording after the reply (0: 1.5s)
+	// M2 scripts announce themselves like Hermelien does and accept server requests.
+	m2           bool
+	secondAnswer bool
+	lastSeen     int64 // since: watermark
 }
 
 // session is the Bot Chat as seen on one connection. On the session-authority
@@ -214,6 +232,7 @@ type session struct {
 	id          string
 	lastSeq     int64  // highest event seq seen (or resume's last_sequence)
 	replayEpoch string // per-session replay epoch (from resume / events)
+	running     bool   // session.resume reported a running turn
 }
 
 // connect attaches and dials, waits for gateway.ready, and announces the client.
@@ -235,10 +254,17 @@ func (p *probe) connect(ctx context.Context) (*hermes.Conn, error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	if err := c.Call(ctx, "client.capabilities", map[string]any{
+	caps := map[string]any{
 		"server_requests": false,
 		"client":          map[string]any{"name": "hermelien-probe", "version": "0.0.1", "kind": "mobile"},
-	}, nil); err != nil {
+	}
+	if p.m2 {
+		caps = map[string]any{
+			"server_requests": true,
+			"client":          map[string]any{"name": "hermelien", "version": "0.0.1", "kind": "webapp"},
+		}
+	}
+	if err := c.Call(ctx, "client.capabilities", caps, nil); err != nil {
 		log.Printf("client.capabilities: %v (continuing)", err)
 	}
 	return c, nil
@@ -330,6 +356,7 @@ func resume(ctx context.Context, c *hermes.Conn, id string) (*session, error) {
 		SessionID    string `json:"session_id"`
 		LastSequence int64  `json:"last_sequence"`
 		ReplayEpoch  string `json:"replay_epoch"`
+		Running      bool   `json:"running"`
 	}
 	if err := c.Call(ctx, "session.resume", map[string]any{"session_id": id, "omit_messages": true}, &res); err != nil {
 		return nil, fmt.Errorf("session.resume: %w", err)
@@ -337,7 +364,7 @@ func resume(ctx context.Context, c *hermes.Conn, id string) (*session, error) {
 	if res.SessionID != "" {
 		id = res.SessionID
 	}
-	return &session{c: c, id: id, lastSeq: res.LastSequence, replayEpoch: res.ReplayEpoch}, nil
+	return &session{c: c, id: id, lastSeq: res.LastSequence, replayEpoch: res.ReplayEpoch, running: res.Running}, nil
 }
 
 // submitAndWait submits text and drains notifications until message.complete for the session.
@@ -458,7 +485,7 @@ func (p *probe) dupe(ctx context.Context) error {
 	return nil
 }
 
-// since: resume the Bot Chat and replay its event ring from 0 (inspection only, no prompt).
+// since: resume the Bot Chat and replay its event ring from -last-seen (default 0; inspection only, no prompt).
 func (p *probe) since(ctx context.Context) error {
 	c, err := p.connect(ctx)
 	if err != nil {
@@ -469,7 +496,7 @@ func (p *probe) since(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = p.call(ctx, c, "session.events.since", map[string]any{"session_id": s.id, "last_seen": 0})
+	_, err = p.call(ctx, c, "session.events.since", map[string]any{"session_id": s.id, "last_seen": p.lastSeen, "replay_epoch": s.replayEpoch})
 	drain(ctx, c, 1000*time.Millisecond, nil)
 	return err
 }

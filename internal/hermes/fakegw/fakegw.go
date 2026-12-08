@@ -15,6 +15,13 @@
 //     the server answers with the recorded response (its id rewritten to the
 //     caller's) and the frames recorded after it, in order, up to the next
 //     recorded request. Notifications are passed through verbatim.
+//   - Server→client requests (frames with an id and a method, such as a batch
+//     "clarify" or "sudo") are replayed like notifications. The client's
+//     answer to one (a response frame {id, result|error}) gets no reply; when
+//     its id matches the script's next recorded answer, the frames recorded
+//     after that answer are sent, up to the next recorded request or answer.
+//     So a recorded turn that waited for an answer waits for it on replay.
+//     Answers are listed by Responses.
 //   - Otherwise (out of order, or past the script's end) the script does not
 //     advance: gateway.ping answers {"ok":true}; any other method that has a
 //     recorded response anywhere in the loaded recordings gets the first such
@@ -68,6 +75,7 @@ type Server struct {
 	instance int
 	conns    map[*websocket.Conn]context.CancelFunc
 	requests []hermes.Frame
+	answers  []hermes.Frame
 	closed   bool
 	handlers sync.WaitGroup
 }
@@ -87,9 +95,10 @@ type rpcFrame struct {
 	Error  json.RawMessage `json:"error"`
 }
 
-// step is one recorded request and the inbound frames that followed it.
+// step is one recorded client frame (a request, or the answer to a server
+// request) and the inbound frames that followed it.
 type step struct {
-	method string
+	method string // "" for an answer to a server request
 	id     string // recorded request id (normalized)
 	t      int64
 	after  []recLine
@@ -168,12 +177,11 @@ func (s *Server) load(path string) error {
 		}
 		switch l.Dir {
 		case "out":
-			if fr.Method == "" {
-				continue // our reply to a server request; nothing to replay
-			}
 			id := idKey(fr.ID)
 			cur.steps = append(cur.steps, step{method: fr.Method, id: id, t: l.TMs})
-			pendingMethod[l.Conn][id] = fr.Method
+			if fr.Method != "" {
+				pendingMethod[l.Conn][id] = fr.Method
+			}
 		case "in":
 			if fr.Method == "" && len(fr.ID) > 0 {
 				id := idKey(fr.ID)
@@ -233,6 +241,14 @@ func (s *Server) Requests() []hermes.Frame {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]hermes.Frame(nil), s.requests...)
+}
+
+// Responses returns every answer the clients sent to server requests
+// (response frames {id, result|error}), in arrival order.
+func (s *Server) Responses() []hermes.Frame {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]hermes.Frame(nil), s.answers...)
 }
 
 // DropConnections abruptly closes every open connection and changes the
@@ -326,14 +342,23 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			var fr rpcFrame
-			if json.Unmarshal(data, &fr) != nil || fr.Method == "" {
-				continue // replies to server requests are ignored
+			if json.Unmarshal(data, &fr) != nil {
+				continue
 			}
-			s.mu.Lock()
-			s.requests = append(s.requests, hermes.Frame{
+			isAnswer := fr.Method == "" && len(fr.ID) > 0 && string(fr.ID) != "null"
+			if fr.Method == "" && !isAnswer {
+				continue
+			}
+			f := hermes.Frame{
 				Method: fr.Method, ID: fr.ID, Params: fr.Params,
 				Raw: append(json.RawMessage(nil), data...),
-			})
+			}
+			s.mu.Lock()
+			if isAnswer {
+				s.answers = append(s.answers, f)
+			} else {
+				s.requests = append(s.requests, f)
+			}
 			s.mu.Unlock()
 			select {
 			case reqs <- fr:
@@ -353,6 +378,18 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 		case req = <-reqs:
 		case <-ctx.Done():
 			return
+		}
+		if req.Method == "" {
+			// An answer to a server request: never replied to. It advances
+			// the script only when it is the recorded answer due next.
+			if pos < len(sc.steps) && sc.steps[pos].method == "" && sc.steps[pos].id == idKey(req.ID) {
+				st := sc.steps[pos]
+				pos++
+				if !c.send(st.t, st.after, "", nil) {
+					return
+				}
+			}
+			continue
 		}
 		if pos < len(sc.steps) && sc.steps[pos].method == req.Method {
 			st := sc.steps[pos]

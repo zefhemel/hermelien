@@ -276,3 +276,81 @@ func TestFakeSpeedSpacesFrames(t *testing.T) {
 		t.Fatalf("stream took %v, want it spaced by Speed", el)
 	}
 }
+
+// A synthetic recording with a server→client request (a batch clarify): the
+// frames recorded after the client's answer wait for that answer.
+const srqRecording = `{"dir":"in","t_ms":0,"conn":1,"frame":{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{}}}}
+{"dir":"out","t_ms":1,"conn":1,"frame":{"jsonrpc":"2.0","id":1,"method":"prompt.submit","params":{"session_id":"s1","text":"ask me","submission_id":"x"}}}
+{"dir":"in","t_ms":2,"conn":1,"frame":{"jsonrpc":"2.0","id":1,"result":{"admission_id":"a1","status":"queued"}}}
+{"dir":"in","t_ms":3,"conn":1,"frame":{"jsonrpc":"2.0","method":"event","params":{"type":"message.start","session_id":"s1","seq":1,"payload":{}}}}
+{"dir":"in","t_ms":4,"conn":1,"frame":{"jsonrpc":"2.0","id":"srq-0123456789ab","method":"clarify","params":{"session_id":"s1","questions":[{"qid":"q0","question":"Pick a colour","choices":["red","green"],"multi_select":false}]}}}
+{"dir":"out","t_ms":5,"conn":1,"frame":{"jsonrpc":"2.0","id":"srq-0123456789ab","result":{"answers":{"q0":"red"}}}}
+{"dir":"in","t_ms":6,"conn":1,"frame":{"jsonrpc":"2.0","method":"event","params":{"type":"request.cancel","session_id":"s1","seq":2,"payload":{"id":"srq-0123456789ab","method":"clarify","reason":"resolved"}}}}
+{"dir":"in","t_ms":7,"conn":1,"frame":{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"s1","seq":3,"payload":{"text":"You picked red."}}}}
+`
+
+func TestReplaysServerRequestAndAcceptsResponse(t *testing.T) {
+	path := t.TempDir() + "/srq.jsonl"
+	if err := os.WriteFile(path, []byte(srqRecording), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := New(path)
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c := dial(t, ctx, s)
+	if ready := <-c.Notifications(); ready.Type != "gateway.ready" {
+		t.Fatalf("first notification = %q", ready.Type)
+	}
+	if err := c.Call(ctx, "prompt.submit", map[string]any{"session_id": "s1", "text": "ask me", "submission_id": "y"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if start := <-c.Notifications(); start.Type != "message.start" {
+		t.Fatalf("got %q, want message.start", start.Type)
+	}
+
+	var req hermes.Frame
+	select {
+	case req = <-c.ServerRequests():
+	case <-ctx.Done():
+		t.Fatal("no server request replayed")
+	}
+	if req.Method != "clarify" || idKey(req.ID) != "s:srq-0123456789ab" || req.SessionID != "s1" {
+		t.Fatalf("server request = %s %s %s", req.Method, req.ID, req.SessionID)
+	}
+
+	// Nothing after the answer is sent before the client answers.
+	select {
+	case f := <-c.Notifications():
+		t.Fatalf("got %q before answering the server request", f.Type)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// A response to an unknown id is accepted silently and does not advance the script.
+	if err := c.Reply(json.RawMessage(`"srq-ffffffffffff"`), map[string]any{"answers": map[string]any{}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case f := <-c.Notifications():
+		t.Fatalf("got %q after answering an unknown request", f.Type)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	if err := c.Reply(req.ID, map[string]any{"answers": map[string]any{"q0": "red"}}); err != nil {
+		t.Fatal(err)
+	}
+	frames := collectUntil(t, ctx, c, "message.complete")
+	if frames[0].Type != "request.cancel" {
+		t.Fatalf("after the answer got %q, want request.cancel first", frames[0].Type)
+	}
+
+	resps := s.Responses()
+	if len(resps) != 2 || idKey(resps[1].ID) != "s:srq-0123456789ab" || !strings.Contains(string(resps[1].Raw), `"red"`) {
+		t.Fatalf("Responses() = %+v", resps)
+	}
+	for _, r := range s.Requests() {
+		if r.Method == "" {
+			t.Fatalf("a response was listed as a request: %s", r.Raw)
+		}
+	}
+}

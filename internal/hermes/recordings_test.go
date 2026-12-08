@@ -3,6 +3,7 @@ package hermes
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -134,4 +135,174 @@ func TestRecordingsCoverM1(t *testing.T) {
 	if !answered {
 		t.Error("replay.jsonl has no session.events.since response with events")
 	}
+}
+
+// TestRecordingsCoverM2 checks the M2 recordings (approvals, questions,
+// subagents, background processes) show what later tasks replay. It skips
+// when any of them is missing.
+func TestRecordingsCoverM2(t *testing.T) {
+	names := []string{"approval", "clarify", "clarify-batch", "subagent", "process"}
+	recs := map[string][]recordedLine{}
+	for _, name := range names {
+		recs[name] = loadRecording(t, "testdata/recordings/"+name+".jsonl")
+	}
+
+	// answers pairs each client request with the gateway's response to it.
+	type answer struct {
+		method string
+		result json.RawMessage
+	}
+	answers := func(name string) []answer {
+		sent := map[string]string{} // conn/id → method
+		var out []answer
+		for _, l := range recs[name] {
+			f := decodeFrame(t, l)
+			key := fmt.Sprintf("%d/%s", l.Conn, f.ID)
+			switch {
+			case l.Dir == "out" && f.Method != "":
+				sent[key] = f.Method
+			case l.Dir == "in" && f.Method == "" && sent[key] != "":
+				out = append(out, answer{method: sent[key], result: f.Result})
+			}
+		}
+		return out
+	}
+	events := func(name string) map[string][]json.RawMessage {
+		out := map[string][]json.RawMessage{}
+		for _, l := range recs[name] {
+			if f := decodeFrame(t, l); l.Dir == "in" && f.Method == "event" {
+				out[f.Params.Type] = append(out[f.Params.Type], f.Params.Payload)
+			}
+		}
+		return out
+	}
+	sentParams := func(name, method string) []string {
+		var out []string
+		for _, l := range recs[name] {
+			if f := decodeFrame(t, l); l.Dir == "out" && f.Method == method {
+				var raw struct {
+					Params json.RawMessage `json:"params"`
+				}
+				_ = json.Unmarshal(l.Frame, &raw)
+				out = append(out, string(raw.Params))
+			}
+		}
+		return out
+	}
+	statuses := func(name, method string) []string {
+		var out []string
+		for _, a := range answers(name) {
+			if a.method == method {
+				var r struct {
+					Status string `json:"status"`
+				}
+				_ = json.Unmarshal(a.result, &r)
+				out = append(out, r.Status)
+			}
+		}
+		return out
+	}
+
+	// approval: one card, answered once ("resolved"), then again ("already_resolved"), settled; never "always".
+	ev := events("approval")
+	if len(ev["approval.request"]) != 1 || len(ev["approval.settled"]) != 1 {
+		t.Errorf("approval.jsonl: %d approval.request, %d approval.settled; want 1 each", len(ev["approval.request"]), len(ev["approval.settled"]))
+	} else {
+		var p struct {
+			PromptID string   `json:"prompt_id"`
+			Command  string   `json:"command"`
+			Choices  []string `json:"choices"`
+		}
+		_ = json.Unmarshal(ev["approval.request"][0], &p)
+		if p.PromptID == "" || !strings.Contains(p.Command, "hermelien-approval-probe") || len(p.Choices) < 2 {
+			t.Errorf("approval.request payload = %+v", p)
+		}
+	}
+	for _, params := range sentParams("approval", "approval.respond") {
+		if strings.Contains(params, `"always"`) {
+			t.Errorf("approval.jsonl answered always: %s", params)
+		}
+	}
+	if got := strings.Join(statuses("approval", "approval.respond"), ","); got != "resolved,already_resolved" {
+		t.Errorf("approval.respond statuses = %q, want resolved,already_resolved", got)
+	}
+
+	// clarify: two per-question controls, answered with clarify.respond; the multi-select answer is a JSON array string.
+	ev = events("clarify")
+	if len(ev["clarify.request"]) != 2 || len(ev["clarify.settled"]) != 2 {
+		t.Errorf("clarify.jsonl: %d clarify.request, %d clarify.settled; want 2 each", len(ev["clarify.request"]), len(ev["clarify.settled"]))
+	}
+	responds := sentParams("clarify", "clarify.respond")
+	if len(responds) != 2 || !strings.Contains(responds[1], `"answer":"[\"apple\",\"plum\"]"`) {
+		t.Errorf("clarify.respond params = %v", responds)
+	}
+
+	// clarify-batch: one "clarify" server request with two questions, locked one by one, then request.cancel.
+	var srq int
+	for _, l := range recs["clarify-batch"] {
+		if f := decodeFrame(t, l); l.Dir == "in" && f.Method == "clarify" && strings.HasPrefix(idString(f.ID), "srq-") {
+			srq++
+		}
+	}
+	if srq != 1 {
+		t.Errorf("clarify-batch.jsonl: %d clarify server requests, want 1", srq)
+	}
+	if got := strings.Join(statuses("clarify-batch", "clarify.lock"), ","); got != "ok,ok" {
+		t.Errorf("clarify.lock statuses = %q, want ok,ok", got)
+	}
+	if len(events("clarify-batch")["request.cancel"]) != 1 {
+		t.Error("clarify-batch.jsonl has no request.cancel")
+	}
+
+	// subagent: subagent.* events and a subagent.list naming a running subagent.
+	ev = events("subagent")
+	if len(ev["subagent.start"]) == 0 || len(ev["subagent.complete"]) == 0 {
+		t.Errorf("subagent.jsonl: %d subagent.start, %d subagent.complete", len(ev["subagent.start"]), len(ev["subagent.complete"]))
+	}
+	running := false
+	for _, a := range answers("subagent") {
+		var r struct {
+			Subagents []struct {
+				SubagentID string `json:"subagent_id"`
+				Status     string `json:"status"`
+			} `json:"subagents"`
+		}
+		if a.method == "subagent.list" && json.Unmarshal(a.result, &r) == nil {
+			for _, s := range r.Subagents {
+				running = running || (s.SubagentID != "" && s.Status == "running")
+			}
+		}
+	}
+	if !running {
+		t.Error("subagent.jsonl has no subagent.list with a running subagent")
+	}
+
+	// process: process.list while running and after it exited; the wake-up turn is process_complete.
+	var procStatuses []string
+	for _, a := range answers("process") {
+		var r struct {
+			Processes []struct {
+				Status string `json:"status"`
+			} `json:"processes"`
+		}
+		if a.method == "process.list" && json.Unmarshal(a.result, &r) == nil && len(r.Processes) > 0 {
+			procStatuses = append(procStatuses, r.Processes[0].Status)
+		}
+	}
+	if got := strings.Join(procStatuses, ","); got != "running,exited" {
+		t.Errorf("process.list statuses = %q, want running,exited", got)
+	}
+	woke := false
+	for _, p := range events("process")["message.start"] {
+		woke = woke || strings.Contains(string(p), `"process_complete"`)
+	}
+	if !woke {
+		t.Error("process.jsonl has no process_complete wake-up turn")
+	}
+}
+
+func idString(id json.RawMessage) string {
+	var s string
+	_ = json.Unmarshal(id, &s)
+	return s
 }
