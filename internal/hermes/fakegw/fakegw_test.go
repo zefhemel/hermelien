@@ -354,3 +354,78 @@ func TestReplaysServerRequestAndAcceptsResponse(t *testing.T) {
 		}
 	}
 }
+
+// replayAsHermelien drives a recording the way Hermelien's adapter does:
+// announce, list, resume, submit, then answer every approval/clarify control
+// exactly once, until message.complete. A recording with probe-only calls
+// (a mode switch before the submit, a second answer in the middle of the
+// turn) stalls here, and later tasks could not replay it.
+func replayAsHermelien(t *testing.T, path string, answer func(f hermes.Frame) (string, map[string]any)) []hermes.Frame {
+	t.Helper()
+	s := New(rectest.Path(t, path))
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c := dial(t, ctx, s)
+	for _, m := range []string{"client.capabilities", "session.list", "session.resume", "prompt.submit"} {
+		if err := c.Call(ctx, m, map[string]any{}, nil); err != nil {
+			t.Fatalf("%s: %v", m, err)
+		}
+	}
+	var got []hermes.Frame
+	for {
+		select {
+		case f := <-c.Notifications():
+			got = append(got, f)
+			if method, params := answer(f); method != "" {
+				if err := c.Call(ctx, method, params, nil); err != nil {
+					t.Fatalf("%s: %v", method, err)
+				}
+			}
+			if f.Type == "message.complete" {
+				return got
+			}
+		case <-ctx.Done():
+			var types []string
+			for _, f := range got {
+				types = append(types, f.Type)
+			}
+			t.Fatalf("%s stalled before message.complete; got %v", path, types)
+		}
+	}
+}
+
+func TestApprovalRecordingReplaysForOneAnswer(t *testing.T) {
+	var cards int
+	got := replayAsHermelien(t, "../testdata/recordings/approval.jsonl", func(f hermes.Frame) (string, map[string]any) {
+		if f.Type != "approval.request" {
+			return "", nil
+		}
+		cards++
+		return "approval.respond", map[string]any{"choice": "once"}
+	})
+	if cards != 1 {
+		t.Fatalf("approval cards = %d, want 1", cards)
+	}
+	var settled bool
+	for _, f := range got {
+		settled = settled || f.Type == "approval.settled"
+	}
+	if !settled {
+		t.Fatal("no approval.settled before message.complete")
+	}
+}
+
+func TestClarifyRecordingReplaysForOneAnswerEach(t *testing.T) {
+	var questions int
+	replayAsHermelien(t, "../testdata/recordings/clarify.jsonl", func(f hermes.Frame) (string, map[string]any) {
+		if f.Type != "clarify.request" {
+			return "", nil
+		}
+		questions++
+		return "clarify.respond", map[string]any{"answer": "red"}
+	})
+	if questions != 2 {
+		t.Fatalf("questions = %d, want 2", questions)
+	}
+}

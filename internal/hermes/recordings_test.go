@@ -203,7 +203,7 @@ func TestRecordingsCoverM2(t *testing.T) {
 		return out
 	}
 
-	// approval: one card, answered once ("resolved"), then again ("already_resolved"), settled; never "always".
+	// approval: one card, answered once ("resolved"), settled; never "always".
 	ev := events("approval")
 	if len(ev["approval.request"]) != 1 || len(ev["approval.settled"]) != 1 {
 		t.Errorf("approval.jsonl: %d approval.request, %d approval.settled; want 1 each", len(ev["approval.request"]), len(ev["approval.settled"]))
@@ -223,8 +223,24 @@ func TestRecordingsCoverM2(t *testing.T) {
 			t.Errorf("approval.jsonl answered always: %s", params)
 		}
 	}
-	if got := strings.Join(statuses("approval", "approval.respond"), ","); got != "resolved,already_resolved" {
-		t.Errorf("approval.respond statuses = %q, want resolved,already_resolved", got)
+	if got := statuses("approval", "approval.respond"); len(got) == 0 || got[0] != "resolved" {
+		t.Errorf("approval.respond statuses = %q, want resolved first", got)
+	}
+	// Replayable by an adapter that resumes, submits and answers once: the
+	// client's calls up to message.complete are exactly these (no mode switch,
+	// no second answer in the middle of the turn).
+	var calls []string
+	for _, l := range recs["approval"] {
+		f := decodeFrame(t, l)
+		if l.Dir == "in" && f.Method == "event" && f.Params.Type == "message.complete" {
+			break
+		}
+		if l.Dir == "out" && f.Method != "" {
+			calls = append(calls, f.Method)
+		}
+	}
+	if got := strings.Join(calls, ","); got != "client.capabilities,session.list,session.resume,prompt.submit,approval.respond" {
+		t.Errorf("approval.jsonl calls before message.complete = %s", got)
 	}
 
 	// clarify: two per-question controls, answered with clarify.respond; the multi-select answer is a JSON array string.

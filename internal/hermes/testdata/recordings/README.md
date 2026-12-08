@@ -22,7 +22,9 @@ done
 The M2 scripts (`approval` … `process`) wait until the Bot Chat is idle,
 answer approvals with "once" (never "always"), and switch the profile to
 `/approvals manual` for the `approval` recording only, restoring
-`/approvals smart` afterwards.
+`/approvals smart` afterwards. The mode switch runs on unrecorded side
+connections so the recording replays for a client that only resumes, submits
+and answers.
 
 The translator's golden files (`internal/translate/testdata/golden/`) are
 derived from these recordings; after re-recording, regenerate them with

@@ -222,6 +222,9 @@ type probe struct {
 	m2           bool
 	secondAnswer bool
 	lastSeen     int64 // since: watermark
+	// unrecorded: connect dials without recording (side connections for
+	// probe-only calls that a replaying adapter would never make).
+	unrecorded bool
 }
 
 // session is the Bot Chat as seen on one connection. On the session-authority
@@ -241,8 +244,12 @@ func (p *probe) connect(ctx context.Context) (*hermes.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	p.nconn++
-	c, err := hermes.Dial(ctx, ar, hermes.WithRecorder(p.rec.forConn(p.nconn)))
+	var opts []hermes.DialOption
+	if !p.unrecorded {
+		p.nconn++
+		opts = append(opts, hermes.WithRecorder(p.rec.forConn(p.nconn)))
+	}
+	c, err := hermes.Dial(ctx, ar, opts...)
 	if err != nil {
 		return nil, err
 	}

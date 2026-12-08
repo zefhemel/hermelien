@@ -168,28 +168,32 @@ type controlPayload struct {
 // approval records an approval card. With manual set it switches the profile
 // to /approvals manual first and back to /approvals smart afterwards (even on
 // failure); without it (approval-smart) it shows what smart mode alone does.
+//
+// The recorded connection must replay for an adapter that only resumes,
+// submits and answers once: the mode switch runs on unrecorded side
+// connections, and the -second-answer repeat is sent after the turn completed
+// (a repeat in the middle of the turn would hold the rest of the turn back on
+// replay until a second answer arrived).
 func (p *probe) approval(ctx context.Context, manual bool) error {
-	c, s, err := p.openM2(ctx)
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	log.Printf("approvals.mode before: %q", p.approvalMode(ctx, s))
 	if manual {
-		if err := p.slash(ctx, s, "/approvals manual"); err != nil {
+		if err := p.setApprovalMode(ctx, "manual"); err != nil {
 			return err
 		}
 		defer func() {
 			rctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
-			if err := p.slash(rctx, s, "/approvals smart"); err != nil {
+			if err := p.setApprovalMode(rctx, "smart"); err != nil {
 				log.Printf("RESTORE FAILED, run /approvals smart by hand: %v", err)
 			}
-			drain(rctx, c, 1500*time.Millisecond, nil)
-			log.Printf("approvals.mode after: %q", p.approvalMode(rctx, s))
 		}()
 	}
+	c, s, err := p.openM2(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
 	cards := 0
+	var answered []map[string]any
 	reply, err := p.runTurn(ctx, s, approvalProbePrompt, nil, turnHandler{
 		event: func(f hermes.Frame) {
 			if f.Type != "approval.request" || f.SessionID != s.id {
@@ -206,10 +210,7 @@ func (p *probe) approval(ctx context.Context, manual bool) error {
 			log.Printf("approval.request choices=%v; answering %s", pl.Choices, choice)
 			out, err := p.call(ctx, c, "approval.respond", params)
 			log.Printf("approval.respond: %s %v", out, err)
-			if p.secondAnswer {
-				out, err := p.call(ctx, c, "approval.respond", params)
-				log.Printf("approval.respond (second): %s %v", out, err)
-			}
+			answered = append(answered, params)
 		},
 	})
 	if err != nil {
@@ -217,6 +218,33 @@ func (p *probe) approval(ctx context.Context, manual bool) error {
 	}
 	log.Printf("approval cards: %d; reply: %.160q", cards, reply)
 	drain(ctx, c, 3*time.Second, nil)
+	if p.secondAnswer {
+		for _, params := range answered {
+			out, err := p.call(ctx, c, "approval.respond", params)
+			log.Printf("approval.respond (second, after the turn): %s %v", out, err)
+		}
+		drain(ctx, c, 1500*time.Millisecond, nil)
+	}
+	return nil
+}
+
+// setApprovalMode runs /approvals <mode> on the Bot Chat over an unrecorded
+// side connection (once the Bot Chat is idle) and logs approvals.mode
+// before and after.
+func (p *probe) setApprovalMode(ctx context.Context, mode string) error {
+	p.unrecorded = true
+	defer func() { p.unrecorded = false }()
+	c, s, err := p.openM2(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	log.Printf("approvals.mode before /approvals %s: %q", mode, p.approvalMode(ctx, s))
+	if err := p.slash(ctx, s, "/approvals "+mode); err != nil {
+		return err
+	}
+	drain(ctx, c, 1500*time.Millisecond, nil)
+	log.Printf("approvals.mode after /approvals %s: %q", mode, p.approvalMode(ctx, s))
 	return nil
 }
 
