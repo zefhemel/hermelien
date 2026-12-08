@@ -27,7 +27,7 @@
 //   i2p       input-to-paint latency of a send (tap on the send button, or
 //             Enter in the composer): event time to the frame after it.
 
-export type SampleKind = "vv" | "gap" | "scrollY" | "jump" | "shift" | "longtask" | "frame" | "i2p" | "mv";
+export type SampleKind = "vv" | "gap" | "scrollY" | "jump" | "shift" | "longtask" | "frame" | "i2p" | "mv" | "dbg";
 
 export interface Sample {
   k: SampleKind;
@@ -187,6 +187,32 @@ export function startQA(opts: QAOptions): QAHandle {
 
   // ---- visualViewport ------------------------------------------------------
   const vv = window.visualViewport;
+  // Diagnostics (k "dbg", ignored by the summary): the whole geometry at a
+  // viewport change, for reading failures without a Web Inspector.
+  const recordGeometry = (why: string) => {
+    const app = document.getElementById("app");
+    const composer = document.querySelector("[data-composer]");
+    const r = (el: Element | null) => {
+      if (!el) return null;
+      const b = el.getBoundingClientRect();
+      return [round(b.top), round(b.bottom)];
+    };
+    record("dbg", 0, {
+      why,
+      innerH: window.innerHeight,
+      clientH: document.documentElement.clientHeight,
+      vvH: vv ? round(vv.height) : null,
+      vvTop: vv ? round(vv.offsetTop) : null,
+      vvPageTop: vv ? round(vv.pageTop) : null,
+      scrollY: window.scrollY,
+      app: r(app),
+      composer: r(composer),
+      vvh: app?.style.getPropertyValue("--vvh"),
+      vvTopVar: app?.style.getPropertyValue("--vv-top"),
+      kb: app?.dataset.kb ?? null,
+      focus: document.activeElement?.tagName ?? null,
+    });
+  };
   let lastVV = { h: -1, top: -1 };
   const onVV = () => {
     if (!vv) return;
@@ -195,6 +221,7 @@ export function startQA(opts: QAOptions): QAHandle {
     if (h === lastVV.h && top === lastVV.top) return;
     lastVV = { h, top };
     record("vv", h, { top });
+    recordGeometry("vv");
   };
   if (vv) {
     on(vv, "resize", onVV);
@@ -311,6 +338,7 @@ export function startQA(opts: QAOptions): QAHandle {
     if (lastGap === null || Math.abs(gap - lastGap) >= GAP_EPSILON_PX) {
       lastGap = gap;
       record("gap", gap);
+      recordGeometry("gap");
     }
   };
 
@@ -374,18 +402,26 @@ export function startQA(opts: QAOptions): QAHandle {
     wasAtBottom = atBottom;
   };
 
+  const afterPaint = () => {
+    if (stopped || document.visibilityState !== "visible") return;
+    const y = window.scrollY;
+    if (y !== lastScrollY) {
+      lastScrollY = y;
+      record("scrollY", y);
+    }
+    checkGap();
+    checkJump();
+  };
+
   const frame = (ts: number) => {
     if (stopped) return;
     if (document.visibilityState === "visible") {
       if (lastFrame > 0 && ts - lastFrame > FRAME_GAP_MS) record("frame", ts - lastFrame);
       lastFrame = ts;
-      const y = window.scrollY;
-      if (y !== lastScrollY) {
-        lastScrollY = y;
-        record("scrollY", y);
-      }
-      checkGap();
-      checkJump();
+      // Check what was painted: after this frame's ResizeObserver callbacks
+      // and layout effects (which restore the list's scroll position), not
+      // the half-done state an rAF callback sees mid-frame.
+      setTimeout(afterPaint, 0);
     } else {
       lastFrame = 0;
     }
@@ -393,6 +429,8 @@ export function startQA(opts: QAOptions): QAHandle {
   };
   raf = requestAnimationFrame(frame);
   cleanups.push(() => cancelAnimationFrame(raf));
+  on(document, "focusin", (() => recordGeometry("focusin")) as EventListener);
+  on(document, "focusout", (() => recordGeometry("focusout")) as EventListener);
   on(document, "visibilitychange", (() => {
     lastFrame = 0;
     if (document.visibilityState === "hidden") void flush();
