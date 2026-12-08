@@ -16,7 +16,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-const look = { title: "Hermie", color: "hsl(270 68% 58%)", avatar: "" };
+const look = { title: "Hermie", color: "hsl(270 68% 58%)", avatar: "", shape: "" };
 
 describe("Header", () => {
   it("shows the bot's name and a live face with its mood", () => {
@@ -52,7 +52,7 @@ describe("Header", () => {
 describe("look", () => {
   it("prefers the title, then the profile name", () => {
     const a = { id: "default", name: "default", title: "", avatar: "", status: "", unread: 0 };
-    expect(lookOf({ ...a, title: "Hermie", color: "#8b5cf6" })).toEqual({ title: "Hermie", color: "#8b5cf6", avatar: "" });
+    expect(lookOf({ ...a, title: "Hermie", color: "#8b5cf6" })).toEqual({ title: "Hermie", color: "#8b5cf6", avatar: "", shape: "" });
     expect(lookOf(a).title).toBe("default");
     expect(lookOf(undefined).title).toBe("Hermes");
   });

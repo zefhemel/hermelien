@@ -40,6 +40,8 @@ type hub struct {
 	agentMsgs map[string]int
 	// sends tracks user sends by clientId (idempotency).
 	sends map[string]*sendState
+	// statuses is each agent's latest journaled status line.
+	statuses map[string]string
 }
 
 type streamState struct {
@@ -71,7 +73,15 @@ func newHub(j *journal.Journal, log *slog.Logger) *hub {
 		msgTimes:  map[string]time.Time{},
 		agentMsgs: map[string]int{},
 		sends:     map[string]*sendState{},
+		statuses:  map[string]string{},
 	}
+}
+
+// status is an agent's latest status line.
+func (h *hub) status(agentID string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.statuses[agentID]
 }
 
 // load indexes the journal's messages (send idempotency, history paging).
@@ -127,11 +137,17 @@ func (h *hub) appendLocked(events ...protocol.Event) ([]protocol.Event, error) {
 		return nil, err
 	}
 	for _, e := range out {
-		if e.Type != protocol.TypeMessageUpserted {
+		v, err := e.Decode()
+		if err != nil {
 			continue
 		}
-		if v, err := e.Decode(); err == nil {
-			h.indexMessage(v.(protocol.Message))
+		switch d := v.(type) {
+		case protocol.Message:
+			h.indexMessage(d)
+		case protocol.Status:
+			h.statuses[e.AgentID] = d.Status
+		case protocol.Agent:
+			h.statuses[e.AgentID] = d.Status
 		}
 	}
 	frame := protocol.EventsFrame{Events: out, Cursor: out[len(out)-1].Seq}

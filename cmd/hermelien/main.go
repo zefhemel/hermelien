@@ -109,6 +109,10 @@ func run() error {
 			extra = append(extra, o)
 		}
 	}
+	var bots server.BotEditor
+	if *hermesMode == "" {
+		bots = botEditor{hermes.Bots{HermesBin: *hermesBin}}
+	}
 	avatars := map[string]server.Avatar{}
 	if avatar.Data != nil {
 		avatars[agentID] = avatar
@@ -120,6 +124,7 @@ func run() error {
 		QA:             *qa,
 		AgentInfo:      map[string]protocol.Agent{agentID: info},
 		AgentAvatars:   avatars,
+		Bots:           bots,
 		OriginPatterns: extra,
 		Logger:         log,
 	}, map[string]server.AgentPort{agentID: agent}, j)
@@ -192,7 +197,7 @@ func setupAgent(ctx context.Context, log *slog.Logger, hermesBin string, info pr
 	if self == nil {
 		return info, avatar
 	}
-	info.Name, info.Title, info.Color = self.Name, self.Title, self.Color
+	info.Name, info.Title, info.Color, info.Shape = self.Name, self.Title, self.Color, self.Shape
 	avatar = server.Avatar{Data: self.Avatar, MIME: self.AvatarMIME}
 	if info.Name == "" {
 		info.Name = info.ID
@@ -207,6 +212,24 @@ func setupAgent(ctx context.Context, log *slog.Logger, hermesBin string, info pr
 		}
 	}
 	return info, avatar
+}
+
+// botEditor edits bot settings through Hermes and reads the header look the
+// same way setupAgent does.
+type botEditor struct{ hermes.Bots }
+
+func (b botEditor) Look(ctx context.Context, agentID string) (protocol.Agent, server.Avatar, error) {
+	profiles, err := hermes.ListProfiles(ctx, b.HermesBin)
+	if err != nil {
+		return protocol.Agent{}, server.Avatar{}, err
+	}
+	for _, p := range profiles {
+		if p.ID == agentID {
+			a := protocol.Agent{ID: agentID, Name: p.Name, Title: p.Title, Color: p.Color, Shape: p.Shape}
+			return a, server.Avatar{Data: p.Avatar, MIME: p.AvatarMIME}, nil
+		}
+	}
+	return protocol.Agent{}, server.Avatar{}, fmt.Errorf("no hermes profile %q", agentID)
 }
 
 func compactLoop(ctx context.Context, log *slog.Logger, j *journal.Journal) {

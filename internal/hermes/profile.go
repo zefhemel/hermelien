@@ -30,6 +30,7 @@ type AgentInfo struct {
 	Title       string // ui_meta.hermes-bots.title, if any
 	Description string
 	Color       string // ui_meta.hermes-bots.color, if it is a plain CSS color
+	Shape       string // ui_meta.hermes-bots.shape, if it is one of Shapes
 	// Avatar is the profile's picture (profiles.get_asset), nil when it has
 	// none or only a raster of its drawn face (see IsFaceRaster).
 	Avatar     []byte
@@ -153,10 +154,14 @@ func ListProfilesVia(ctx context.Context, c *Conn) ([]AgentInfo, error) {
 			var meta struct {
 				Title string `json:"title"`
 				Color string `json:"color"`
+				Shape string `json:"shape"`
 			}
 			_ = json.Unmarshal(raw, &meta)
 			info.Title = meta.Title
 			info.Color = plainColor(meta.Color)
+			if knownShape(meta.Shape) {
+				info.Shape = meta.Shape
+			}
 		}
 		rs = append(rs, ranked{info, p.IsDefault})
 	}
