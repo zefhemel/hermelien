@@ -144,3 +144,30 @@ func TestMetricsRejectsBadSamples(t *testing.T) {
 		t.Fatalf("status %d", res.StatusCode)
 	}
 }
+
+func TestDebugMetricsOnlyInQA(t *testing.T) {
+	_, hs := staticServer(t)
+	res, _ := get(t, hs.URL+"/debug/metrics", "")
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("non-QA /debug/metrics: status %d", res.StatusCode)
+	}
+	qa := httptest.NewServer(New(Config{Static: os.DirFS(t.TempDir()), QA: true}, nil, openJournal(t)))
+	defer qa.Close()
+	post, err := http.Post(qa.URL+"/debug/metrics", "application/json",
+		strings.NewReader(`{"scenario":"s1","ua":"x","standalone":false,"samples":[{"k":"gap","v":0}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	post.Body.Close()
+	if post.StatusCode/100 != 2 {
+		t.Fatalf("POST status %d", post.StatusCode)
+	}
+	res, body := get(t, qa.URL+"/debug/metrics?scenario=s1", "")
+	if res.StatusCode != 200 || !strings.Contains(body, `"s1"`) {
+		t.Fatalf("GET status %d body %q", res.StatusCode, body)
+	}
+	_, body = get(t, qa.URL+"/debug/metrics?scenario=other", "")
+	if strings.Contains(body, `"s1"`) {
+		t.Fatalf("scenario filter ignored: %q", body)
+	}
+}
