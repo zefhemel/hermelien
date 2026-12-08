@@ -281,14 +281,20 @@ export function startQA(opts: QAOptions): QAHandle {
   );
 
   // ---- input-to-paint on sends ---------------------------------------------
+  // When the app's submit handler (the send) finished: a window listener
+  // in the bubble phase runs after the form's own.
+  let submitted = 0;
+  on(window, "submit", (() => { submitted = now(); }) as EventListener);
   const measurePaint = (start: number, input: string) => {
-    // Breakdown for diagnosis: q = event queued before dispatch, raf = the
-    // frame callback, after the handlers ran.
+    // Breakdown for diagnosis: q = event queued before dispatch, h = the
+    // send handler done (tap only), raf = the frame callback.
     const q = round(now() - start);
+    submitted = 0;
     requestAnimationFrame(() => {
       const raf = round(now() - start);
+      const h = submitted ? round(submitted - start) : null;
       // The frame is being produced; the task after it runs once it painted.
-      setTimeout(() => record("i2p", now() - start, { input, q, raf }), 0);
+      setTimeout(() => record("i2p", now() - start, { input, q, h, raf }), 0);
     });
   };
   on(
