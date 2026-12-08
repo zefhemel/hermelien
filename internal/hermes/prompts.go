@@ -171,13 +171,13 @@ func (a *Agent) Answer(ctx context.Context, ans Answer) (AnswerResult, error) {
 
 	switch ans.Kind {
 	case PromptApproval:
-		res, err := sessionCall[approvalRespondParams, promptResponseResult](ctx, a, noWait, "approval.respond", func(sid string) approvalRespondParams {
+		res, err := sessionCall[promptResponseResult](ctx, a, noWait, "approval.respond", func(sid string) approvalRespondParams {
 			return approvalRespondParams{SessionID: sid, ExecutionGeneration: ans.Generation, PromptID: ans.PromptID, Choice: ans.Choice}
 		})
 		return controlResult("approval.respond", res, err)
 	case PromptClarify:
 		qa := ans.Answers[0]
-		res, err := sessionCall[clarifyRespondParams, promptResponseResult](ctx, a, noWait, "clarify.respond", func(sid string) clarifyRespondParams {
+		res, err := sessionCall[promptResponseResult](ctx, a, noWait, "clarify.respond", func(sid string) clarifyRespondParams {
 			return clarifyRespondParams{
 				SessionID: sid, ExecutionGeneration: ans.Generation, PromptID: ans.PromptID,
 				Answer: EncodeClarifyAnswer(qa, a.isMulti(ans.PromptID, qa)),

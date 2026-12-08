@@ -176,3 +176,20 @@ func TestConnCallFailsWhenClosed(t *testing.T) {
 	for range c.Notifications() {
 	}
 }
+
+func TestRPCErrorLegacyCode(t *testing.T) {
+	cases := []struct {
+		e    *RPCError
+		want bool
+	}{
+		{nil, false},
+		{&RPCError{Code: 4001}, true},
+		{&RPCError{Code: 4001, Reason: "not_found"}, false},
+		{&RPCError{Code: 4044}, false},
+	}
+	for _, tc := range cases {
+		if got := tc.e.legacyCode(4001); got != tc.want {
+			t.Errorf("%+v.legacyCode(4001) = %v, want %v", tc.e, got, tc.want)
+		}
+	}
+}

@@ -96,7 +96,7 @@ type processListResult struct {
 // Subagents lists the Bot Chat's live subagents (subagent.list). With no
 // live turn the list is empty, not an error.
 func (a *Agent) Subagents(ctx context.Context) ([]Subagent, error) {
-	res, err := sessionCall[sessionOnlyParams, subagentListResult](ctx, a, noWait, "subagent.list", sessionOnly)
+	res, err := sessionCall[subagentListResult](ctx, a, noWait, "subagent.list", sessionOnly)
 	if noLiveTurn(err) {
 		return []Subagent{}, nil
 	}
@@ -116,14 +116,14 @@ func (a *Agent) Subagents(ctx context.Context) ([]Subagent, error) {
 // SubagentTail returns the end of a subagent's live transcript (≤16 KB);
 // "" when it is not available (yet, or any more).
 func (a *Agent) SubagentTail(ctx context.Context, id string) (string, error) {
-	res, err := sessionCall[subagentParams, subagentTailResult](ctx, a, noWait, "subagent.tail", subagent(id))
+	res, err := sessionCall[subagentTailResult](ctx, a, noWait, "subagent.tail", subagent(id))
 	return res.Text, err
 }
 
 // StopSubagent interrupts a subagent (subagent.interrupt). A subagent that
 // is already gone is not an error.
 func (a *Agent) StopSubagent(ctx context.Context, id string) error {
-	_, err := sessionCall[subagentParams, noResult](ctx, a, noWait, "subagent.interrupt", subagent(id))
+	_, err := sessionCall[noResult](ctx, a, noWait, "subagent.interrupt", subagent(id))
 	if noLiveTurn(err) {
 		return nil
 	}
@@ -133,7 +133,7 @@ func (a *Agent) StopSubagent(ctx context.Context, id string) error {
 // SteerSubagent queues text for a live subagent (subagent.steer). queued is
 // false when Hermes rejected it (the subagent no longer accepts steering).
 func (a *Agent) SteerSubagent(ctx context.Context, id, text string) (queued bool, err error) {
-	res, err := sessionCall[subagentSteerParams, statusResult](ctx, a, noWait, "subagent.steer", func(sid string) subagentSteerParams {
+	res, err := sessionCall[statusResult](ctx, a, noWait, "subagent.steer", func(sid string) subagentSteerParams {
 		return subagentSteerParams{SessionID: sid, SubagentID: id, Text: text}
 	})
 	if err != nil {
@@ -151,7 +151,7 @@ func (a *Agent) SteerSubagent(ctx context.Context, id, text string) (queued bool
 // Processes lists the Bot Chat's background processes (process.list),
 // running and recently exited.
 func (a *Agent) Processes(ctx context.Context) ([]Process, error) {
-	res, err := sessionCall[sessionOnlyParams, processListResult](ctx, a, noWait, "process.list", sessionOnly)
+	res, err := sessionCall[processListResult](ctx, a, noWait, "process.list", sessionOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +168,7 @@ func (a *Agent) Processes(ctx context.Context) ([]Process, error) {
 // StopProcess kills a background process (process.kill). A process that
 // has already exited or is unknown is not an error.
 func (a *Agent) StopProcess(ctx context.Context, id string) error {
-	res, err := sessionCall[processKillParams, processKillResult](ctx, a, noWait, "process.kill", func(sid string) processKillParams {
+	res, err := sessionCall[processKillResult](ctx, a, noWait, "process.kill", func(sid string) processKillParams {
 		return processKillParams{SessionID: sid, ProcessID: id}
 	})
 	if processGone(err) {
@@ -187,7 +187,7 @@ func (a *Agent) StopProcess(ctx context.Context, id string) error {
 // StopTurn interrupts the Bot Chat's running turn of the given generation
 // (session.interrupt). A turn that has already ended is not an error.
 func (a *Agent) StopTurn(ctx context.Context, generation int64) error {
-	_, err := sessionCall[sessionInterruptParams, noResult](ctx, a, noWait, "session.interrupt", func(sid string) sessionInterruptParams {
+	_, err := sessionCall[noResult](ctx, a, noWait, "session.interrupt", func(sid string) sessionInterruptParams {
 		return sessionInterruptParams{SessionID: sid, ExecutionGeneration: generation}
 	})
 	if asRPCError(err).HasReason("stale_generation") {
@@ -207,7 +207,7 @@ func subagent(id string) func(sid string) subagentParams {
 // legacy path's bare 4001 "session not found".
 func noLiveTurn(err error) bool {
 	e := asRPCError(err)
-	return e.HasReason("not_found", "stale_generation") || (e != nil && e.Reason == "" && e.Code == 4001)
+	return e.HasReason("not_found", "stale_generation") || e.legacyCode(4001)
 }
 
 // processGone reports whether a process.kill error says the session no
@@ -216,7 +216,7 @@ func noLiveTurn(err error) bool {
 // code 4044.
 func processGone(err error) bool {
 	e := asRPCError(err)
-	return e.HasReason("process_not_found") || (e != nil && e.Reason == "" && e.Code == 4044)
+	return e.HasReason("process_not_found") || e.legacyCode(4044)
 }
 
 // epochTime converts Unix seconds (with fraction) to UTC; 0 is the zero time.

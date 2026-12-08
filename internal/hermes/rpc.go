@@ -41,6 +41,12 @@ func (e *RPCError) HasReason(reasons ...string) bool {
 	return e != nil && e.Reason != "" && slices.Contains(reasons, e.Reason)
 }
 
+// legacyCode reports whether e is the legacy path's bare error code: no
+// reason, and Code == code. A nil e is not.
+func (e *RPCError) legacyCode(code int) bool {
+	return e != nil && e.Reason == "" && e.Code == code
+}
+
 // asRPCError is err's RPCError, or nil when err is not a gateway error answer.
 func asRPCError(err error) *RPCError {
 	var e *RPCError

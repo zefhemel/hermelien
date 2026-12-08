@@ -274,8 +274,7 @@ func (a *Agent) heartbeat(ctx context.Context, c *Conn, closeConn func()) {
 		pctx, cancel := context.WithTimeout(ctx, a.pingTimeout)
 		err := c.Call(pctx, "gateway.ping", nil, nil)
 		cancel()
-		var rpcErr *RPCError
-		if err != nil && ctx.Err() == nil && !errors.As(err, &rpcErr) {
+		if err != nil && ctx.Err() == nil && asRPCError(err) == nil {
 			a.log.Warn("hermes heartbeat failed; reconnecting", "err", err)
 			closeConn()
 			return
@@ -290,8 +289,7 @@ func (a *Agent) setup(ctx context.Context, c *Conn) error {
 		ServerRequests: true,
 		Client:         clientInfo{Name: "hermelien", Version: "0.1.0", Kind: "webapp"},
 	}, nil); err != nil {
-		var rpcErr *RPCError
-		if !errors.As(err, &rpcErr) {
+		if asRPCError(err) == nil {
 			return fmt.Errorf("client.capabilities: %w", err)
 		}
 		a.log.Warn("hermes client.capabilities refused", "err", err)
@@ -314,8 +312,7 @@ func (a *Agent) setup(ctx context.Context, c *Conn) error {
 	// resume as a reconnect.
 	if a.epoch != "" {
 		if err := a.replay(ctx, c, false); err != nil {
-			var rpcErr *RPCError
-			if !errors.As(err, &rpcErr) {
+			if asRPCError(err) == nil {
 				return err
 			}
 			a.log.Warn("hermes replay refused", "err", err)
@@ -521,7 +518,7 @@ func (*noResult) UnmarshalJSON([]byte) error { return nil }
 // sessionCall calls method with the params made for the Bot Chat's session
 // id, on a connection got by pol, and decodes its result. Errors are wrapped
 // as "method: …".
-func sessionCall[P, R any](ctx context.Context, a *Agent, pol callPolicy, method string, params func(sid string) P) (R, error) {
+func sessionCall[R, P any](ctx context.Context, a *Agent, pol callPolicy, method string, params func(sid string) P) (R, error) {
 	var prev *Conn
 	for {
 		var res R
@@ -581,7 +578,7 @@ func (a *Agent) Submit(ctx context.Context, text string, idempotencyKey string) 
 	if idempotencyKey == "" {
 		return SubmitResult{}, errors.New("hermes submit: idempotency key required")
 	}
-	res, err := sessionCall[promptSubmitParams, promptSubmitResult](ctx, a, retryNewConn, "prompt.submit", func(sid string) promptSubmitParams {
+	res, err := sessionCall[promptSubmitResult](ctx, a, retryNewConn, "prompt.submit", func(sid string) promptSubmitParams {
 		return promptSubmitParams{SessionID: sid, Text: text, SubmissionID: idempotencyKey, Queued: true}
 	})
 	if err != nil {

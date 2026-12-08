@@ -44,7 +44,7 @@ const (
 // CancelQueued removes a waiting message. It is idempotent, so like Submit it
 // retries on a new connection when the current one drops.
 func (a *Agent) CancelQueued(ctx context.Context, admissionID string) (QueueResult, error) {
-	_, err := sessionCall[queueControlParams, noResult](ctx, a, retryNewConn, "prompt.cancel", queueControl(admissionID))
+	_, err := sessionCall[noResult](ctx, a, retryNewConn, "prompt.cancel", queueControl(admissionID))
 	return queueOutcome(err)
 }
 
@@ -52,7 +52,7 @@ func (a *Agent) CancelQueued(ctx context.Context, admissionID string) (QueueResu
 // steer whose answer was lost with the connection may or may not have landed,
 // so it reports QueueUnavailable rather than risk a second send.
 func (a *Agent) SteerQueued(ctx context.Context, admissionID string) (QueueResult, error) {
-	_, err := sessionCall[queueControlParams, noResult](ctx, a, waitConn, "prompt.steer_queued", queueControl(admissionID))
+	_, err := sessionCall[noResult](ctx, a, waitConn, "prompt.steer_queued", queueControl(admissionID))
 	if errors.Is(err, ErrClosed) {
 		return QueueUnavailable, nil
 	}
