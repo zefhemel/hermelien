@@ -241,8 +241,11 @@ export function startQA(opts: QAOptions): QAHandle {
   // Momentum only follows a drag or a wheel; after a tap, motion is the
   // app's own (e.g. "jump to latest" jumping close and easing in).
   let dragged = false;
+  // A new touch starts a new gesture: a flick landing mid-fling (all its
+  // touch events between two frames) speeds the fling up, legitimately.
+  let newGesture = false;
   on(window, "wheel", (() => { dragged = true; user(); }) as EventListener, { passive: true, capture: true });
-  on(window, "touchstart", (() => { touching = true; dragged = false; user(); }) as EventListener, { passive: true, capture: true });
+  on(window, "touchstart", (() => { touching = true; dragged = false; newGesture = true; user(); }) as EventListener, { passive: true, capture: true });
   on(window, "touchmove", (() => { dragged = true; user(); }) as EventListener, { passive: true, capture: true });
   for (const type of ["touchend", "touchcancel"]) {
     on(window, type, (() => { touching = false; user(); }) as EventListener, { passive: true, capture: true });
@@ -380,6 +383,12 @@ export function startQA(opts: QAOptions): QAHandle {
     // fling cut short, or content skipping ahead. Motion is compared in
     // 4-frame windows because rAF and the compositor's scroll updates drift
     // in and out of phase (single frames read 0, then double).
+    if (newGesture) {
+      newGesture = false;
+      motions.length = 0;
+      lastWindow = null;
+      windows = 0;
+    }
     if (anchor && anchor.el.isConnected && !touching && dragged && userActive() && !(wasAtBottom && atBottom)) {
       const motion = anchor.el.getBoundingClientRect().bottom - bottom - anchor.off;
       record("mv", round(motion), {
@@ -396,7 +405,9 @@ export function startQA(opts: QAOptions): QAHandle {
         if (lastWindow !== null && windows >= 3 && Math.abs(lastWindow) > 20) {
           const faster = Math.abs(w) > Math.abs(lastWindow) * 1.15 + 60;
           const reversed = w * lastWindow < 0 && Math.abs(w) > 40;
-          const stopped = Math.abs(lastWindow) > 300 && Math.abs(w) < Math.abs(lastWindow) * 0.25;
+          // A fling running into the top or bottom edge stops there.
+          const atEdge = list.scrollTop <= 1 || list.scrollHeight - list.scrollTop - list.clientHeight <= 1;
+          const stopped = !atEdge && Math.abs(lastWindow) > 300 && Math.abs(w) < Math.abs(lastWindow) * 0.25;
           if (faster || reversed || stopped) {
             record("jump", round(w - lastWindow), { momentum: faster ? "skip" : reversed ? "reverse" : "stop" });
           }

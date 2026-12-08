@@ -239,6 +239,51 @@ describe("startQA", () => {
     expect(jumps).toEqual([]);
   });
 
+  it("chained flicks and a fling stopping at the top edge are not jumps (S18)", async () => {
+    const list = document.createElement("main");
+    list.className = "list";
+    const content = document.createElement("div");
+    content.className = "list-content";
+    const row = document.createElement("div");
+    row.dataset.id = "m1";
+    content.appendChild(row);
+    list.appendChild(content);
+    document.body.appendChild(list);
+    let scrollTop = 3000;
+    Object.defineProperty(list, "scrollHeight", { value: 50000 });
+    Object.defineProperty(list, "clientHeight", { value: 500 });
+    Object.defineProperty(list, "scrollTop", { get: () => scrollTop });
+    list.getBoundingClientRect = () => ({ top: 0, bottom: 500 }) as DOMRect;
+    let rowBottom = 520;
+    row.getBoundingClientRect = () => ({ top: rowBottom - 30000, bottom: rowBottom }) as DOMRect;
+    const flick = () => {
+      window.dispatchEvent(new Event("touchstart"));
+      window.dispatchEvent(new Event("touchmove"));
+      window.dispatchEvent(new Event("touchend"));
+    };
+    const frames = async (ds: number[]) => {
+      for (const d of ds) {
+        rowBottom += d;
+        scrollTop = Math.max(0, scrollTop - d);
+        document.dispatchEvent(new Event("scroll"));
+        await vi.advanceTimersByTimeAsync(17);
+      }
+    };
+
+    qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S18" });
+    await vi.advanceTimersByTimeAsync(50);
+    flick();
+    await frames([120, 120, 120, 120, 110, 100, 90, 80, 70, 60, 60, 50]);
+    // A second flick lands mid-momentum (all its touch events before the
+    // next frame): the fling speeds up.
+    flick();
+    await frames([120, 120, 400, 700, 900, 880, 300, 0, 0, 0, 0, 0]);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(scrollTop).toBe(0); // hit the top
+    const jumps = posted().flatMap((p) => p.body.samples.filter((x) => x.k === "jump"));
+    expect(jumps).toEqual([]);
+  });
+
   it("labels samples with the scenario current when recorded", async () => {
     qa = startQA({ endpoint: "/debug/metrics", scenario: () => "default" });
     qa.record("gap", 1);
