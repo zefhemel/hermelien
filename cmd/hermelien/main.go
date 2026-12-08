@@ -57,7 +57,11 @@ func run() error {
 	hermesMode := flag.String("hermes", "", `"" for the real install, or "fake:<recording.jsonl>[,<recording.jsonl>…]" to replay recordings`)
 	seed := flag.Int("seed-messages", 0, "journal N synthetic messages (perf tests; --hermes=fake only)")
 	origins := flag.String("allow-origin", "", "comma-separated extra hosts allowed to open /ws cross-origin (e.g. a Vite dev server)")
+	flag.Usage = usage
 	flag.Parse()
+	if err := applyEnv(flag.CommandLine, nil); err != nil {
+		return err
+	}
 	if *showVersion {
 		fmt.Println(buildinfo.String())
 		return nil
