@@ -30,6 +30,7 @@ import (
 	"hermelien/internal/journal"
 	"hermelien/internal/protocol"
 	"hermelien/internal/translate"
+	"hermelien/internal/update"
 )
 
 // AgentPort is what the server needs from an agent connection
@@ -61,7 +62,10 @@ type Config struct {
 	// OriginPatterns are extra hosts allowed to open /ws cross-origin (see
 	// websocket.AcceptOptions); same-origin is always allowed.
 	OriginPatterns []string
-	Logger         *slog.Logger
+	// Updates serves /api/version and /api/upgrade; nil reports a dev build
+	// and turns upgrades off.
+	Updates *update.Checker
+	Logger  *slog.Logger
 }
 
 const (
@@ -127,6 +131,8 @@ func New(cfg Config, agents map[string]AgentPort, j *journal.Journal) *Server {
 	s.mux.HandleFunc("PATCH /api/agents/{id}/settings", s.patchBotSettings)
 	s.mux.HandleFunc("PUT /api/agents/{id}/picture", s.putBotPicture)
 	s.mux.HandleFunc("DELETE /api/agents/{id}/picture", s.putBotPicture)
+	s.mux.HandleFunc("GET /api/version", s.serveVersion)
+	s.mux.HandleFunc("POST /api/upgrade", s.serveUpgrade)
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found."})
 	})
@@ -144,7 +150,13 @@ func New(cfg Config, agents map[string]AgentPort, j *journal.Journal) *Server {
 }
 
 // ServeHTTP implements http.Handler.
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if unsafeMethod(r.Method) && !s.sameOrigin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Cross-origin request refused."})
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
 
 // Run journals the agents, backfills empty chats from Hermes history, and
 // translates every agent's events into the journal until ctx ends.

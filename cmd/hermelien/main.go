@@ -28,6 +28,7 @@ import (
 	"hermelien/internal/journal"
 	"hermelien/internal/protocol"
 	"hermelien/internal/server"
+	"hermelien/internal/update"
 	"hermelien/web"
 )
 
@@ -39,8 +40,25 @@ const (
 	compactKeep  = 50000
 )
 
+// errRestart: run shut down cleanly after installing an update; main execs
+// the new binary in this process.
+var errRestart = errors.New("restart after upgrade")
+
 func main() {
-	if err := run(); err != nil {
+	var err error
+	if len(os.Args) > 1 && os.Args[1] == "upgrade" {
+		err = runUpgrade(os.Args[2:])
+	} else {
+		err = run()
+	}
+	if errors.Is(err, errRestart) {
+		var exe string
+		if exe, err = update.Executable(); err == nil {
+			err = update.Restart(exe) // returns only on failure
+		}
+		err = fmt.Errorf("restarting after the upgrade: %w (start Hermelien again to run the new version)", err)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "hermelien:", err)
 		os.Exit(1)
 	}
@@ -56,7 +74,10 @@ func run() error {
 	qa := flag.Bool("qa", false, "enable QA endpoints (/debug/metrics)")
 	hermesMode := flag.String("hermes", "", `"" for the real install, or "fake:<recording.jsonl>[,<recording.jsonl>…]" to replay recordings`)
 	seed := flag.Int("seed-messages", 0, "journal N synthetic messages (perf tests; --hermes=fake only)")
-	origins := flag.String("allow-origin", "", "comma-separated extra hosts allowed to open /ws cross-origin (e.g. a Vite dev server)")
+	origins := flag.String("allow-origin", "", "comma-separated extra hosts allowed to open /ws and call the API cross-origin (e.g. a Vite dev server)")
+	updateEvery := flag.Duration("update-interval", 6*time.Hour, "how often to check GitHub for a newer edge build (also at startup); 0 turns checks off")
+	updateAPI := flag.String("update-api", update.DefaultAPI, "GitHub API base URL for update checks")
+	updateRepo := flag.String("update-repo", update.DefaultRepo, "GitHub repository with the edge release")
 	flag.Usage = usage
 	flag.Parse()
 	if err := applyEnv(flag.CommandLine, nil); err != nil {
@@ -135,6 +156,18 @@ func run() error {
 		avatars[agentID] = avatar
 		info.Avatar = avatar.URL(agentID)
 	}
+	restart := make(chan *update.Release, 1)
+	updates := &update.Checker{
+		Source: updateSource(*updateAPI, *updateRepo),
+		Build:  currentBuild(),
+		Log:    log,
+		OnInstalled: func(r *update.Release) {
+			select {
+			case restart <- r:
+			default:
+			}
+		},
+	}
 	srv := server.New(server.Config{
 		Addr:           *addr,
 		Static:         staticFS,
@@ -143,6 +176,7 @@ func run() error {
 		AgentAvatars:   avatars,
 		Bots:           bots,
 		OriginPatterns: extra,
+		Updates:        updates,
 		Logger:         log,
 	}, map[string]server.AgentPort{agentID: agent}, j)
 	if *seed > 0 {
@@ -162,26 +196,34 @@ func run() error {
 	srvDone := make(chan struct{})
 	go func() { defer close(srvDone); srv.Run(runCtx) }()
 	go compactLoop(runCtx, log, j)
+	go updates.Run(runCtx, *updateEvery)
+	controlDone := make(chan struct{})
+	go func() { defer close(controlDone); serveControl(runCtx, log, controlSocket(*dbPath), updates) }()
 
 	hs := &http.Server{Addr: *addr, Handler: srv, ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 1)
 	go func() { errc <- hs.ListenAndServe() }()
 	log.Info("hermelien listening", "addr", "http://"+*addr, "version", buildinfo.Version, "static", staticFrom, "qa", *qa)
 
+	var result error
 	select {
 	case err := <-errc:
 		cancel()
 		return err
 	case <-ctx.Done():
+		log.Info("shutting down")
+	case r := <-restart:
+		log.Info("update installed; restarting", "version", r.Version)
+		result = errRestart
 	}
-	log.Info("shutting down")
 	sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer scancel()
 	cancel()
 	_ = hs.Shutdown(sctx)
 	<-srvDone
 	<-agentDone
-	return nil
+	<-controlDone
+	return result // the deferred closes (journal, fake gateway) run before main execs
 }
 
 // pickStatic chooses where the PWA is served from: --static if given (read
