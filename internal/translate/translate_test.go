@@ -884,3 +884,64 @@ func TestSentWaitingMessageTakesItsSendTime(t *testing.T) {
 		t.Fatalf("cancelled %+v", m)
 	}
 }
+
+// After a gap a waiting message that left the list is complete but keeps its
+// time: when it ran is unknown, and the transcript's reply is earlier than
+// the resume. It is not reported as sent.
+func TestGapCompletedWaitingKeepsItsTime(t *testing.T) {
+	tr := newTest()
+	clock := fixedNow
+	tr.now = func() time.Time { return clock }
+	tr.Apply(pendingInfo(true, runningRow, pendingRow("X1", "x", "queued", false, `"steer"`, "one")))
+	clock = fixedNow.Add(time.Hour)
+	evs, _ := tr.Apply(hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Gap: true})
+	if m := oneUserMessage(t, evs); m.State != protocol.StateComplete || !m.CreatedAt.Equal(fixedNow) {
+		t.Fatalf("after the gap %+v, want complete at %v", m, fixedNow)
+	}
+	if at, ok := tr.SentAt(UserMessageID("x")); ok {
+		t.Errorf("gap completion reported as sent at %v", at)
+	}
+	// Listed as started after a gap: also not stamped.
+	tr = newTest()
+	clock = fixedNow
+	tr.now = func() time.Time { return clock }
+	tr.Apply(pendingInfo(true, runningRow, pendingRow("Y1", "y", "queued", false, `"steer"`, "two")))
+	clock = fixedNow.Add(time.Hour)
+	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: hermes.KindOpenPrompts, Gap: true, Running: true,
+		Pending: []hermes.PendingAdmission{{AdmissionID: "Y1", InputID: "y", Status: "started", Text: "two"}}})
+	if m := oneUserMessage(t, evs); m.State != protocol.StateComplete || !m.CreatedAt.Equal(fixedNow) {
+		t.Fatalf("started after a gap %+v", m)
+	}
+}
+
+// A waiting message Hermes next lists as started (no queue completion or
+// message.start seen first) is sent then, as started would stamp it.
+func TestListedStartedIsSentNow(t *testing.T) {
+	tr := newTest()
+	clock := fixedNow
+	tr.now = func() time.Time { return clock }
+	tr.Apply(pendingInfo(true, runningRow, pendingRow("X1", "x", "queued", false, `"steer"`, "one")))
+	clock = fixedNow.Add(time.Minute)
+	evs, _ := tr.Apply(pendingInfo(true, pendingRow("X1", "x", "started", false, ``, "one")))
+	if m := oneUserMessage(t, evs); m.State != protocol.StateComplete || !m.CreatedAt.Equal(clock) {
+		t.Fatalf("listed started %+v, want complete at %v", m, clock)
+	}
+	if at, ok := tr.SentAt(UserMessageID("x")); !ok || !at.Equal(clock) {
+		t.Errorf("SentAt = %v, %v", at, ok)
+	}
+	// Its message.start then changes nothing, and the reply opens after it.
+	clock = fixedNow.Add(2 * time.Minute)
+	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "X1", Payload: json.RawMessage(`{}`)})
+	for _, m := range messages(t, evs) {
+		if m.Role == protocol.RoleUser {
+			t.Errorf("start upserted the user message again: %+v", m)
+		}
+	}
+	// A consumed steer and a start are reported as sent too.
+	tr.Apply(pendingInfo(true, runningRow, pendingRow("Z1", "z", "started", true, ``, "steer me")))
+	clock = fixedNow.Add(3 * time.Minute)
+	tr.Apply(pendingInfo(true, runningRow))
+	if at, ok := tr.SentAt(UserMessageID("z")); !ok || !at.Equal(clock) {
+		t.Errorf("steer SentAt = %v, %v", at, ok)
+	}
+}

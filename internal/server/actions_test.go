@@ -845,7 +845,7 @@ func TestQueueActionCancel(t *testing.T) {
 	// A cancel Hermelien made is final, even against a later "complete".
 	done := got[len(got)-1]
 	done.State = protocol.StateComplete
-	if evs := e.srv.mergeUserMessages([]protocol.Event{protocol.MessageUpserted(done)}); len(evs) != 0 {
+	if evs := e.srv.mergeUserMessages([]protocol.Event{protocol.MessageUpserted(done)}, sentNow); len(evs) != 0 {
 		t.Fatalf("own cancel overridden: %+v", evs)
 	}
 	// Hermes's own news of it changes nothing.
@@ -1038,8 +1038,12 @@ func TestReportedCancelYieldsToComplete(t *testing.T) {
 	}
 }
 
-// mergeUser takes the translator's time only when a waiting message is sent
-// (queued or steering → complete); other changes keep the journaled time.
+// sentNow reports every message as just sent.
+func sentNow(string) (time.Time, bool) { return time.Now().UTC(), true }
+
+// mergeUser takes the moment a waiting message was sent only when it was seen
+// being sent (queued or steering → complete); other changes, and a completion
+// a gap left unseen, keep the journaled time.
 func TestMergeUserRestampsSentWaiting(t *testing.T) {
 	e, _, _ := queuedEnv(t)
 	j, ok := e.srv.hub.userMessage("u:q1")
@@ -1047,17 +1051,39 @@ func TestMergeUserRestampsSentWaiting(t *testing.T) {
 		t.Fatalf("journaled %+v", j)
 	}
 	later := j.CreatedAt.Add(time.Hour)
+	notSent := func(string) (time.Time, bool) { return time.Time{}, false }
+	sent := func(string) (time.Time, bool) { return later, true }
+	merge := func(m protocol.Message, at func(string) (time.Time, bool)) protocol.Message {
+		t.Helper()
+		evs := e.srv.mergeUserMessages([]protocol.Event{protocol.MessageUpserted(m)}, at)
+		if len(evs) != 1 {
+			t.Fatalf("merge of %+v dropped", m)
+		}
+		return decodeMessage(t, evs[0])
+	}
 	up := j
 	up.CreatedAt, up.CanSteer = later.Add(time.Minute), false
-	evs := e.srv.mergeUserMessages([]protocol.Event{protocol.MessageUpserted(up)})
-	if len(evs) != 1 {
-		t.Fatalf("unsteerable change dropped: %v", evs)
-	}
-	if m := decodeMessage(t, evs[0]); !m.CreatedAt.Equal(j.CreatedAt) {
+	if m := merge(up, sent); !m.CreatedAt.Equal(j.CreatedAt) {
 		t.Errorf("a still-queued change moved the time to %v", m.CreatedAt)
 	}
-	up.State, up.CreatedAt = protocol.StateComplete, later
-	evs = e.srv.mergeUserMessages([]protocol.Event{protocol.MessageUpserted(up)})
+	// Completed after a gap: it keeps its time, before the reply the
+	// transcript brings.
+	up.State = protocol.StateComplete
+	gapped := merge(up, notSent)
+	if gapped.State != protocol.StateComplete || !gapped.CreatedAt.Equal(j.CreatedAt) {
+		t.Errorf("after a gap %+v, want its time %v kept", gapped, j.CreatedAt)
+	}
+}
+
+func TestMergeUserTakesSendTime(t *testing.T) {
+	e, _, _ := queuedEnv(t)
+	j, _ := e.srv.hub.userMessage("u:q1")
+	later := j.CreatedAt.Add(time.Hour)
+	up := j
+	up.State, up.CanSteer = protocol.StateComplete, false
+	evs := e.srv.mergeUserMessages([]protocol.Event{protocol.MessageUpserted(up)}, func(id string) (time.Time, bool) {
+		return later, id == "u:q1"
+	})
 	if len(evs) != 1 {
 		t.Fatalf("send dropped: %v", evs)
 	}
@@ -1077,4 +1103,19 @@ func decodeMessage(t *testing.T, e protocol.Event) protocol.Message {
 		t.Fatalf("not a message: %T", v)
 	}
 	return m
+}
+
+// A waiting message whose run a gap hid completes with its own time, so it
+// stays before the reply the transcript brings (as settleStaleWaiting does
+// for the ones the translator never followed).
+func TestGapCompletedWaitingKeepsItsTime(t *testing.T) {
+	e, fa, _ := queuedEnv(t)
+	first := upsertsOf(t, e.j, "u:q1")[0]
+	time.Sleep(5 * time.Millisecond)
+	e.feed(fa, resumeAfterGap())
+	got := e.waitUpserts("u:q1", 3)
+	last := got[len(got)-1]
+	if last.State != protocol.StateComplete || !last.CreatedAt.Equal(first.CreatedAt) {
+		t.Fatalf("after the gap %+v, want complete at %v", last, first.CreatedAt)
+	}
 }

@@ -325,7 +325,7 @@ func (s *Server) pump(ctx context.Context, agentID string, port AgentPort) {
 		}
 		rt.mu.Lock()
 		evs, live := rt.tr.Apply(ev)
-		evs = s.mergeUserMessages(evs)
+		evs = s.mergeUserMessages(evs, rt.tr.SentAt)
 		if len(evs) > 0 {
 			if _, err := s.hub.append(evs...); err != nil {
 				s.log.Error("journal append failed", "agent", agentID, "err", err)
@@ -514,13 +514,14 @@ func (s *Server) reconcile(ctx context.Context, agentID string, port AgentPort, 
 // journaled (under the same id) before they were submitted: their state
 // changes (queued, steering, started, cancelled) are journaled, repeats are
 // not.
-func (s *Server) mergeUserMessages(evs []protocol.Event) []protocol.Event {
+func (s *Server) mergeUserMessages(evs []protocol.Event, sentAt func(id string) (time.Time, bool)) []protocol.Event {
 	out := evs[:0]
 	for _, e := range evs {
 		if e.Type == protocol.TypeMessageUpserted {
 			if v, err := e.Decode(); err == nil {
 				if m, ok := v.(protocol.Message); ok && m.Role == protocol.RoleUser {
-					merged, keep := s.hub.mergeUser(m)
+					at, sent := sentAt(m.ID)
+					merged, keep := s.hub.mergeUser(m, at, sent)
 					if !keep {
 						continue
 					}

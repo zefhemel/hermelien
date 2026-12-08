@@ -158,6 +158,29 @@ describe("UpNextTray", () => {
     expect(steerIn(rows()[0])).toBeDefined();
   });
 
+  it("a second steer's hold outlives the first steer's safety timer", async () => {
+    vi.useFakeTimers();
+    try {
+      const m = waiting("go left");
+      show();
+      await click(steerIn(rows()[0]));
+      // Back in the queue (the turn never took it), then steered again.
+      act(() => upsert({ ...m, state: "steering", canSteer: false }));
+      act(() => upsert({ ...m, state: "queued", canSteer: true }));
+      await act(async () => vi.advanceTimersByTime(6000));
+      await click(steerIn(rows()[0]));
+      expect(rows()[0].textContent).toContain("Steering…");
+      // The first hold's timer fires: the second hold stays.
+      await act(async () => vi.advanceTimersByTime(5000));
+      expect(rows()[0].textContent).toContain("Steering…");
+      // Its own timer ends it if the server never reports a change.
+      await act(async () => vi.advanceTimersByTime(6000));
+      expect(steerIn(rows()[0])).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows a refusal under the tray", async () => {
     waiting("too late");
     show(true, () => Promise.reject(new Error("It already started.")));

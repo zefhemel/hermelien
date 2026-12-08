@@ -6,7 +6,7 @@
 // that deletes it at once. Both need a connection, and a server copy: a send
 // the server hasn't listed yet (still under its clientId) can't be touched.
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { Message, QueueAction } from "../protocol";
 import { queueAction, upNext } from "../store/chat";
 
@@ -22,6 +22,12 @@ const ERROR_MS = 6000;
 const STEER_HOLD_MS = 10_000;
 const message = (e: unknown) => (e instanceof Error && e.message ? e.message : FALLBACK_ERROR);
 
+/** A steer tapped here: the row's state then, and which tap it was. */
+interface Hold {
+  was: string;
+  n: number;
+}
+
 /** Still the optimistic copy: the server hasn't acked or listed it. */
 const unlisted = (m: Message) => !!m.clientId && m.id === m.clientId;
 
@@ -33,7 +39,17 @@ export function UpNextTray({ agentId, online, onAction = queueAction }: UpNextTr
   // until the server's copy changes state or leaves, so the pill can't come
   // back between the ack and the upsert).
   const [deleting, setDeleting] = useState<ReadonlySet<string>>(new Set());
-  const [steering, setSteering] = useState<ReadonlyMap<string, string>>(new Map());
+  const [steering, setSteering] = useState<ReadonlyMap<string, Hold>>(new Map());
+  // Each hold's safety timer, by hold; cleared on unmount.
+  const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+  const nextHold = useRef(0);
+  useEffect(() => {
+    const t = timers.current;
+    return () => {
+      for (const id of t.values()) clearTimeout(id);
+      t.clear();
+    };
+  }, []);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -51,7 +67,7 @@ export function UpNextTray({ agentId, online, onAction = queueAction }: UpNextTr
   useEffect(() => {
     if (steering.size === 0) return;
     const state = new Map(all.map((m) => [m.id, m.state]));
-    const held = [...steering].filter(([id, was]) => state.get(id) === was);
+    const held = [...steering].filter(([id, h]) => state.get(id) === h.was);
     if (held.length !== steering.size) setSteering(new Map(held));
   }, [all, steering]);
 
@@ -67,9 +83,10 @@ export function UpNextTray({ agentId, online, onAction = queueAction }: UpNextTr
   const more = list.length - 1;
 
   const without = (s: ReadonlySet<string>, id: string) => new Set([...s].filter((x) => x !== id));
-  const unsteer = (id: string) =>
+  /** Drops row id's hold, if it is still hold n (a later steer has its own). */
+  const unsteer = (id: string, n: number) =>
     setSteering((s) => {
-      if (!s.has(id)) return s;
+      if (s.get(id)?.n !== n) return s;
       const next = new Map(s);
       next.delete(id);
       return next;
@@ -77,13 +94,22 @@ export function UpNextTray({ agentId, online, onAction = queueAction }: UpNextTr
 
   const steer = (m: Message) => {
     setError("");
-    setSteering((s) => new Map(s).set(m.id, m.state));
+    const n = ++nextHold.current;
+    setSteering((s) => new Map(s).set(m.id, { was: m.state, n }));
     onAction(m, "steer").then(
       // Accepted: the server's copy takes over when it changes; should it
       // never (nothing to report), don't hold the row forever.
-      () => setTimeout(() => unsteer(m.id), STEER_HOLD_MS),
+      () => {
+        timers.current.set(
+          n,
+          setTimeout(() => {
+            timers.current.delete(n);
+            unsteer(m.id, n);
+          }, STEER_HOLD_MS),
+        );
+      },
       (e: unknown) => {
-        unsteer(m.id);
+        unsteer(m.id, n);
         setError(message(e));
       },
     );

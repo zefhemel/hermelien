@@ -369,9 +369,11 @@ func (h *hub) staleWaiting(agentID string, listed map[string]bool) []protocol.Me
 // under another id (a transcript copy), one Hermelien cancelled (final,
 // whatever Hermes reports after), or one whose state and steerability are
 // unchanged is dropped. Otherwise the journaled message takes the new state
-// and steerability, keeping its text, and its time unless it is sent from
-// waiting (queued or steering → complete): then it takes the upsert's time.
-func (h *hub) mergeUser(m protocol.Message) (protocol.Message, bool) {
+// and steerability, keeping its text and time, except that a waiting message
+// (queued or steering) seen being sent takes sentAt, the moment it was sent
+// (see translate.Translator.SentAt), so it sits where it took effect. One
+// completed only because a gap hid its run keeps its time (sent false).
+func (h *hub) mergeUser(m protocol.Message, sentAt time.Time, sent bool) (protocol.Message, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if m.ClientID != "" {
@@ -387,11 +389,8 @@ func (h *hub) mergeUser(m protocol.Message) (protocol.Message, bool) {
 	if h.cancels[m.ID] || (j.State == m.State && j.CanSteer == m.CanSteer) {
 		return m, false
 	}
-	// A waiting message that is sent takes the time the translator gave it
-	// then (it started, or a steer was consumed), so live and reloaded chats
-	// place it where it took effect.
-	if m.State == protocol.StateComplete && (j.State == protocol.StateQueued || j.State == protocol.StateSteering) && !m.CreatedAt.IsZero() {
-		j.CreatedAt = m.CreatedAt
+	if sent && m.State == protocol.StateComplete && (j.State == protocol.StateQueued || j.State == protocol.StateSteering) {
+		j.CreatedAt = sentAt
 	}
 	j.State, j.CanSteer = m.State, m.CanSteer
 	return j, true
