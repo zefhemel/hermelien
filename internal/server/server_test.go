@@ -1,0 +1,847 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"hermelien/internal/hermes"
+	"hermelien/internal/hermes/fakegw"
+	"hermelien/internal/journal"
+	"hermelien/internal/protocol"
+)
+
+const recDir = "../hermes/testdata/recordings/"
+
+type env struct {
+	t     *testing.T
+	gw    *fakegw.Server
+	agent *hermes.Agent
+	j     *journal.Journal
+	srv   *Server
+	hs    *httptest.Server
+	ctx   context.Context
+}
+
+func openJournal(t *testing.T) *journal.Journal {
+	t.Helper()
+	j, err := journal.Open(filepath.Join(t.TempDir(), "journal.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { j.Close() })
+	return j
+}
+
+// newEnv runs a real hermes.Agent against a fake gateway replaying
+// recordings, and a Server over a temp journal (prepared by prep, if any).
+func newEnv(t *testing.T, prep func(j *journal.Journal), recordings ...string) *env {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	gw := fakegw.New(recordings...)
+	a := hermes.NewAgent("default", func(ctx context.Context, _ hermes.AttachMode) (*hermes.Conn, error) {
+		return hermes.Dial(ctx, gw.AttachResult())
+	})
+	agentDone := make(chan struct{})
+	go func() { a.Run(ctx); close(agentDone) }()
+
+	j := openJournal(t)
+	if prep != nil {
+		prep(j)
+	}
+	srv := New(Config{StaticDir: t.TempDir()}, map[string]AgentPort{"default": a}, j)
+	srvDone := make(chan struct{})
+	go func() { srv.Run(ctx); close(srvDone) }()
+	hs := httptest.NewServer(srv)
+	t.Cleanup(func() {
+		hs.CloseClientConnections()
+		hs.Close()
+		cancel()
+		<-srvDone
+		<-agentDone
+		gw.Close()
+	})
+	select {
+	case <-a.Ready():
+	case <-ctx.Done():
+		t.Fatal("agent never became ready")
+	}
+	// Wait for Run's startup writes (the agent upsert) so they do not race
+	// with the test's own frames.
+	for {
+		snap, err := j.Snapshot(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(snap.Agents) > 0 {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("agent was never journaled")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return &env{t: t, gw: gw, agent: a, j: j, srv: srv, hs: hs, ctx: ctx}
+}
+
+type client struct {
+	t      *testing.T
+	ws     *websocket.Conn
+	frames chan any
+	ctx    context.Context
+}
+
+func dialClient(t *testing.T, ctx context.Context, hsURL string) *client {
+	t.Helper()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(hsURL, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.SetReadLimit(64 << 20)
+	c := &client{t: t, ws: ws, frames: make(chan any, 100000), ctx: ctx}
+	go func() {
+		defer close(c.frames)
+		for {
+			_, b, err := ws.Read(ctx)
+			if err != nil {
+				return
+			}
+			f, err := protocol.DecodeServerFrame(b)
+			if err != nil {
+				t.Errorf("bad server frame %s: %v", b, err)
+				return
+			}
+			c.frames <- f
+		}
+	}()
+	t.Cleanup(func() { ws.CloseNow() })
+	return c
+}
+
+func (e *env) dial() *client { return dialClient(e.t, e.ctx, e.hs.URL) }
+
+func (c *client) send(v any) {
+	c.t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if err := c.ws.Write(c.ctx, websocket.MessageText, b); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// until reads frames until stop returns true and returns them all.
+func (c *client) until(stop func(f any) bool) []any {
+	c.t.Helper()
+	var got []any
+	for {
+		select {
+		case f, ok := <-c.frames:
+			if !ok {
+				c.t.Fatalf("connection closed after %d frames: %s", len(got), describe(got))
+			}
+			got = append(got, f)
+			if stop(f) {
+				return got
+			}
+		case <-c.ctx.Done():
+			c.t.Fatalf("timed out after %d frames: %s", len(got), describe(got))
+		}
+	}
+}
+
+// quiet asserts that no frame matching pred arrives within d.
+func (c *client) quiet(d time.Duration, pred func(f any) bool) {
+	c.t.Helper()
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	for {
+		select {
+		case f, ok := <-c.frames:
+			if !ok {
+				return
+			}
+			if pred(f) {
+				c.t.Fatalf("unexpected frame %#v", f)
+			}
+		case <-timer.C:
+			return
+		}
+	}
+}
+
+func describe(fs []any) string {
+	var parts []string
+	for _, f := range fs {
+		parts = append(parts, protocol.FrameType(f))
+	}
+	return strings.Join(parts, ",")
+}
+
+func messagesIn(f any) []protocol.Message {
+	ef, ok := f.(protocol.EventsFrame)
+	if !ok {
+		return nil
+	}
+	var out []protocol.Message
+	for _, e := range ef.Events {
+		if v, err := e.Decode(); err == nil {
+			if m, ok := v.(protocol.Message); ok {
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
+
+func agentComplete(f any) bool {
+	for _, m := range messagesIn(f) {
+		if m.Role == protocol.RoleAgent && m.State == protocol.StateComplete {
+			return true
+		}
+	}
+	return false
+}
+
+func isEvents(f any) bool { _, ok := f.(protocol.EventsFrame); return ok }
+
+func TestHelloFromZeroGetsEvents(t *testing.T) {
+	e := newEnv(t, func(j *journal.Journal) {
+		if _, err := j.Append(protocol.MessageUpserted(protocol.Message{
+			ID: "m1", AgentID: "default", Role: protocol.RoleUser, Text: "hi",
+			State: protocol.StateComplete, CreatedAt: time.Now(),
+		})); err != nil {
+			t.Fatal(err)
+		}
+	}, recDir+"chat.jsonl")
+	c := e.dial()
+	c.send(protocol.HelloFrame{Cursor: 0})
+	got := c.until(isEvents)
+	ef := got[len(got)-1].(protocol.EventsFrame)
+	if len(ef.Events) == 0 || ef.Events[0].Seq != 1 {
+		t.Fatalf("want events from seq 1, got %+v", ef.Events)
+	}
+	if ef.Cursor != ef.Events[len(ef.Events)-1].Seq {
+		t.Fatalf("cursor %d != last seq %d", ef.Cursor, ef.Events[len(ef.Events)-1].Seq)
+	}
+	var sawMsg, sawAgent bool
+	for _, ev := range ef.Events {
+		sawMsg = sawMsg || ev.Type == protocol.TypeMessageUpserted
+		sawAgent = sawAgent || ev.Type == protocol.TypeAgentUpserted
+	}
+	if !sawMsg || !sawAgent {
+		t.Fatalf("want the seeded message and the agent, got %+v", ef.Events)
+	}
+}
+
+func TestHelloWithGapGetsSnapshot(t *testing.T) {
+	e := newEnv(t, func(j *journal.Journal) {
+		for i := 0; i < 100; i++ {
+			if _, err := j.Append(protocol.MessageUpserted(protocol.Message{
+				ID: "m" + string(rune('a'+i%26)) + string(rune('a'+i/26)), AgentID: "default",
+				Role: protocol.RoleAgent, Text: "x", State: protocol.StateComplete,
+				CreatedAt: time.Unix(int64(1000+i), 0),
+			})); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := j.Compact(10); err != nil {
+			t.Fatal(err)
+		}
+	}, recDir+"chat.jsonl")
+	c := e.dial()
+	c.send(protocol.HelloFrame{Cursor: 5})
+	got := c.until(func(f any) bool { _, ok := f.(protocol.SnapshotFrame); return ok || isEvents(f) })
+	snap, ok := got[len(got)-1].(protocol.SnapshotFrame)
+	if !ok {
+		t.Fatalf("want snapshot, got %s", describe(got))
+	}
+	if snap.Cursor < 100 || len(snap.Messages) != 100 {
+		t.Fatalf("snapshot cursor %d, %d messages", snap.Cursor, len(snap.Messages))
+	}
+	if len(snap.Agents) != 1 || snap.Agents[0].ID != "default" {
+		t.Fatalf("snapshot agents %+v", snap.Agents)
+	}
+}
+
+func TestSendStreamsLiveThenComplete(t *testing.T) {
+	e := newEnv(t, nil, recDir+"chat.jsonl")
+	c := e.dial()
+	c.send(protocol.HelloFrame{Cursor: 0})
+	c.until(isEvents)
+	c.send(protocol.SendFrame{ClientID: "c1", AgentID: "default", Text: "ping"})
+	got := c.until(agentComplete)
+
+	var ack, userMsg bool
+	var live strings.Builder
+	var final protocol.Message
+	for _, f := range got {
+		switch f := f.(type) {
+		case protocol.AckFrame:
+			ack = ack || (f.ClientID == "c1" && f.MessageID != "")
+		case protocol.LiveFrame:
+			if f.Offset != len(live.String()) { // ASCII reply: UTF-16 units == bytes
+				t.Fatalf("live offset %d, have %d", f.Offset, live.Len())
+			}
+			live.WriteString(f.Delta)
+		}
+		for _, m := range messagesIn(f) {
+			if m.Role == protocol.RoleUser && m.ClientID == "c1" && m.Text == "ping" {
+				userMsg = true
+			}
+			if m.Role == protocol.RoleAgent && m.State == protocol.StateComplete {
+				final = m
+			}
+		}
+	}
+	if !ack || !userMsg {
+		t.Fatalf("ack=%v userMsg=%v in %s", ack, userMsg, describe(got))
+	}
+	if live.Len() == 0 {
+		t.Fatalf("no live frames in %s", describe(got))
+	}
+	if !strings.Contains(final.Text, "pong") || final.Text != live.String() {
+		t.Fatalf("final %q, live %q", final.Text, live.String())
+	}
+}
+
+func TestSendIsIdempotentByClientID(t *testing.T) {
+	e := newEnv(t, nil, recDir+"chat.jsonl")
+	c := e.dial()
+	c.send(protocol.HelloFrame{Cursor: 0})
+	c.until(isEvents)
+	send := protocol.SendFrame{ClientID: "same", AgentID: "default", Text: "ping"}
+	c.send(send)
+	c.send(send) // a flaky retry racing the first
+	c.until(agentComplete)
+	// A late retry from a second connection (an outbox flush after reconnect).
+	c2 := e.dial()
+	c2.send(protocol.HelloFrame{Cursor: 0})
+	c2.until(isEvents)
+	c2.send(send)
+	c2.until(func(f any) bool { a, ok := f.(protocol.AckFrame); return ok && a.ClientID == "same" })
+	c.quiet(300*time.Millisecond, func(any) bool { return false })
+
+	submits := 0
+	for _, r := range e.gw.Requests() {
+		if r.Method == "prompt.submit" {
+			submits++
+		}
+	}
+	if submits != 1 {
+		t.Fatalf("prompt.submit sent %d times, want 1", submits)
+	}
+	evs, _, err := e.j.Since(0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := 0
+	for _, ev := range evs {
+		if v, err := ev.Decode(); err == nil {
+			if m, ok := v.(protocol.Message); ok && m.Role == protocol.RoleUser {
+				users++
+			}
+		}
+	}
+	if users != 1 {
+		t.Fatalf("journal has %d user message events, want 1", users)
+	}
+}
+
+func TestSecondClientSeesSameEvents(t *testing.T) {
+	e := newEnv(t, nil, recDir+"chat.jsonl")
+	c1, c2 := e.dial(), e.dial()
+	c1.send(protocol.HelloFrame{Cursor: 0})
+	c2.send(protocol.HelloFrame{Cursor: 0})
+	c1.until(isEvents)
+	c2.until(isEvents)
+	c1.send(protocol.SendFrame{ClientID: "c1", AgentID: "default", Text: "ping"})
+	seqs := func(fs []any) []int64 {
+		var out []int64
+		for _, f := range fs {
+			if ef, ok := f.(protocol.EventsFrame); ok {
+				for _, ev := range ef.Events {
+					out = append(out, ev.Seq)
+				}
+			}
+		}
+		return out
+	}
+	s1 := seqs(c1.until(agentComplete))
+	got2 := c2.until(agentComplete)
+	s2 := seqs(got2)
+	if len(s1) == 0 || !reflect.DeepEqual(s1, s2) {
+		t.Fatalf("client 1 saw %v, client 2 saw %v", s1, s2)
+	}
+	for _, f := range got2 {
+		if _, ok := f.(protocol.AckFrame); ok {
+			t.Fatal("the other client got the sender's ack")
+		}
+	}
+}
+
+func TestLateJoinerGetsStreamingTextSoFar(t *testing.T) {
+	e := newEnv(t, nil, recDir+"chat.jsonl")
+	// Feed the hub directly: a turn that is mid-stream when a client joins.
+	e.srv.hub.mu.Lock()
+	e.srv.hub.streaming["a:x"] = &streamState{agentID: "default", text: "hello wor"}
+	e.srv.hub.mu.Unlock()
+	c := e.dial()
+	c.send(protocol.HelloFrame{Cursor: 0})
+	got := c.until(func(f any) bool { _, ok := f.(protocol.LiveFrame); return ok })
+	l := got[len(got)-1].(protocol.LiveFrame)
+	if l.MessageID != "a:x" || l.Offset != 0 || l.Delta != "hello wor" {
+		t.Fatalf("live %+v", l)
+	}
+}
+
+// stubPort is an AgentPort with a fixed transcript (oldest first) and no
+// events. (The fake gateway cannot page transcripts: its fallback answer for
+// a cursored session.transcript is the recorded first page, with reset.)
+type stubPort struct {
+	rows    []hermes.RawMessage
+	events  chan hermes.Event
+	submit  func(key string) error // nil: succeed
+	submits atomic.Int32
+}
+
+func newStubPort(n int, base time.Time) *stubPort {
+	p := &stubPort{events: make(chan hermes.Event)}
+	for i := 0; i < n; i++ {
+		role := "user"
+		if i%2 == 1 {
+			role = "assistant"
+		}
+		p.rows = append(p.rows, hermes.RawMessage{
+			ID: strconv.Itoa(100 + i), Role: role, Text: "row " + strconv.Itoa(i),
+			CreatedAt: base.Add(time.Duration(i) * time.Minute),
+		})
+	}
+	return p
+}
+
+func (p *stubPort) Submit(_ context.Context, _ string, key string) error {
+	p.submits.Add(1)
+	if p.submit != nil {
+		return p.submit(key)
+	}
+	return nil
+}
+func (p *stubPort) Events() <-chan hermes.Event { return p.events }
+func (p *stubPort) BotChatID() string           { return "stub" }
+func (p *stubPort) History(_ context.Context, before string, limit int) ([]hermes.RawMessage, error) {
+	end := len(p.rows)
+	if before != "" {
+		end = -1
+		for i, r := range p.rows {
+			if r.ID == before {
+				end = i
+			}
+		}
+		if end < 0 {
+			return nil, nil
+		}
+	}
+	start := max(0, end-limit)
+	return append([]hermes.RawMessage(nil), p.rows[start:end]...), nil
+}
+
+func newStubEnv(t *testing.T, port AgentPort, prep func(j *journal.Journal)) *env {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	j := openJournal(t)
+	if prep != nil {
+		prep(j)
+	}
+	srv := New(Config{StaticDir: t.TempDir()}, map[string]AgentPort{"default": port}, j)
+	done := make(chan struct{})
+	go func() { srv.Run(ctx); close(done) }()
+	hs := httptest.NewServer(srv)
+	t.Cleanup(func() {
+		hs.CloseClientConnections()
+		hs.Close()
+		cancel()
+		<-done
+	})
+	return &env{t: t, j: j, srv: srv, hs: hs, ctx: ctx}
+}
+
+func TestBackfillWhenJournalEmpty(t *testing.T) {
+	port := newStubPort(300, time.Unix(1_800_000_000, 0))
+	e := newStubEnv(t, port, nil)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		snap, err := e.j.Snapshot(-1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(snap.Messages); n > 0 {
+			if n != backfillMessages {
+				t.Fatalf("backfilled %d messages, want %d", n, backfillMessages)
+			}
+			last := snap.Messages[n-1]
+			if last.ID != "r:399" || last.State != protocol.StateComplete || last.Role != protocol.RoleAgent {
+				t.Fatalf("latest backfilled message %+v", last)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no backfilled history messages")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestNoBackfillWhenJournalHasMessages(t *testing.T) {
+	port := newStubPort(10, time.Unix(1_800_000_000, 0))
+	e := newStubEnv(t, port, func(j *journal.Journal) {
+		j.Append(protocol.MessageUpserted(protocol.Message{
+			ID: "u:x", AgentID: "default", ClientID: "x", Role: protocol.RoleUser,
+			Text: "hi", State: protocol.StateComplete, CreatedAt: time.Now(),
+		}))
+	})
+	time.Sleep(200 * time.Millisecond)
+	snap, err := e.j.Snapshot(-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Messages) != 1 {
+		t.Fatalf("journal has %d messages, want 1 (no backfill)", len(snap.Messages))
+	}
+}
+
+func getHistory(t *testing.T, base, query string) []protocol.Message {
+	t.Helper()
+	res, err := http.Get(base + "/api/history?" + query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 || !strings.HasPrefix(res.Header.Get("Content-Type"), "application/json") {
+		t.Fatalf("%s: status %d, type %q", query, res.StatusCode, res.Header.Get("Content-Type"))
+	}
+	var msgs []protocol.Message
+	if err := json.NewDecoder(res.Body).Decode(&msgs); err != nil {
+		t.Fatal(err)
+	}
+	if msgs == nil {
+		t.Fatalf("%s: null instead of []", query)
+	}
+	for i, m := range msgs {
+		if m.AgentID != "default" || !strings.HasPrefix(m.ID, "r:") || m.State != protocol.StateComplete {
+			t.Fatalf("message %+v", m)
+		}
+		if i > 0 && m.CreatedAt.Before(msgs[i-1].CreatedAt) {
+			t.Fatal("history not oldest first")
+		}
+	}
+	return msgs
+}
+
+func ids(ms []protocol.Message) string {
+	var out []string
+	for _, m := range ms {
+		out = append(out, m.ID)
+	}
+	return strings.Join(out, ",")
+}
+
+func TestHistoryEndpoint(t *testing.T) {
+	base := time.Unix(1_800_000_000, 0)
+	port := newStubPort(20, base)
+	// A live message sent through Hermelien after row 109 (row 110 and later
+	// were created after it).
+	liveAt := base.Add(9*time.Minute + 30*time.Second)
+	e := newStubEnv(t, port, func(j *journal.Journal) {
+		j.Append(protocol.MessageUpserted(protocol.Message{
+			ID: "u:live", AgentID: "default", ClientID: "live", Role: protocol.RoleUser,
+			Text: "hi", State: protocol.StateComplete, CreatedAt: liveAt,
+		}))
+	})
+
+	if got := ids(getHistory(t, e.hs.URL, "agentId=default&before=&limit=3")); got != "r:117,r:118,r:119" {
+		t.Fatalf("latest: %s", got)
+	}
+	if got := ids(getHistory(t, e.hs.URL, "agentId=default&before=r:117&limit=2")); got != "r:115,r:116" {
+		t.Fatalf("before r:117: %s", got)
+	}
+	if got := ids(getHistory(t, e.hs.URL, "agentId=default&before=u:live&limit=3")); got != "r:107,r:108,r:109" {
+		t.Fatalf("before u:live: %s", got)
+	}
+	if got := ids(getHistory(t, e.hs.URL, "agentId=default&before=r:100&limit=3")); got != "" {
+		t.Fatalf("before the first row: %s", got)
+	}
+	if got := ids(getHistory(t, e.hs.URL, "agentId=default&before=unknown-id&limit=3")); got != "" {
+		t.Fatalf("before an unknown id: %s", got)
+	}
+
+	res, err := http.Get(e.hs.URL + "/api/history?agentId=nobody")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown agent: status %d", res.StatusCode)
+	}
+}
+
+// ---- static ----------------------------------------------------------------
+
+func staticServer(t *testing.T) (string, *httptest.Server) {
+	t.Helper()
+	dir := t.TempDir()
+	write := func(name, body string) {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("index.html", "<!doctype html><title>v1</title>")
+	write("sw.js", "self.x=1")
+	write("manifest.webmanifest", `{"name":"Hermelien"}`)
+	write("version.json", `{"buildId":"b1"}`)
+	write("assets/index-Drlz2TxO.js", "console.log(1)")
+	write("icons/icon-192.png", "png")
+	srv := New(Config{StaticDir: dir}, nil, openJournal(t))
+	hs := httptest.NewServer(srv)
+	t.Cleanup(hs.Close)
+	return dir, hs
+}
+
+func get(t *testing.T, url, accept string) (*http.Response, string) {
+	t.Helper()
+	req, _ := http.NewRequest("GET", url, nil)
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res, string(b)
+}
+
+func TestStaticCacheHeaders(t *testing.T) {
+	_, hs := staticServer(t)
+	const html = "text/html,application/xhtml+xml"
+	for _, tc := range []struct {
+		path, cache, ctype string
+	}{
+		{"/index.html", "no-cache", "text/html"},
+		{"/", "no-cache", "text/html"},
+		{"/sw.js", "no-cache", "text/javascript"},
+		{"/manifest.webmanifest", "no-cache", "application/manifest+json"},
+		{"/version.json", "no-cache", "application/json"},
+		{"/assets/index-Drlz2TxO.js", "public, max-age=31536000, immutable", "text/javascript"},
+		{"/icons/icon-192.png", "public, max-age=86400", "image/png"},
+	} {
+		res, _ := get(t, hs.URL+tc.path, html)
+		if res.StatusCode != 200 {
+			t.Errorf("%s: status %d", tc.path, res.StatusCode)
+			continue
+		}
+		if got := res.Header.Get("Cache-Control"); got != tc.cache {
+			t.Errorf("%s: Cache-Control %q, want %q", tc.path, got, tc.cache)
+		}
+		if got := res.Header.Get("Content-Type"); !strings.HasPrefix(got, tc.ctype) {
+			t.Errorf("%s: Content-Type %q, want %q", tc.path, got, tc.ctype)
+		}
+	}
+}
+
+func TestMissingAssetIs404NotIndex(t *testing.T) {
+	_, hs := staticServer(t)
+	for _, p := range []string{"/assets/gone-abc123.js", "/icons/gone.png", "/nope.css"} {
+		res, body := get(t, hs.URL+p, "text/html,*/*")
+		if res.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: status %d", p, res.StatusCode)
+		}
+		if strings.Contains(strings.ToLower(body), "<!doctype") || strings.HasPrefix(res.Header.Get("Content-Type"), "text/html") {
+			t.Errorf("%s: HTML body for a missing file: %q", p, body)
+		}
+	}
+	res, body := get(t, hs.URL+"/some/route", "text/html,application/xhtml+xml")
+	if res.StatusCode != 200 || !strings.Contains(body, "<title>v1</title>") {
+		t.Fatalf("SPA route: status %d body %q", res.StatusCode, body)
+	}
+	if got := res.Header.Get("Cache-Control"); got != "no-cache" {
+		t.Fatalf("SPA route: Cache-Control %q", got)
+	}
+	// An extensionless path that does not accept HTML is not a page.
+	res, _ = get(t, hs.URL+"/some/route", "application/json")
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("non-HTML extensionless path: status %d", res.StatusCode)
+	}
+	// Traversal stays inside the static dir.
+	res, _ = get(t, hs.URL+"/../../etc/passwd", "*/*")
+	if res.StatusCode == 200 {
+		t.Fatal("path traversal served a file")
+	}
+}
+
+func TestStaticPicksUpRebuiltFiles(t *testing.T) {
+	dir, hs := staticServer(t)
+	_, body := get(t, hs.URL+"/index.html", "")
+	if !strings.Contains(body, "v1") {
+		t.Fatalf("first body %q", body)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html><title>v2</title>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, body = get(t, hs.URL+"/index.html", "")
+	if !strings.Contains(body, "v2") {
+		t.Fatalf("after rebuild body %q", body)
+	}
+	_, body = get(t, hs.URL+"/", "text/html")
+	if !strings.Contains(body, "v2") {
+		t.Fatalf("after rebuild / body %q", body)
+	}
+}
+
+func TestDebugMetricsOnlyInQA(t *testing.T) {
+	_, hs := staticServer(t)
+	res, _ := get(t, hs.URL+"/debug/metrics", "")
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("non-QA /debug/metrics: status %d", res.StatusCode)
+	}
+	qa := httptest.NewServer(New(Config{StaticDir: t.TempDir(), QA: true}, nil, openJournal(t)))
+	defer qa.Close()
+	post, err := http.Post(qa.URL+"/debug/metrics", "application/json",
+		strings.NewReader(`{"scenario":"s1","ua":"x","standalone":false,"samples":[{"k":"gap","v":0}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	post.Body.Close()
+	if post.StatusCode/100 != 2 {
+		t.Fatalf("POST status %d", post.StatusCode)
+	}
+	res, body := get(t, qa.URL+"/debug/metrics?scenario=s1", "")
+	if res.StatusCode != 200 || !strings.Contains(body, `"s1"`) {
+		t.Fatalf("GET status %d body %q", res.StatusCode, body)
+	}
+	_, body = get(t, qa.URL+"/debug/metrics?scenario=other", "")
+	if strings.Contains(body, `"s1"`) {
+		t.Fatalf("scenario filter ignored: %q", body)
+	}
+}
+
+func TestSendFailureMarksFailedAndRetryResubmits(t *testing.T) {
+	port := newStubPort(0, time.Now())
+	var fail atomic.Bool
+	fail.Store(true)
+	port.submit = func(string) error {
+		if fail.Load() {
+			return errors.New("prompt.submit: hermes rpc error 4001: invalid_params session_id")
+		}
+		return nil
+	}
+	e := newStubEnv(t, port, nil)
+	c := e.dial()
+	c.send(protocol.HelloFrame{Cursor: 0})
+	c.until(isEvents)
+	send := protocol.SendFrame{ClientID: "f1", AgentID: "default", Text: "ping"}
+	c.send(send)
+	got := c.until(func(f any) bool { _, ok := f.(protocol.ErrorFrame); return ok })
+	ef := got[len(got)-1].(protocol.ErrorFrame)
+	if ef.ClientID != "f1" || ef.Message != "Couldn't reach Hermes. We'll keep trying." {
+		t.Fatalf("error frame %+v", ef)
+	}
+	failed := false
+	for _, f := range got {
+		for _, m := range messagesIn(f) {
+			failed = failed || (m.ID == "u:f1" && m.State == protocol.StateFailed)
+		}
+	}
+	if !failed {
+		t.Fatalf("no failed upsert in %s", describe(got))
+	}
+
+	// The client retries the same clientId: it is submitted again (Hermes
+	// dedupes by submission_id) and the message recovers.
+	fail.Store(false)
+	c.send(send)
+	c.until(func(f any) bool {
+		for _, m := range messagesIn(f) {
+			if m.ID == "u:f1" && m.State == protocol.StateComplete {
+				return true
+			}
+		}
+		return false
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	for port.submits.Load() != 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("submits %d, want 2", port.submits.Load())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Once it went through, a repeat is only acked.
+	c.send(send)
+	c.until(func(f any) bool { _, ok := f.(protocol.AckFrame); return ok })
+	time.Sleep(100 * time.Millisecond)
+	if n := port.submits.Load(); n != 2 {
+		t.Fatalf("submits %d after a duplicate, want 2", n)
+	}
+}
+
+func TestSendToUnknownAgentFails(t *testing.T) {
+	e := newStubEnv(t, newStubPort(0, time.Now()), nil)
+	c := e.dial()
+	c.send(protocol.HelloFrame{Cursor: 0})
+	c.until(isEvents)
+	c.send(protocol.SendFrame{ClientID: "x1", AgentID: "nobody", Text: "hi"})
+	got := c.until(func(f any) bool { _, ok := f.(protocol.ErrorFrame); return ok })
+	var ack bool
+	for _, f := range got {
+		if a, ok := f.(protocol.AckFrame); ok && a.ClientID == "x1" {
+			ack = true
+		}
+	}
+	if !ack {
+		t.Fatalf("no ack (the outbox would retry forever): %s", describe(got))
+	}
+	if ef := got[len(got)-1].(protocol.ErrorFrame); strings.Contains(ef.Message, "nobody") {
+		t.Fatalf("error leaks machinery: %q", ef.Message)
+	}
+}
+
+func TestHistoryDropsOnlyCopiesOfLiveSends(t *testing.T) {
+	base := time.Unix(1_800_000_000, 0)
+	port := newStubPort(6, base)             // rows 100..105; even rows are user rows
+	port.rows[2].SubmissionID = "sent-live"  // r:102 is Hermes's copy of u:sent-live
+	port.rows[4].SubmissionID = "backfilled" // r:104 was journaled as itself
+	e := newStubEnv(t, port, func(j *journal.Journal) {
+		j.Append(
+			protocol.MessageUpserted(protocol.Message{
+				ID: "u:sent-live", AgentID: "default", ClientID: "sent-live", Role: protocol.RoleUser,
+				Text: "row 2", State: protocol.StateComplete, CreatedAt: base.Add(2 * time.Minute),
+			}),
+			protocol.MessageUpserted(protocol.Message{
+				ID: "r:104", AgentID: "default", ClientID: "backfilled", Role: protocol.RoleUser,
+				Text: "row 4", State: protocol.StateComplete, CreatedAt: base.Add(4 * time.Minute),
+			}),
+		)
+	})
+	if got := ids(getHistory(t, e.hs.URL, "agentId=default&limit=10")); got != "r:100,r:101,r:103,r:104,r:105" {
+		t.Fatalf("history: %s", got)
+	}
+}

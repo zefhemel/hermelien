@@ -1,0 +1,560 @@
+// Package server is Hermelien's HTTP side: the PWA's static files, the client
+// WebSocket (cursor sync, live deltas, idempotent sends), history paging and
+// the QA metrics endpoint. It drives each agent's Hermes events through the
+// translator into the journal and fans them out to clients.
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"mime"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"hermelien/internal/hermes"
+	"hermelien/internal/journal"
+	"hermelien/internal/protocol"
+	"hermelien/internal/translate"
+)
+
+// AgentPort is what the server needs from an agent connection
+// (*hermes.Agent implements it).
+type AgentPort interface {
+	Submit(ctx context.Context, text, key string) error
+	History(ctx context.Context, before string, limit int) ([]hermes.RawMessage, error)
+	Events() <-chan hermes.Event
+	BotChatID() string
+}
+
+// Config configures a Server.
+type Config struct {
+	Addr      string
+	StaticDir string // the built PWA (web/dist), read from disk on every request
+	QA        bool   // enables /debug/metrics
+
+	// AgentInfo describes the agents (name, title, avatar) by id. Agents
+	// without an entry are shown by id.
+	AgentInfo map[string]protocol.Agent
+	// OriginPatterns are extra hosts allowed to open /ws cross-origin (see
+	// websocket.AcceptOptions); same-origin is always allowed.
+	OriginPatterns []string
+	Logger         *slog.Logger
+}
+
+const (
+	backfillMessages = 200
+	historyDefault   = 50
+	historyMax       = 200
+	historyTimeout   = 30 * time.Second
+	historySeekPages = 10
+	metricsRing      = 10000
+	metricsMaxBody   = 1 << 20
+)
+
+// Server serves Hermelien. Create it with New, start the agent pumps with
+// Run, and serve HTTP with ServeHTTP.
+type Server struct {
+	cfg    Config
+	agents map[string]AgentPort
+	j      *journal.Journal
+	hub    *hub
+	log    *slog.Logger
+	mux    *http.ServeMux
+
+	ctx    context.Context // lives until Run returns
+	cancel context.CancelFunc
+	wg     sync.WaitGroup // background submits
+
+	initSnap protocol.Snapshot
+
+	metricsMu sync.Mutex
+	metrics   []metricsBatch
+}
+
+type metricsBatch struct {
+	Scenario string
+	Raw      json.RawMessage
+}
+
+// New returns a server for agents over journal j.
+func New(cfg Config, agents map[string]AgentPort, j *journal.Journal) *Server {
+	if agents == nil {
+		agents = map[string]AgentPort{}
+	}
+	log := cfg.Logger
+	if log == nil {
+		log = slog.Default()
+	}
+	s := &Server{cfg: cfg, agents: agents, j: j, log: log, hub: newHub(j, log)}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	snap, err := s.hub.load()
+	if err != nil {
+		log.Error("reading the journal failed", "err", err)
+	}
+	s.initSnap = snap
+
+	s.mux = http.NewServeMux()
+	s.mux.HandleFunc("GET /ws", s.serveWS)
+	s.mux.HandleFunc("GET /api/history", s.serveHistory)
+	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found."})
+	})
+	if cfg.QA {
+		s.mux.HandleFunc("POST /debug/metrics", s.postMetrics)
+		s.mux.HandleFunc("GET /debug/metrics", s.getMetrics)
+	}
+	s.mux.HandleFunc("/debug/", http.NotFound)
+	s.mux.HandleFunc("/", s.serveStatic)
+	return s
+}
+
+// ServeHTTP implements http.Handler.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+
+// Run journals the agents, backfills empty chats from Hermes history, and
+// translates every agent's events into the journal until ctx ends.
+func (s *Server) Run(ctx context.Context) error {
+	defer s.wg.Wait()
+	defer s.cancel()
+	stop := context.AfterFunc(ctx, s.cancel)
+	defer stop()
+
+	if err := s.startup(); err != nil {
+		s.log.Error("journal startup writes failed", "err", err)
+	}
+	ids := make([]string, 0, len(s.agents))
+	for id := range s.agents {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		port := s.agents[id]
+		if !s.hasMessagesFor(id) {
+			wg.Add(1)
+			go func() { defer wg.Done(); s.backfill(s.ctx, id, port) }()
+		}
+		wg.Add(1)
+		go func() { defer wg.Done(); s.pump(s.ctx, id, port) }()
+	}
+	<-s.ctx.Done()
+	wg.Wait()
+	return ctx.Err()
+}
+
+// startup journals each agent's info and settles what a previous run left
+// in flight: the status line is reset, and replies that were still streaming
+// when it stopped are marked failed (their deltas were never journaled).
+func (s *Server) startup() error {
+	snap := s.initSnap
+	have := map[string]protocol.Agent{}
+	for _, a := range snap.Agents {
+		have[a.ID] = a
+	}
+	var events []protocol.Event
+	ids := make([]string, 0, len(s.agents))
+	for id := range s.agents {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		want := s.cfg.AgentInfo[id]
+		want.ID = id
+		if want.Name == "" {
+			want.Name = id
+		}
+		want.Status, want.Unread = "", 0
+		got, ok := have[id]
+		if !ok || got.Name != want.Name || got.Title != want.Title || got.Avatar != want.Avatar {
+			events = append(events, protocol.AgentUpserted(want))
+		} else if got.Status != "" {
+			events = append(events, protocol.AgentStatus(id, ""))
+		}
+	}
+	for _, m := range snap.Messages {
+		if m.State == protocol.StateStreaming {
+			m.State = protocol.StateFailed
+			events = append(events, protocol.MessageUpserted(m))
+		}
+	}
+	_, err := s.hub.append(events...)
+	return err
+}
+
+func (s *Server) hasMessagesFor(agentID string) bool {
+	s.hub.mu.Lock()
+	defer s.hub.mu.Unlock()
+	return s.hub.agentMsgs[agentID] > 0
+}
+
+// pump translates one agent's Hermes events into journaled events and live
+// deltas.
+func (s *Server) pump(ctx context.Context, agentID string, port AgentPort) {
+	tr := translate.New(agentID)
+	events := port.Events()
+	for {
+		var ev hermes.Event
+		var ok bool
+		select {
+		case ev, ok = <-events:
+		case <-ctx.Done():
+			return
+		}
+		if !ok {
+			return
+		}
+		if ev.Kind == hermes.KindResync {
+			s.log.Warn("hermes events may have been missed; replies in flight complete on their next event", "agent", agentID)
+			continue
+		}
+		evs, live := tr.Apply(ev)
+		if len(evs) > 0 {
+			if _, err := s.hub.append(evs...); err != nil {
+				s.log.Error("journal append failed", "agent", agentID, "err", err)
+			}
+		}
+		for _, l := range live {
+			s.hub.live(l)
+		}
+	}
+}
+
+// backfill journals the latest Bot Chat messages of an agent whose chat is
+// empty in the journal (first run).
+func (s *Server) backfill(ctx context.Context, agentID string, port AgentPort) {
+	delay := time.Second
+	for attempt := 1; ; attempt++ {
+		hctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		raw, err := port.History(hctx, "", backfillMessages)
+		cancel()
+		if err == nil {
+			var events []protocol.Event
+			for _, m := range s.filterHistory(translate.FromHistory(agentID, raw)) {
+				if !s.hub.hasMessage(m.ID) {
+					events = append(events, protocol.MessageUpserted(m))
+				}
+			}
+			if _, err := s.hub.append(events...); err != nil {
+				s.log.Error("journal backfill failed", "agent", agentID, "err", err)
+			} else if len(events) > 0 {
+				s.log.Info("backfilled chat history", "agent", agentID, "messages", len(events))
+			}
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if attempt >= 3 {
+			s.log.Warn("backfilling chat history failed; continuing without it", "agent", agentID, "err", err)
+			return
+		}
+		t := time.NewTimer(delay)
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			t.Stop()
+			return
+		}
+		delay *= 4
+	}
+}
+
+// filterHistory drops transcript copies of user messages Hermelien journaled
+// under another id (its own sends, "u:"+clientId, matched by clientId =
+// submission_id).
+func (s *Server) filterHistory(msgs []protocol.Message) []protocol.Message {
+	out := msgs[:0]
+	for _, m := range msgs {
+		if m.Role == protocol.RoleUser && m.ClientID != "" {
+			if id := s.hub.journaledAs(m.ClientID); id != "" && id != m.ID {
+				continue
+			}
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// ---- /api/history ------------------------------------------------------------
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// serveHistory answers GET /api/history?agentId=&before=&limit= with the
+// messages older than before (a message id), oldest first, read from Hermes.
+func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	agentID, before := q.Get("agentId"), q.Get("before")
+	port := s.agents[agentID]
+	if port == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown agent."})
+		return
+	}
+	limit := historyDefault
+	if v, err := strconv.Atoi(q.Get("limit")); err == nil && v > 0 {
+		limit = min(v, historyMax)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), historyTimeout)
+	defer cancel()
+
+	var msgs []protocol.Message
+	var err error
+	switch row, isRow := translate.HistoryRowID(before); {
+	case before == "":
+		msgs, err = s.history(ctx, agentID, port, "", limit)
+	case isRow:
+		msgs, err = s.history(ctx, agentID, port, row, limit)
+	default:
+		// A live message (sent or streamed through Hermelien): page back
+		// from its time.
+		t, ok := s.hub.messageTime(before)
+		if ok {
+			msgs, err = s.historyBefore(ctx, agentID, port, t, limit)
+		}
+	}
+	if err != nil {
+		s.log.Warn("history from hermes failed", "agent", agentID, "err", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": errCopyUnreachable})
+		return
+	}
+	if msgs == nil {
+		msgs = []protocol.Message{}
+	}
+	writeJSON(w, http.StatusOK, msgs)
+}
+
+func (s *Server) history(ctx context.Context, agentID string, port AgentPort, before string, limit int) ([]protocol.Message, error) {
+	raw, err := port.History(ctx, before, limit)
+	if err != nil {
+		return nil, err
+	}
+	return s.filterHistory(translate.FromHistory(agentID, raw)), nil
+}
+
+// historyBefore returns up to limit messages created before t, walking back
+// from the latest transcript page.
+func (s *Server) historyBefore(ctx context.Context, agentID string, port AgentPort, t time.Time, limit int) ([]protocol.Message, error) {
+	var out []protocol.Message // oldest first
+	before := ""
+	for i := 0; i < historySeekPages && len(out) < limit; i++ {
+		raw, err := port.History(ctx, before, limit)
+		if err != nil {
+			return nil, err
+		}
+		if len(raw) == 0 {
+			break
+		}
+		var page []protocol.Message
+		for _, m := range s.filterHistory(translate.FromHistory(agentID, raw)) {
+			if m.CreatedAt.Before(t) {
+				page = append(page, m)
+			}
+		}
+		out = append(page, out...)
+		before = raw[0].ID
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out, nil
+}
+
+// ---- /debug/metrics (QA only) ------------------------------------------------
+
+func (s *Server) postMetrics(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, metricsMaxBody+1))
+	if err != nil || len(body) > metricsMaxBody {
+		http.Error(w, "bad body", http.StatusBadRequest)
+		return
+	}
+	var head struct {
+		Scenario string `json:"scenario"`
+	}
+	if err := json.Unmarshal(body, &head); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	s.metricsMu.Lock()
+	s.metrics = append(s.metrics, metricsBatch{Scenario: head.Scenario, Raw: body})
+	if over := len(s.metrics) - metricsRing; over > 0 {
+		s.metrics = append([]metricsBatch(nil), s.metrics[over:]...)
+	}
+	s.metricsMu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) getMetrics(w http.ResponseWriter, r *http.Request) {
+	scenario := r.URL.Query().Get("scenario")
+	s.metricsMu.Lock()
+	out := []json.RawMessage{}
+	for _, b := range s.metrics {
+		if scenario == "" || b.Scenario == scenario {
+			out = append(out, b.Raw)
+		}
+	}
+	s.metricsMu.Unlock()
+	writeJSON(w, http.StatusOK, out)
+}
+
+// ---- static files ------------------------------------------------------------
+
+// noCacheFiles are revalidated on every load so a rebuild reaches clients.
+var noCacheFiles = map[string]bool{
+	"/index.html":           true,
+	"/sw.js":                true,
+	"/sw-reset.js":          true, // the kill-switch worker
+	"/manifest.webmanifest": true,
+	"/version.json":         true,
+}
+
+var contentTypes = map[string]string{
+	".js":          "text/javascript; charset=utf-8",
+	".mjs":         "text/javascript; charset=utf-8",
+	".css":         "text/css; charset=utf-8",
+	".html":        "text/html; charset=utf-8",
+	".json":        "application/json",
+	".webmanifest": "application/manifest+json",
+	".svg":         "image/svg+xml",
+	".png":         "image/png",
+	".ico":         "image/x-icon",
+	".woff2":       "font/woff2",
+	".map":         "application/json",
+}
+
+// serveStatic serves the built PWA from disk (no in-memory caching, so a
+// rebuild is live at once). Extensionless paths that accept HTML get
+// index.html (client routes); any other missing file is a plain 404, never
+// index.html, so a stale chunk fails as a missing script, not a MIME error.
+func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	p := path.Clean("/" + r.URL.Path)
+	if p == "/" {
+		p = "/index.html"
+	}
+	if s.serveFile(w, r, p) {
+		return
+	}
+	if path.Ext(p) == "" && strings.Contains(r.Header.Get("Accept"), "text/html") && s.serveFile(w, r, "/index.html") {
+		return
+	}
+	http.NotFound(w, r)
+}
+
+// serveFile serves the static file at URL path p and reports whether it
+// existed.
+func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, p string) bool {
+	if s.cfg.StaticDir == "" {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if strings.HasPrefix(seg, ".") && seg != "" {
+			return false // no dotfiles
+		}
+	}
+	f, err := os.Open(filepath.Join(s.cfg.StaticDir, filepath.FromSlash(p)))
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			s.log.Warn("static file", "path", p, "err", err)
+		}
+		return false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.IsDir() {
+		return false
+	}
+	h := w.Header()
+	ext := path.Ext(p)
+	ct := contentTypes[ext]
+	if ct == "" {
+		ct = mime.TypeByExtension(ext)
+	}
+	if ct != "" {
+		h.Set("Content-Type", ct)
+	}
+	h.Set("X-Content-Type-Options", "nosniff")
+	switch {
+	case noCacheFiles[p] || ext == ".html":
+		h.Set("Cache-Control", "no-cache")
+	case strings.HasPrefix(p, "/assets/"):
+		h.Set("Cache-Control", "public, max-age=31536000, immutable")
+	default:
+		h.Set("Cache-Control", "public, max-age=86400")
+	}
+	http.ServeContent(w, r, p, fi.ModTime(), f)
+	return true
+}
+
+// ---- seeding (perf tests) ----------------------------------------------------
+
+// Seed journals n synthetic messages for agentID (perf tests with a fake
+// gateway). It does nothing if the journal already holds them.
+func (s *Server) Seed(agentID string, n int) error {
+	if n <= 0 || s.hub.hasMessage("seed:0") {
+		return nil
+	}
+	start := time.Now().Add(-time.Duration(n) * time.Minute).UTC()
+	const batch = 1000
+	events := make([]protocol.Event, 0, batch)
+	for i := 0; i < n; i++ {
+		role := protocol.RoleUser
+		if i%2 == 1 {
+			role = protocol.RoleAgent
+		}
+		events = append(events, protocol.MessageUpserted(protocol.Message{
+			ID:        "seed:" + strconv.Itoa(i),
+			AgentID:   agentID,
+			Role:      role,
+			Text:      seedText(i),
+			State:     protocol.StateComplete,
+			CreatedAt: start.Add(time.Duration(i) * time.Minute),
+		}))
+		if len(events) == batch || i == n-1 {
+			if _, err := s.hub.append(events...); err != nil {
+				return fmt.Errorf("seed: %w", err)
+			}
+			events = events[:0]
+		}
+	}
+	return nil
+}
+
+// seedText varies message length and shape the way a real chat does.
+func seedText(i int) string {
+	switch i % 7 {
+	case 0:
+		return fmt.Sprintf("Message %d: short one.", i)
+	case 1:
+		return fmt.Sprintf("Reply %d. %s", i, strings.Repeat("A sentence of an ordinary answer that wraps over a few lines. ", 1+i%5))
+	case 2:
+		return fmt.Sprintf("Question %d?", i)
+	case 3:
+		return fmt.Sprintf("Here is code for %d:\n\n```go\nfunc f%d() int {\n\treturn %d\n}\n```\n\nThat should do it.", i, i, i)
+	case 4:
+		return fmt.Sprintf("Ok %d", i)
+	case 5:
+		return fmt.Sprintf("Summary %d:\n\n- first point\n- second point with **bold**\n- third point\n\n| a | b |\n|---|---|\n| %d | %d |", i, i, i*2)
+	default:
+		return fmt.Sprintf("Thanks! (%d)", i)
+	}
+}

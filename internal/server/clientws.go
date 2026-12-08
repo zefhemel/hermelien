@@ -1,0 +1,251 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/coder/websocket"
+
+	"hermelien/internal/protocol"
+	"hermelien/internal/translate"
+)
+
+// Friendly copy for error frames. Raw Hermes errors never reach clients.
+const (
+	errCopyUnreachable = "Couldn't reach Hermes. We'll keep trying."
+	errCopyBadSend     = "That message couldn't be sent."
+	errCopyNoAgent     = "That agent isn't available right now."
+	errCopyServer      = "Something went wrong on the server. We'll keep trying."
+)
+
+const (
+	maxClientFrame  = 1 << 20  // bytes
+	maxMessageText  = 64 << 10 // bytes of a sent message
+	maxClientIDLen  = 128
+	maxQueuedFrames = 20000 // a client this far behind is dropped; it resyncs by cursor
+	pingEvery       = 30 * time.Second
+	writeTimeout    = 15 * time.Second
+	submitTimeout   = 2 * time.Minute
+)
+
+// session is one connected client WebSocket. Frames to the client go through
+// an unbounded-but-capped queue drained by a single writer goroutine, so the
+// hub never blocks on a slow client.
+type session struct {
+	srv *Server
+	ws  *websocket.Conn
+
+	// Guarded by hub.mu.
+	subscribed bool
+	cursor     int64
+
+	mu     sync.Mutex
+	queue  [][]byte
+	wake   chan struct{}
+	closed bool
+	done   chan struct{}
+}
+
+func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: s.cfg.OriginPatterns})
+	if err != nil {
+		return // Accept wrote the response
+	}
+	ws.SetReadLimit(maxClientFrame)
+	sess := &session{srv: s, ws: ws, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	s.hub.add(sess)
+	defer s.hub.remove(sess)
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(s.ctx, cancel) // server shutdown
+	defer stop()
+	go sess.writeLoop(ctx, cancel)
+	go sess.pingLoop(ctx, cancel)
+
+	for {
+		_, data, err := ws.Read(ctx)
+		if err != nil {
+			break
+		}
+		f, err := protocol.DecodeClientFrame(data)
+		if err != nil {
+			s.log.Debug("bad client frame", "err", err)
+			continue
+		}
+		switch f := f.(type) {
+		case protocol.HelloFrame:
+			if err := s.hub.subscribe(sess, f.Cursor); err != nil {
+				s.log.Error("client sync failed", "err", err)
+				sess.enqueue(protocol.ErrorFrame{Message: errCopyServer})
+			}
+		case protocol.SendFrame:
+			s.handleSend(sess, f)
+		case protocol.HistoryFrame:
+			// History is paged over HTTP (/api/history); there is no server
+			// frame to answer this with.
+		}
+	}
+	sess.close()
+	ws.CloseNow()
+}
+
+// enqueue queues a frame for the client. It never blocks.
+func (s *session) enqueue(frame any) {
+	b, err := json.Marshal(frame)
+	if err != nil {
+		s.srv.log.Error("marshal frame", "err", err)
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if len(s.queue) >= maxQueuedFrames {
+		s.mu.Unlock()
+		s.srv.log.Warn("client too slow; dropping it (it will resync)")
+		s.close()
+		s.ws.CloseNow()
+		return
+	}
+	s.queue = append(s.queue, b)
+	s.mu.Unlock()
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *session) close() {
+	s.mu.Lock()
+	if !s.closed {
+		s.closed = true
+		close(s.done)
+	}
+	s.queue = nil
+	s.mu.Unlock()
+}
+
+func (s *session) writeLoop(ctx context.Context, cancel context.CancelFunc) {
+	defer cancel()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.done:
+			return
+		case <-s.wake:
+		}
+		for {
+			s.mu.Lock()
+			q := s.queue
+			s.queue = nil
+			s.mu.Unlock()
+			if len(q) == 0 {
+				break
+			}
+			for _, b := range q {
+				wctx, wcancel := context.WithTimeout(ctx, writeTimeout)
+				err := s.ws.Write(wctx, websocket.MessageText, b)
+				wcancel()
+				if err != nil {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (s *session) pingLoop(ctx context.Context, cancel context.CancelFunc) {
+	t := time.NewTicker(pingEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		pctx, pcancel := context.WithTimeout(ctx, writeTimeout)
+		err := s.ws.Ping(pctx)
+		pcancel()
+		if err != nil {
+			cancel()
+			return
+		}
+	}
+}
+
+// handleSend journals the user message, acks it, then submits it to Hermes.
+// A clientId is handled once: a repeat only gets its ack again, unless the
+// first attempt failed, in which case it is retried (Hermes itself admits a
+// submission_id once, so a retry never creates a second turn).
+func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
+	if f.ClientID == "" || len(f.ClientID) > maxClientIDLen || strings.TrimSpace(f.Text) == "" ||
+		len(f.Text) > maxMessageText || !utf8.ValidString(f.Text) {
+		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyBadSend})
+		return
+	}
+	msgID := translate.UserMessageID(f.ClientID)
+	st, fresh := s.hub.claimSend(f.ClientID, msgID, time.Now().UTC())
+	if !fresh {
+		sess.enqueue(protocol.AckFrame{ClientID: f.ClientID, MessageID: st.messageID})
+		return
+	}
+	msg := protocol.Message{
+		ID:        msgID,
+		AgentID:   f.AgentID,
+		ClientID:  f.ClientID,
+		Role:      protocol.RoleUser,
+		Text:      f.Text,
+		State:     protocol.StateComplete,
+		CreatedAt: st.createdAt,
+	}
+	port := s.agents[f.AgentID]
+	if port == nil {
+		msg.State = protocol.StateFailed
+	}
+	if _, err := s.hub.append(protocol.MessageUpserted(msg)); err != nil {
+		s.log.Error("journal user message", "err", err)
+		s.hub.releaseSend(f.ClientID)
+		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyServer})
+		return
+	}
+	sess.enqueue(protocol.AckFrame{ClientID: f.ClientID, MessageID: msgID})
+	if port == nil {
+		s.hub.finishSend(f.ClientID, sendFailed)
+		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyNoAgent})
+		return
+	}
+
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		ctx, cancel := context.WithTimeout(s.ctx, submitTimeout)
+		defer cancel()
+		err := port.Submit(ctx, f.Text, f.ClientID)
+		if err == nil {
+			s.hub.finishSend(f.ClientID, sendDone)
+			return
+		}
+		if errors.Is(s.ctx.Err(), context.Canceled) {
+			// Shutting down: leave the message as sent; a client retry
+			// after restart is deduplicated by Hermes.
+			s.hub.finishSend(f.ClientID, sendFailed)
+			return
+		}
+		s.log.Warn("hermes submit failed", "agent", f.AgentID, "err", err)
+		msg.State = protocol.StateFailed
+		if _, err := s.hub.append(protocol.MessageUpserted(msg)); err != nil {
+			s.log.Error("journal failed message", "err", err)
+		}
+		s.hub.finishSend(f.ClientID, sendFailed)
+		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyUnreachable})
+	}()
+}

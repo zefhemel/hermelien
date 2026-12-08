@@ -1,0 +1,216 @@
+// Command hermelien is the Hermelien server: it attaches to the local Hermes
+// gateway, journals the default agent's Bot Chat, and serves the PWA and its
+// sync WebSocket.
+//
+//	go run ./cmd/hermelien                         # real install, 127.0.0.1:8740
+//	go run ./cmd/hermelien --hermes=fake:internal/hermes/testdata/recordings/chat.jsonl --db /tmp/h.db --qa
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"hermelien/internal/hermes"
+	"hermelien/internal/hermes/fakegw"
+	"hermelien/internal/journal"
+	"hermelien/internal/protocol"
+	"hermelien/internal/server"
+)
+
+// agentID is the only agent M1 talks to.
+const agentID = "default"
+
+const (
+	compactEvery = time.Hour
+	compactKeep  = 50000
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "hermelien:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	home, _ := os.UserHomeDir()
+	addr := flag.String("addr", "127.0.0.1:8740", "listen address")
+	hermesBin := flag.String("hermes-bin", defaultHermesBin(home), "hermes CLI binary")
+	dbPath := flag.String("db", filepath.Join(home, ".hermelien", "journal.db"), "journal database")
+	static := flag.String("static", "web/dist", "directory of the built PWA")
+	qa := flag.Bool("qa", false, "enable QA endpoints (/debug/metrics)")
+	hermesMode := flag.String("hermes", "", `"" for the real install, or "fake:<recording.jsonl>[,<recording.jsonl>…]" to replay recordings`)
+	seed := flag.Int("seed-messages", 0, "journal N synthetic messages (perf tests; --hermes=fake only)")
+	origins := flag.String("allow-origin", "", "comma-separated extra hosts allowed to open /ws cross-origin (e.g. a Vite dev server)")
+	flag.Parse()
+
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	slog.SetDefault(log)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	fake := strings.HasPrefix(*hermesMode, "fake:")
+	switch {
+	case *hermesMode != "" && !fake:
+		return fmt.Errorf("--hermes must be empty or fake:<recordings>")
+	case *seed > 0 && !fake:
+		return errors.New("--seed-messages needs --hermes=fake:…")
+	}
+
+	if err := os.MkdirAll(filepath.Dir(*dbPath), 0o700); err != nil {
+		return err
+	}
+	j, err := journal.Open(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer j.Close()
+
+	info := protocol.Agent{ID: agentID, Name: agentID}
+	var dial hermes.DialFunc
+	if fake {
+		var paths []string
+		for _, p := range strings.Split(strings.TrimPrefix(*hermesMode, "fake:"), ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				paths = append(paths, p)
+			}
+		}
+		gw, err := fakegw.Open(paths...)
+		if err != nil {
+			return err
+		}
+		defer gw.Close()
+		dial = func(ctx context.Context, _ hermes.AttachMode) (*hermes.Conn, error) {
+			return hermes.Dial(ctx, gw.AttachResult())
+		}
+		log.Info("using the fake gateway", "recordings", paths)
+	} else {
+		info = setupAgent(ctx, log, *hermesBin, info)
+		dial = hermes.AttachDialer(*hermesBin, agentID)
+	}
+
+	agent := hermes.NewAgent(agentID, dial)
+	var extra []string
+	for _, o := range strings.Split(*origins, ",") {
+		if o = strings.TrimSpace(o); o != "" {
+			extra = append(extra, o)
+		}
+	}
+	srv := server.New(server.Config{
+		Addr:           *addr,
+		StaticDir:      *static,
+		QA:             *qa,
+		AgentInfo:      map[string]protocol.Agent{agentID: info},
+		OriginPatterns: extra,
+		Logger:         log,
+	}, map[string]server.AgentPort{agentID: agent}, j)
+	if *seed > 0 {
+		if err := srv.Seed(agentID, *seed); err != nil {
+			return err
+		}
+		log.Info("seeded messages", "n", *seed)
+	}
+	if _, err := os.Stat(*static); err != nil {
+		log.Warn("static directory missing; only the API is served", "dir", *static)
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	agentDone := make(chan struct{})
+	go func() { defer close(agentDone); agent.Run(runCtx) }()
+	srvDone := make(chan struct{})
+	go func() { defer close(srvDone); srv.Run(runCtx) }()
+	go compactLoop(runCtx, log, j)
+
+	hs := &http.Server{Addr: *addr, Handler: srv, ReadHeaderTimeout: 10 * time.Second}
+	errc := make(chan error, 1)
+	go func() { errc <- hs.ListenAndServe() }()
+	log.Info("hermelien listening", "addr", "http://"+*addr, "static", *static, "qa", *qa)
+
+	select {
+	case err := <-errc:
+		cancel()
+		return err
+	case <-ctx.Done():
+	}
+	log.Info("shutting down")
+	sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer scancel()
+	cancel()
+	_ = hs.Shutdown(sctx)
+	<-srvDone
+	<-agentDone
+	return nil
+}
+
+func defaultHermesBin(home string) string {
+	if p, err := exec.LookPath("hermes"); err == nil {
+		return p
+	}
+	return filepath.Join(home, ".local", "bin", "hermes")
+}
+
+// setupAgent reads the agent's profile (display name, title) and makes sure
+// Hermes Desktop's agent marker exists when no profile carries it, the way
+// Desktop sets up an install. Failures are logged, never fatal.
+func setupAgent(ctx context.Context, log *slog.Logger, hermesBin string, info protocol.Agent) protocol.Agent {
+	lctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	profiles, err := hermes.ListProfiles(lctx, hermesBin)
+	if err != nil {
+		log.Warn("listing hermes profiles failed; using defaults", "err", err)
+		return info
+	}
+	marked := false
+	var self *hermes.AgentInfo
+	for i, p := range profiles {
+		marked = marked || p.HasBotsMarker
+		if p.ID == info.ID {
+			self = &profiles[i]
+		}
+	}
+	if self == nil {
+		return info
+	}
+	info.Name, info.Title, info.Avatar = self.Name, self.Title, self.AvatarURL
+	if info.Name == "" {
+		info.Name = info.ID
+	}
+	if !marked && self.ProfileYAML != "" {
+		changed, err := hermes.EnsureBotsMarker(self.ProfileYAML)
+		switch {
+		case err != nil:
+			log.Warn("writing the hermes-bots marker failed", "err", err)
+		case changed:
+			log.Info("wrote the hermes-bots marker", "file", self.ProfileYAML)
+		}
+	}
+	return info
+}
+
+func compactLoop(ctx context.Context, log *slog.Logger, j *journal.Journal) {
+	t := time.NewTicker(compactEvery)
+	defer t.Stop()
+	for {
+		if err := j.Compact(compactKeep); err != nil {
+			log.Warn("journal compaction failed", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
