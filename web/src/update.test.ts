@@ -189,6 +189,52 @@ describe("update machinery", () => {
     u.dispose();
   });
 
+  it("applies an update found on resume before any interaction, keeping the draft (U-ios-1)", async () => {
+    const u = createUpdater(deps());
+    await u.start();
+    win.dispatchEvent(new Event("keydown")); // typed a draft earlier
+    vi.advanceTimersByTime(20_000);
+    composer = { focused: true, text: "draft u1" }; // iOS refocuses the field on resume
+    doc.setVisibility("hidden");
+    vi.advanceTimersByTime(10_000);
+    // Rebuilt while in the background; the resume check finds it.
+    const w = new FakeWorker();
+    container.reg.update.mockImplementation(async () => {
+      container.reg.waiting = w;
+    });
+    doc.setVisibility("visible");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(skipWaitingPosts(w)).toBe(1);
+    expect(storage.getItem(DRAFT_KEY)).toBe("draft u1");
+    u.dispose();
+  });
+
+  it("does not apply on resume once the user typed after resuming", async () => {
+    const u = createUpdater(deps());
+    await u.start();
+    vi.advanceTimersByTime(20_000);
+    doc.setVisibility("hidden");
+    vi.advanceTimersByTime(10_000);
+    const w = new FakeWorker();
+    let resolve!: () => void;
+    container.reg.update.mockImplementation(
+      () =>
+        new Promise<void>((r) => {
+          resolve = () => {
+            container.reg.waiting = w;
+            r();
+          };
+        }),
+    );
+    doc.setVisibility("visible");
+    composer = { focused: true, text: "typing" };
+    win.dispatchEvent(new Event("keydown"));
+    resolve();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(skipWaitingPosts(w)).toBe(0);
+    u.dispose();
+  });
+
   it("applies when idle with empty composer and no stream", async () => {
     vi.advanceTimersByTime(10_000);
     streaming = true;
@@ -338,12 +384,14 @@ describe("update machinery", () => {
     await u.start();
     expect(container.reg.update).toHaveBeenCalledTimes(1); // launch
 
-    vi.advanceTimersByTime(10_000);
+    vi.advanceTimersByTime(2_000);
     doc.setVisibility("hidden");
     doc.setVisibility("visible");
-    expect(container.reg.update).toHaveBeenCalledTimes(1); // within 60 s of the last check
+    expect(container.reg.update).toHaveBeenCalledTimes(1); // within 5 s of the last check
 
-    vi.advanceTimersByTime(55_000);
+    // U-ios-1: rebuilt while in the background, resumed 10 s after launch:
+    // the resume checks (a 60 s throttle left it on the old build).
+    vi.advanceTimersByTime(8_000);
     doc.setVisibility("hidden");
     doc.setVisibility("visible");
     expect(container.reg.update).toHaveBeenCalledTimes(2);

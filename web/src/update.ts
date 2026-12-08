@@ -17,7 +17,7 @@ export const LOAD_ERROR_MESSAGE = "Something went wrong loading Hermelien. Pull 
 
 const FRESH_LAUNCH_MS = 3_000;
 const IDLE_MS = 2_000;
-const VISIBLE_CHECK_THROTTLE_MS = 60_000;
+const VISIBLE_CHECK_THROTTLE_MS = 5_000;
 const PERIODIC_CHECK_MS = 30 * 60_000;
 const SAFE_POLL_MS = 500;
 const DRAFT_SAVE_TIMEOUT_MS = 1_000;
@@ -175,6 +175,8 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
   let lastCheck = -Infinity;
   let lastActivity = 0;
   let interacted = false;
+  /** When the page last became visible again (-Infinity: not resumed yet). */
+  let resumedAt = -Infinity;
   /** A new worker is waiting for SKIP_WAITING. */
   let waiting: WorkerLike | null = null;
   /** Another tab activated a new worker; this page still runs the old build. */
@@ -199,6 +201,11 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
     return !busyFocus && c.text.trim() === "" && !d.streaming() && d.now() - lastActivity >= IDLE_MS;
   };
   const isFreshLaunch = () => !interacted && d.now() < FRESH_LAUNCH_MS;
+  // Just back from the background, before the user has done anything: like a
+  // fresh launch (U-ios-1: rebuilt while in the background, the resume lands
+  // on the new build). iOS refocuses the composer on resume, so focus and a
+  // draft don't block it; the draft is saved and restored.
+  const isFreshResume = () => lastActivity < resumedAt && d.now() - resumedAt < FRESH_LAUNCH_MS;
 
   const stopPoll = () => {
     if (pollTimer !== undefined) clearInterval(pollTimer);
@@ -233,7 +240,7 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
 
   const evaluate = () => {
     if (applying || reloaded || (!waiting && !needsReload)) return;
-    if (isFreshLaunch() || isSafeIdle()) void apply();
+    if (isFreshLaunch() || isFreshResume() || isSafeIdle()) void apply();
   };
 
   const pending = () => {
@@ -315,6 +322,7 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
         if (d.doc.visibilityState === "hidden") {
           if (waiting || needsReload) void apply();
         } else {
+          resumedAt = d.now();
           check("visible");
         }
       });
