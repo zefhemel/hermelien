@@ -70,6 +70,29 @@ test.describe("keyboard", () => {
     expect(s?.maxScrollY).toBe(0);
     expect(s?.unexpectedJumps).toBe(0);
   });
+
+  // S12 (standalone, landscape, keyboard open): the visual viewport leaves the
+  // list less height than its own header padding. The list must still end at
+  // the composer, not spill over it.
+  test("messages never paint over the composer when there is no room", async ({ page }) => {
+    await page.goto("/?qa=1");
+    await waitOnline(page);
+    await composer(page).fill("ping");
+    await sendButton(page).tap();
+    await expect(page.locator(".bubble-agent", { hasText: /^\s*pong\s*$/ })).toBeVisible();
+    await composer(page).tap();
+
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: size.height, height: 110 });
+    await page.waitForTimeout(300);
+    const hit = await page.evaluate(() => {
+      const ta = document.querySelector("[data-composer]")!.getBoundingClientRect();
+      const el = document.elementFromPoint(ta.left + 20, ta.top + ta.height / 2);
+      return el?.closest(".composer") ? "composer" : (el?.className ?? "none");
+    });
+    expect(hit).toBe("composer");
+    await page.setViewportSize(size);
+  });
 });
 
 test.describe("rotation", () => {
