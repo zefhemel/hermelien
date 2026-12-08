@@ -11,7 +11,8 @@ import {
   resetChat,
   upsertPrompt,
 } from "../store/chat";
-import { answerPrompt, offlineConn, type Requests } from "../sync/actions";
+import { offlineConn, type Requests } from "../sync/actions";
+import { answerPrompt } from "../sync/cardActions";
 import { ConnectionContext } from "./ConnectionContext";
 import { ActivitySheet } from "./ActivitySheet";
 import { PromptCard } from "./PromptCard";

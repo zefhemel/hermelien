@@ -4,17 +4,23 @@
 // most once per animation frame; nothing else in the list re-renders. A
 // streaming reply with no text yet shows typing dots. What the agent is doing
 // (a tool call) shows on a quiet line under a reply in progress, and folds into
-// a tappable summary above the reply once it is done (activity.ts).
+// a tappable summary above the reply once it is done (activity.ts). Text with
+// a ref (@session:, @url:, @file: …) shows its refs as chips once the cards
+// chunk is in (refs.ts, RefText.tsx), loading it if needed.
 
 import { effect } from "@preact/signals";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { currentStep, reducedMotion } from "../model";
 import type { Message as ChatMessage, Step } from "../protocol";
 import { activitySummary, formatDuration, stepDetail, stepLabel } from "./activity";
-import { liveText, status } from "../store/chat";
+import { connection, liveText, status } from "../store/chat";
 import { freshIds } from "./fresh";
+import { cardModule, loadCards } from "./lazyCards";
 import { renderMarkdown, splitBlocks } from "./markdown";
 import { revealStep } from "./reveal";
+
+/** Text that may hold a ref; only such text loads the cards chunk for chips. */
+export const REF_HINT = /@(?:session|url|file|folder|line|image):/;
 
 export interface MessageProps {
   msg: ChatMessage;
@@ -174,10 +180,10 @@ export function Typing({ agentId }: { agentId: string }) {
  * Renders a reply chunk by chunk (splitBlocks), reusing the HTML of chunks
  * that did not change: a growing reply re-parses only its end.
  */
-function renderBlocks(text: string, cache: Map<string, string>): string[] {
+function renderBlocks(text: string, cache: Map<string, string>, render: (md: string) => string): string[] {
   const next = new Map<string, string>();
   const out = splitBlocks(text).map((b) => {
-    const html = cache.get(b) ?? next.get(b) ?? renderMarkdown(b);
+    const html = cache.get(b) ?? next.get(b) ?? render(b);
     next.set(b, html);
     return html;
   });
@@ -189,17 +195,26 @@ function renderBlocks(text: string, cache: Map<string, string>): string[] {
 export function Message({ msg, onRetry }: MessageProps) {
   const text = useRevealedText(msg);
   const isAgent = msg.role === "agent";
+  // Chips need the cards chunk: only text with a ref reads (and loads) it.
+  const hasRefs = REF_HINT.test(text);
+  const mod = hasRefs ? cardModule.value : null;
+  const retry = hasRefs && !mod && connection.value === "online";
+  useEffect(() => {
+    if (hasRefs && !mod) void loadCards().catch(() => {});
+  }, [hasRefs, mod, retry]);
+  // A new function when a session title arrives, so the reply renders again.
+  const render = mod ? mod.richRenderer(msg.agentId) : renderMarkdown;
   // A reply seen streaming renders as separate chunks, each its own element,
   // so every frame touches only the chunk that grew, not the whole bubble
   // (Review Focus 4: a 20k-character reply). History renders in one piece.
   const streamedHere = useRef(false);
   if (msg.state === "streaming") streamedHere.current = true;
-  const blockCache = useRef<Map<string, string>>(new Map());
+  const blockCache = useMemo(() => new Map<string, string>(), [render]);
   const blocks = useMemo(
-    () => (isAgent && streamedHere.current ? renderBlocks(text, blockCache.current) : null),
-    [isAgent, text, streamedHere.current],
+    () => (isAgent && streamedHere.current ? renderBlocks(text, blockCache, render) : null),
+    [isAgent, text, streamedHere.current, blockCache],
   );
-  const html = useMemo(() => (isAgent && !blocks ? renderMarkdown(text) : ""), [isAgent, text, blocks]);
+  const html = useMemo(() => (isAgent && !blocks ? render(text) : ""), [isAgent, text, blocks, render]);
   const failed = msg.state === "failed";
   // Animate in once: messages sent from this device.
   const [appear] = useState(() => freshIds.has(msg.id) || (!!msg.clientId && freshIds.has(msg.clientId)));
@@ -237,7 +252,7 @@ export function Message({ msg, onRetry }: MessageProps) {
       ) : isAgent ? (
         <div class={`${cls} md`} dangerouslySetInnerHTML={{ __html: html }} />
       ) : (
-        <div class={cls}>{text}</div>
+        <div class={cls}>{mod ? <mod.RefText text={text} agentId={msg.agentId} /> : text}</div>
       )}
       {step && <ActivityLine step={step} />}
       {failed &&

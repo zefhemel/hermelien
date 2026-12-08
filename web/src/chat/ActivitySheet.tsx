@@ -9,7 +9,7 @@ import { isLiveTask } from "../model";
 import { timeOf } from "../time";
 import type { Prompt, Task } from "../protocol";
 import { connection, prompts, tasks } from "../store/chat";
-import { answerPrompt } from "../sync/actions";
+import { answerPrompt } from "../sync/cardActions";
 import { ConnectionContext } from "./ConnectionContext";
 import { PromptCard } from "./PromptCard";
 import { Sheet } from "./Sheet";

@@ -8,7 +8,7 @@
 import { useState } from "preact/hooks";
 import type { AnswerResult, ApprovalChoice, Prompt, PromptState, Question, QuestionAnswer } from "../protocol";
 import { stateClass } from "../model";
-import { answerSummary } from "../sync/actions";
+import { answerSummary } from "../sync/cardActions";
 import { OFFLINE_COPY } from "./copy";
 import { useAction } from "./useAction";
 

@@ -16,7 +16,7 @@ import {
 } from "../store/chat";
 import { MAX_SEND_BYTES } from "../protocol";
 import { errorCopy } from "../chat/copy";
-import { answerPrompt, queueAction, taskAction } from "./actions";
+import { answerPrompt, queueAction, taskAction } from "./cardActions";
 import { createConnection, type Connection } from "./connection";
 
 /** The copy the user would see for a failed request. */

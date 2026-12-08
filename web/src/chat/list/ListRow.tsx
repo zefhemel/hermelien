@@ -7,7 +7,6 @@ import type { ComponentChildren } from "preact";
 import { useContext, useEffect } from "preact/hooks";
 import type { Message, Task } from "../../protocol";
 import { connection } from "../../store/chat";
-import { answerPrompt } from "../../sync/actions";
 import { ConnectionContext } from "../ConnectionContext";
 import { cardModule, loadCards } from "../lazyCards";
 import { Message as MessageView, Typing } from "../Message";
@@ -64,7 +63,7 @@ export function ListRow({ m, onRetry, onOpenTask }: ListRowProps) {
         <LazyCard
           id={rowKey(m)}
           card={(mod) => (
-            <mod.PromptCard prompt={p} online={connection.value === "online"} onAnswer={(a) => answerPrompt(conn, p, a)} />
+            <mod.PromptCard prompt={p} online={connection.value === "online"} onAnswer={(a) => mod.answerPrompt(conn, p, a)} />
           )}
           fallback={
             <div class="prompt-card">

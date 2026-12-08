@@ -8,7 +8,7 @@
 // - Links open in a new tab with rel="noopener noreferrer".
 // Tables are wrapped in a sideways scroller so wide tables never widen the chat.
 
-import { Marked, Renderer, type Tokens } from "marked";
+import { Marked, Renderer, type MarkedExtension, type Tokens } from "marked";
 
 const SAFE_URL = /^(?:https?:|mailto:)/i;
 
@@ -32,7 +32,8 @@ export function safeURL(href: string | null | undefined): string | null {
   return SAFE_URL.test(url) ? url : null;
 }
 
-const marked = new Marked({
+/** The options chat markdown is built from; refs.ts adds its extension to them. */
+export const markdownOptions: MarkedExtension = {
   gfm: true,
   // Chat text: a single newline is a line break, as typed.
   breaks: true,
@@ -57,7 +58,9 @@ const marked = new Marked({
       return `<div class="table-scroll">${Renderer.prototype.table.call(this, token)}</div>`;
     },
   },
-});
+};
+
+const marked = new Marked(markdownOptions);
 
 /** Renders chat markdown to HTML that is safe to assign to innerHTML. */
 export function renderMarkdown(src: string): string {

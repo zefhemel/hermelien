@@ -9,7 +9,7 @@
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import type { Message, QueueAction } from "../protocol";
 import { upNext } from "../store/chat";
-import { queueAction } from "../sync/actions";
+import { queueAction } from "../sync/cardActions";
 import { ConnectionContext } from "./ConnectionContext";
 import { useAction } from "./useAction";
 

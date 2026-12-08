@@ -1,6 +1,6 @@
 import path from "node:path";
 import { expect, test, waitOnline } from "./fixtures";
-import { RICH_HISTORY, RICH_LIVE } from "./global-setup";
+import { RICH_HISTORY, RICH_LIVE, RICH_REFS } from "./global-setup";
 import { FIXTURES } from "./server";
 
 const FOOTER = /Scheduled job report · \d\d:\d\d/;
@@ -49,5 +49,26 @@ test.describe("scheduled report from history", () => {
     );
     expect(order.filter(Boolean)).toEqual(["report", "reply"]);
     await expect(page.locator("body")).not.toContainText("[Cronjob");
+  });
+});
+
+test.describe("ref chips", () => {
+  test.use({ serverOptions: { recordings: [path.join(FIXTURES, RICH_REFS)] } });
+
+  test("shows @session, @file and @url refs as chips, never in code", async ({ page }) => {
+    await page.goto("/");
+    await waitOnline(page);
+    const list = page.locator("main.list");
+    const session = list.locator(".ref-chip.ref-session");
+    await expect(session).toHaveText("Trip planning");
+    await expect(session).not.toHaveAttribute("href");
+    const file = list.locator(".ref-chip.ref-file");
+    await expect(file).toHaveText("today.md");
+    await expect(file).toHaveAttribute("title", "/home/u/notes/today.md");
+    const url = list.locator(".bubble-user a.ref-chip.ref-url");
+    await expect(url).toHaveAttribute("href", "https://example.com/trip");
+    await expect(list.locator("code", { hasText: "@file:/not/a/chip.txt" })).toHaveCount(1);
+    await expect(list.locator("code", { hasText: "@file:/keep/me.txt" })).toHaveCount(1);
+    await expect(page.locator(".ref-chip")).toHaveCount(3);
   });
 });

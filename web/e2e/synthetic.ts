@@ -22,7 +22,11 @@ export interface ScriptOptions {
   pendingReport?: { title: string; body: string };
   /** The rows session.transcript answers with (oldest first). */
   transcript?: Row[];
-  /** More sessions for session.list, after the Bot Chat (s1). */
+  /**
+   * More sessions for session.list, after the Bot Chat (s1). The fake gateway
+   * answers later session.list calls (title lookups for @session chips) with
+   * the same list.
+   */
   sessions?: { id: string; title: string }[];
 }
 

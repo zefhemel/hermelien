@@ -350,3 +350,28 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Inline ref chips (@session, @url, @file …) in bubbles (src/chat/refs.ts,
+   RefText.tsx): a quiet pill in the bubble's own ink, the basename or title
+   only, the full value in its tooltip. */
+.ref-chip {
+  display: inline-block;
+  max-width: 100%;
+  margin: 0 1px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  color: inherit;
+  font-size: 0.875em;
+  line-height: 1.5;
+  vertical-align: baseline;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+a.ref-chip {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 2px;
+}

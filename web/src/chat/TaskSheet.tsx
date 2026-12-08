@@ -6,7 +6,7 @@ import { useContext, useState } from "preact/hooks";
 import { isLiveTask } from "../model";
 import type { Task, TaskAction } from "../protocol";
 import { connection } from "../store/chat";
-import { taskAction } from "../sync/actions";
+import { taskAction } from "../sync/cardActions";
 import { ConnectionContext } from "./ConnectionContext";
 import { Sheet } from "./Sheet";
 import { STATE_WORD, TaskDot, elapsedText, stepText, useNow } from "./TaskCard";

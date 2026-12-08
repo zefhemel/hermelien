@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Message, Prompt } from "../protocol";
 import { errorCopy } from "../chat/copy";
 import { resetChat } from "../store/chat";
-import { answerSummary, offlineConn, queueAction, SyncError, type Requests } from "./actions";
+import { offlineConn, SyncError, type Requests } from "./actions";
+import { answerSummary, queueAction } from "./cardActions";
 
 const um = (id: string, sec: number, state: Message["state"], agentId = "default"): Message => ({
   id,

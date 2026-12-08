@@ -4,7 +4,16 @@ import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Message as Msg } from "../protocol";
 import { applyLive, liveText, resetChat, setStatus, upsert } from "../store/chat";
+import { cardModule, loadCards } from "./lazyCards";
 import { Message } from "./Message";
+import { RefText } from "./RefText";
+
+const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }));
+vi.mock("../api", async (orig) => ({ ...(await orig<typeof import("../api")>()), apiFetch }));
+vi.mock("./lazyCards", async (orig) => {
+  const m = await orig<typeof import("./lazyCards")>();
+  return { ...m, loadCards: vi.fn(m.loadCards) };
+});
 
 let host: HTMLElement;
 let frames: FrameRequestCallback[];
@@ -223,5 +232,92 @@ describe("Message thinking line", () => {
     act(() => setStatus("default", "Thinking…"));
     expect(host.querySelector(".thinking")).toBeNull();
     expect(host.querySelector(".typing")).not.toBeNull();
+  });
+});
+
+describe("Message ref chips", () => {
+  const flush = () => act(async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  });
+
+  beforeEach(() => {
+    apiFetch.mockReset();
+    vi.mocked(loadCards).mockClear();
+  });
+
+  it("never loads the cards chunk for a message without refs", () => {
+    cardModule.value = null;
+    act(() => render(<Message msg={msg({ text: "plain **words**, see `code`" })} />, host));
+    act(() => render(<Message msg={msg({ id: "u0", role: "user", text: "plain words" })} />, host));
+    expect(loadCards).not.toHaveBeenCalled();
+  });
+
+  it("loads the cards chunk for a message with refs, then shows the chip", async () => {
+    cardModule.value = null;
+    apiFetch.mockReturnValue(new Promise(() => {}));
+    act(() => render(<Message msg={msg({ text: "see @file:/x/y.txt" })} />, host));
+    expect(loadCards).toHaveBeenCalled();
+    await act(() => loadCards());
+    expect(host.querySelector(".ref-chip.ref-file")?.textContent).toBe("y.txt");
+  });
+
+  it("shows a session chip, then its title once fetched", async () => {
+    await loadCards();
+    let answer!: (v: unknown) => void;
+    apiFetch.mockReturnValue(new Promise((r) => (answer = r)));
+    act(() => render(<Message msg={msg({ text: "Earlier, in @session:default/9f3a2c11." })} />, host));
+    const chip = () => host.querySelector(".ref-chip.ref-session")!;
+    expect(chip().textContent).toBe("Session · 9f3a2c");
+    expect(chip().closest("a, button")).toBeNull();
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    expect(apiFetch.mock.calls[0][0]).toBe("/api/sessions/title?agentId=default&ref=default%2F9f3a2c11");
+    answer({ title: "Trip planning" });
+    await flush();
+    expect(chip().textContent).toBe("Trip planning");
+    expect(chip().getAttribute("title")).toBe("default/9f3a2c11");
+  });
+
+  it("asks for a title once, caches an empty one, and retries after a network error", async () => {
+    await loadCards();
+    apiFetch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const text = "in @session:default/aa11bb22";
+    act(() => render(<Message msg={msg({ text })} />, host));
+    await flush();
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    apiFetch.mockResolvedValueOnce({ title: "" });
+    act(() => render(null, host));
+    act(() => render(<Message msg={msg({ id: "a2", text })} />, host));
+    await flush();
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    act(() => render(null, host));
+    act(() => render(<Message msg={msg({ id: "a3", text })} />, host));
+    await flush();
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    expect(host.querySelector(".ref-session")?.textContent).toBe("Session · aa11bb");
+  });
+
+  it("shows a url chip in a user message", async () => {
+    await loadCards();
+    act(() => render(<Message msg={msg({ id: "u1", role: "user", text: "plan for @url:https://example.com/trip" })} />, host));
+    const a = host.querySelector<HTMLAnchorElement>(".bubble-user a.ref-chip.ref-url")!;
+    expect(a.getAttribute("href")).toBe("https://example.com/trip");
+    expect(a.textContent).toBe("example.com/trip");
+    expect(host.querySelector(".bubble-user")!.textContent).toBe("plan for example.com/trip");
+  });
+});
+
+describe("RefText", () => {
+  it("makes chips outside backtick spans and shows the rest as typed", () => {
+    act(() => render(<RefText text={"look @url:https://a.example and `@file:/z`"} agentId="default" />, host));
+    expect(host.querySelectorAll(".ref-chip")).toHaveLength(1);
+    expect(host.querySelector("a.ref-chip.ref-url")?.getAttribute("href")).toBe("https://a.example");
+    expect(host.querySelector("code")?.textContent).toBe("`@file:/z`");
+    expect(host.textContent).toBe("look a.example and `@file:/z`");
+  });
+
+  it("makes no chip inside a fence", () => {
+    act(() => render(<RefText text={"```\n@file:/a\n```\nthen @file:/b"} agentId="default" />, host));
+    expect(host.querySelectorAll(".ref-chip")).toHaveLength(1);
+    expect(host.querySelector(".ref-chip")?.textContent).toBe("b");
   });
 });

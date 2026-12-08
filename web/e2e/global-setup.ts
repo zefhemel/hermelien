@@ -21,6 +21,7 @@ export const STREAM_CHARS = 20_000;
 /** rich.spec.ts's scripts, in e2e/.fixtures. */
 export const RICH_LIVE = "rich-live.jsonl";
 export const RICH_HISTORY = "rich-history.jsonl";
+export const RICH_REFS = "rich-refs.jsonl";
 /** The live report's body: a heading and 30 list lines, far taller than the card's clamp. */
 export const REPORT_BODY = ["## Garden", ...Array.from({ length: 30 }, (_, i) => `- bed ${i + 1}: watered`)].join("\n");
 
@@ -85,7 +86,7 @@ function writeLongFixture(): void {
   writeFileSync(path.join(FIXTURES, "long20k.jsonl"), out.map((l) => JSON.stringify(l)).join("\n") + "\n");
 }
 
-/** The scheduled job report scripts (rich.spec.ts). */
+/** The scheduled job report and ref chip scripts (rich.spec.ts). */
 function writeRichFixtures(): void {
   mkdirSync(FIXTURES, { recursive: true });
   writeFileSync(path.join(FIXTURES, RICH_LIVE), syntheticScript({ pendingReport: { title: "Plant watering", body: REPORT_BODY } }));
@@ -97,6 +98,23 @@ function writeRichFixtures(): void {
         { role: "user", text: cronText("Plant watering", "## Garden\n- tomatoes: dry"), timestamp: at, row_id: 41, display_kind: null },
         { role: "assistant", text: "Watered everything.", timestamp: at + 5, row_id: 42 },
       ],
+    }),
+  );
+  writeFileSync(
+    path.join(FIXTURES, RICH_REFS),
+    syntheticScript({
+      transcript: [
+        { role: "user", text: "plan for @url:https://example.com/trip and `@file:/keep/me.txt`", timestamp: at, row_id: 51 },
+        {
+          role: "assistant",
+          text:
+            "Earlier we did this in @session:default/x1. Notes are in @file:/home/u/notes/today.md.\n\n" +
+            "`@file:/not/a/chip.txt`",
+          timestamp: at + 5,
+          row_id: 52,
+        },
+      ],
+      sessions: [{ id: "x1", title: "Trip planning" }],
     }),
   );
 }
