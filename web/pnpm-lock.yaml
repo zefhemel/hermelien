@@ -194,6 +194,9 @@ importers:
       happy-dom:
         specifier: ^21.0.4
         version: 21.0.4
+      terser:
+        specifier: ^5.51.4
+        version: 5.51.4
       typescript:
         specifier: ~7.0.2
         version: 7.0.2

@@ -5,7 +5,7 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Message } from "../protocol";
-import { agents, connection, prompts, status, tasks } from "../store/chat";
+import { agents, connection, prompts, status, tasks, upNext } from "../store/chat";
 import { attentionOf } from "./attention";
 import { Composer } from "./Composer";
 import { Header } from "./Header";
@@ -14,7 +14,6 @@ import { applyTint, lookOf, readLook, saveLook } from "./look";
 import type { FetchHistory } from "../sync/history";
 import { MessageList } from "./MessageList";
 import { UpdateNotice, useServerUpdate, type UpdateApi } from "./UpdateNotice";
-import { UpNextTray } from "./UpNextTray";
 
 /** A downward drag longer than this on the list dismisses the keyboard. */
 export const DISMISS_DRAG_PX = 32;
@@ -63,6 +62,8 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
   // The task whose sheet is open (by id, so the sheet follows its updates).
   const [openTask, setOpenTask] = useState<string | null>(null);
   const cards = cardModule.value;
+  // The up next tray comes with the cards chunk: load it as soon as a message waits.
+  if (!cards && upNext(agentId).value.length > 0) void loadCards().catch(() => {});
   const taskList = tasks(agentId).value;
   const shownTask = openTask ? taskList.find((t) => t.id === openTask) : undefined;
   const [activity, setActivity] = useState(false);
@@ -149,7 +150,7 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
         onPinnedChange={(p) => (pinned.current = p)}
       />
       {/* In the composer's flow: the list gives it room, as when the composer grows. */}
-      <UpNextTray key={agentId} agentId={agentId} online={connection.value === "online"} />
+      {cards && <cards.UpNextTray key={agentId} agentId={agentId} online={connection.value === "online"} />}
       <Composer onSend={onSend} initialText={initialDraft} onDraft={onDraft} fieldRef={field} />
       {editing && cards && (
         <cards.BotSheet

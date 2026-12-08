@@ -71,6 +71,13 @@ export default defineConfig({
   build: {
     manifest: true, // read by scripts/check-size.mjs
     target: "es2022",
+    // Every browser that runs es2022 has modulepreload (and Vite's preload
+    // helper falls back to rel=preload without it): the polyfill is dead weight.
+    modulePreload: { polyfill: false },
+    // Terser packs the first-screen JS ~0.25 KB gz smaller than the default
+    // minifier (scripts/check-size.mjs budgets it).
+    minify: "terser",
+    terserOptions: { compress: { passes: 2 }, module: true, ecma: 2020 },
   },
   test: {
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
