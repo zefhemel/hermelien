@@ -173,17 +173,6 @@ type transcriptRow struct {
 	} `json:"display_metadata"`
 }
 
-type profilesListResult struct {
-	Profiles []struct {
-		Name        string                     `json:"name"`
-		Path        string                     `json:"path"`
-		IsDefault   bool                       `json:"is_default"`
-		Description string                     `json:"description"`
-		DisplayName string                     `json:"display_name"`
-		UIMeta      map[string]json.RawMessage `json:"ui_meta"`
-	} `json:"profiles"`
-}
-
 // Answers to prompts: exactly the keys the authority accepts.
 
 type approvalRespondParams struct {

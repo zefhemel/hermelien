@@ -126,6 +126,7 @@ func run() error {
 	info := protocol.Agent{ID: agentID, Name: agentID}
 	var dial hermes.DialFunc
 	var avatar server.Avatar
+	var bots server.BotEditor
 	if fake {
 		paths := splitList(strings.TrimPrefix(*hermesMode, "fake:"))
 		gw, err := fakegw.Open(paths...)
@@ -138,16 +139,18 @@ func run() error {
 		}
 		log.Info("using the fake gateway", "recordings", paths)
 	} else {
-		info, avatar = setupAgent(ctx, log, *hermesBin, info)
 		dial = hermes.AttachDialer(*hermesBin, agentID)
+		// Bot editing stays off in fake mode: fakegw only replays recordings,
+		// which hold no profiles.describe/get_asset/configure/set_asset
+		// answers, and every profile call would use up a recorded connection
+		// the agent's replay needs.
+		profiles := hermes.NewProfiles(dial, 60*time.Second)
+		info, avatar = setupAgent(ctx, log, profiles, info)
+		bots = profiles
 	}
 
 	agent := hermes.NewAgent(agentID, dial)
 	extra := splitList(*origins)
-	var bots server.BotEditor
-	if *hermesMode == "" {
-		bots = botEditor{hermes.Bots{HermesBin: *hermesBin}}
-	}
 	avatars := map[string]server.Avatar{}
 	if avatar.Data != nil {
 		avatars[agentID] = avatar
@@ -273,27 +276,30 @@ func defaultHermesBin(home string) string {
 // setupAgent reads the agent's profile (display name, title, color, avatar) and makes sure
 // Hermes Desktop's agent marker exists when no profile carries it, the way
 // Desktop sets up an install. Failures are logged, never fatal.
-func setupAgent(ctx context.Context, log *slog.Logger, hermesBin string, info protocol.Agent) (protocol.Agent, server.Avatar) {
+func setupAgent(ctx context.Context, log *slog.Logger, profiles hermes.Profiles, info protocol.Agent) (protocol.Agent, server.Avatar) {
 	var avatar server.Avatar
-	lctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	profiles, err := hermes.ListProfiles(lctx, hermesBin)
+	all, err := profiles.List(ctx)
 	if err != nil {
 		log.Warn("listing hermes profiles failed; using defaults", "err", err)
 		return info, avatar
 	}
 	marked := false
 	var self *hermes.AgentInfo
-	for i, p := range profiles {
+	for i, p := range all {
 		marked = marked || p.HasBotsMarker
 		if p.ID == info.ID {
-			self = &profiles[i]
+			self = &all[i]
 		}
 	}
 	if self == nil {
 		return info, avatar
 	}
-	info, avatar = profileLook(*self)
+	look, err := profiles.Look(ctx, self.ID)
+	if err != nil {
+		log.Warn("reading the agent's look failed; using its listing", "err", err)
+		look = self.BotLook
+	}
+	info, avatar = server.LookOf(self.ID, look)
 	if !marked && self.ProfileYAML != "" {
 		changed, err := hermes.EnsureBotsMarker(self.ProfileYAML)
 		switch {
@@ -304,31 +310,6 @@ func setupAgent(ctx context.Context, log *slog.Logger, hermesBin string, info pr
 		}
 	}
 	return info, avatar
-}
-
-// profileLook is the header look of a Hermes profile; the server fills in
-// the name when the profile has none.
-func profileLook(p hermes.AgentInfo) (protocol.Agent, server.Avatar) {
-	return protocol.Agent{ID: p.ID, Name: p.Name, Title: p.Title, Color: p.Color, Shape: p.Shape},
-		server.Avatar{Data: p.Avatar, MIME: p.AvatarMIME}
-}
-
-// botEditor edits bot settings through Hermes and reads the header look the
-// same way setupAgent does.
-type botEditor struct{ hermes.Bots }
-
-func (b botEditor) Look(ctx context.Context, agentID string) (protocol.Agent, server.Avatar, error) {
-	profiles, err := hermes.ListProfiles(ctx, b.HermesBin)
-	if err != nil {
-		return protocol.Agent{}, server.Avatar{}, err
-	}
-	for _, p := range profiles {
-		if p.ID == agentID {
-			a, av := profileLook(p)
-			return a, av, nil
-		}
-	}
-	return protocol.Agent{}, server.Avatar{}, fmt.Errorf("no hermes profile %q", agentID)
 }
 
 func compactLoop(ctx context.Context, log *slog.Logger, j *journal.Journal) {

@@ -13,13 +13,20 @@ import (
 	"hermelien/internal/protocol"
 )
 
-// BotEditor reads and changes an agent's bot settings (hermes.Bots in
+// BotEditor reads and changes an agent's bot settings (hermes.Profiles in
 // production). Look returns the agent's current header info and picture.
 type BotEditor interface {
 	Get(ctx context.Context, agentID string) (hermes.BotSettings, error)
 	Update(ctx context.Context, agentID string, u hermes.BotUpdate) error
 	SetPicture(ctx context.Context, agentID string, data []byte) error
-	Look(ctx context.Context, agentID string) (protocol.Agent, Avatar, error)
+	Look(ctx context.Context, agentID string) (hermes.BotLook, error)
+}
+
+// LookOf is agent id's header info and picture from its Hermes look; the
+// name is filled in from the id when the look has none (see looks.set).
+func LookOf(id string, l hermes.BotLook) (protocol.Agent, Avatar) {
+	return protocol.Agent{ID: id, Name: l.Name, Title: l.Title, Color: l.Color, Shape: l.Shape},
+		Avatar{Data: l.Avatar, MIME: l.AvatarMIME}
 }
 
 const (
@@ -116,11 +123,12 @@ func (s *Server) refreshLook(ctx context.Context, id string) {
 	if s.cfg.Bots == nil {
 		return
 	}
-	a, av, err := s.cfg.Bots.Look(ctx, id)
+	l, err := s.cfg.Bots.Look(ctx, id)
 	if err != nil {
 		s.log.Warn("reading the bot's look failed", "agent", id, "err", err)
 		return
 	}
+	a, av := LookOf(id, l)
 	var pic *Avatar
 	if av.Data != nil {
 		pic = &av

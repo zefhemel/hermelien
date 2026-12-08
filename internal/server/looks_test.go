@@ -19,8 +19,8 @@ type churnBots struct {
 	n atomic.Int64
 }
 
-func (c *churnBots) Look(context.Context, string) (protocol.Agent, Avatar, error) {
-	return protocol.Agent{Title: "t" + strconv.FormatInt(c.n.Add(1), 10)}, Avatar{Data: []byte("x"), MIME: "image/png"}, nil
+func (c *churnBots) Look(context.Context, string) (hermes.BotLook, error) {
+	return hermes.BotLook{Title: "t" + strconv.FormatInt(c.n.Add(1), 10), Avatar: []byte("x"), AvatarMIME: "image/png"}, nil
 }
 
 // refreshLook running while startup reads the looks must not race (run with -race).

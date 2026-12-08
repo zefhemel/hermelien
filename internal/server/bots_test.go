@@ -11,7 +11,6 @@ import (
 
 	"hermelien/internal/hermes"
 	"hermelien/internal/journal"
-	"hermelien/internal/protocol"
 )
 
 type fakeBots struct {
@@ -44,12 +43,12 @@ func (f *fakeBots) SetPicture(_ context.Context, _ string, data []byte) error {
 	f.st.Picture = data != nil
 	return nil
 }
-func (f *fakeBots) Look(context.Context, string) (protocol.Agent, Avatar, error) {
-	a := protocol.Agent{Name: "default", Title: f.st.Title, Color: f.st.Color}
+func (f *fakeBots) Look(context.Context, string) (hermes.BotLook, error) {
+	l := hermes.BotLook{Name: "default", Title: f.st.Title, Color: f.st.Color}
 	if f.picture != nil {
-		return a, Avatar{Data: f.picture, MIME: "image/png"}, nil
+		l.Avatar, l.AvatarMIME = f.picture, "image/png"
 	}
-	return a, Avatar{}, nil
+	return l, nil
 }
 
 func TestBotSettingsAPI(t *testing.T) {
