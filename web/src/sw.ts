@@ -1,0 +1,42 @@
+/// <reference lib="webworker" />
+// Service worker: precaches the app shell for instant, offline launch.
+//
+// Update rules (spec: "App updates"):
+// - No skipWaiting() on install. A new worker waits until the page decides it
+//   is a safe moment (src/update.ts) and posts {type:"SKIP_WAITING"}.
+// - On activate it claims open clients; cleanupOutdatedCaches() and the
+//   precache controller drop files from older builds, so a page never mixes builds.
+import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from "workbox-precaching";
+import { NavigationRoute, registerRoute } from "workbox-routing";
+
+declare const self: ServiceWorkerGlobalScope;
+declare const __BUILD_ID__: string;
+
+const BUILD = __BUILD_ID__;
+
+cleanupOutdatedCaches();
+precacheAndRoute(self.__WB_MANIFEST);
+
+// SPA navigations fall back to the precached shell. Server endpoints, media
+// and anything that looks like a file are left to the network.
+registerRoute(
+  new NavigationRoute(createHandlerBoundToURL("/index.html"), {
+    denylist: [/^\/(api|ws|media|debug)(\/|$)/, /\/[^/?]+\.[^/?]+$/],
+  }),
+);
+
+self.addEventListener("message", (event) => {
+  const type = (event.data as { type?: string } | null)?.type;
+  if (type === "SKIP_WAITING") {
+    void self.skipWaiting();
+  } else if (type === "GET_BUILD") {
+    // Reply on the MessageChannel port if given, else to the sender.
+    const reply = { type: "BUILD", build: BUILD };
+    if (event.ports[0]) event.ports[0].postMessage(reply);
+    else (event.source as Client | null)?.postMessage(reply);
+  }
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(self.clients.claim());
+});

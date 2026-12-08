@@ -1,0 +1,69 @@
+/// <reference types="vitest/config" />
+import { execSync } from "node:child_process";
+import preact from "@preact/preset-vite";
+import { defineConfig, type Plugin } from "vite";
+import { VitePWA } from "vite-plugin-pwa";
+
+// One ID per build, carried by the JS, index.html, sw.js and version.json.
+// VITE_BUILD_ID overrides it (tests build "a", "b", ...).
+function buildId(): string {
+  if (process.env.VITE_BUILD_ID) return process.env.VITE_BUILD_ID;
+  let sha = "nogit";
+  try {
+    sha = execSync("git rev-parse --short HEAD", { stdio: ["ignore", "pipe", "ignore"] })
+      .toString()
+      .trim();
+  } catch {
+    // Not a git checkout.
+  }
+  return `${sha}-${Date.now().toString(36)}`;
+}
+
+const BUILD_ID = buildId();
+
+function buildIdPlugin(): Plugin {
+  return {
+    name: "hermelien-build-id",
+    transformIndexHtml(html) {
+      return html.replace("%HERMELIEN_BUILD%", BUILD_ID);
+    },
+    generateBundle() {
+      this.emitFile({
+        type: "asset",
+        fileName: "version.json",
+        source: JSON.stringify({ build: BUILD_ID }) + "\n",
+      });
+    },
+  };
+}
+
+export default defineConfig({
+  define: {
+    __BUILD_ID__: JSON.stringify(BUILD_ID),
+  },
+  plugins: [
+    preact(),
+    buildIdPlugin(),
+    VitePWA({
+      strategies: "injectManifest",
+      srcDir: "src",
+      filename: "sw.ts",
+      injectRegister: false, // src/update.ts registers it
+      manifest: false, // public/manifest.webmanifest
+      injectManifest: {
+        // Precache the app shell only. Never media (spec: media is never cached
+        // here), never version.json (always fetched fresh), never the kill switch.
+        globPatterns: ["**/*.{js,css,html,svg,png,webmanifest}"],
+        globIgnores: ["**/sw-reset.js", "**/.vite/**", "**/media/**"],
+      },
+      devOptions: { enabled: false }, // `pnpm dev` never registers a service worker
+    }),
+  ],
+  build: {
+    manifest: true, // read by scripts/check-size.mjs
+    target: "es2022",
+  },
+  test: {
+    include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+  },
+});
