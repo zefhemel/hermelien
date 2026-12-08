@@ -409,8 +409,8 @@ func TestServerRequestsAreDrained(t *testing.T) {
 	}
 }
 
-// A request.cancel that overtakes its request (the two travel on separate
-// queues) must not leave a prompt open.
+// A server request that arrives after its request.cancel stays dropped: it
+// must not leave a prompt open.
 func TestCancelledRequestIsNotReported(t *testing.T) {
 	sid := `{"session_id":"` + botChatID + `","command":"x"}`
 	s := fakegw.New(sessionRecording(t, plainResume,
@@ -430,6 +430,36 @@ func TestCancelledRequestIsNotReported(t *testing.T) {
 	got := collect(t, ctx, a, isServerRequest)
 	if req, _ := serverRequest(got[len(got)-1]); req.ID != "srq-next00000000" {
 		t.Errorf("reported %s; the cancelled request must be dropped", req.ID)
+	}
+}
+
+// A server request and its request.cancel reach the translator in the order
+// they arrived: the prompt opens, then closes.
+func TestServerRequestAndCancelKeepArrivalOrder(t *testing.T) {
+	sid := `{"session_id":"` + botChatID + `","command":"x"}`
+	s := fakegw.New(sessionRecording(t, plainResume,
+		"in", srqFrame("srq-0rder0000000", "sudo", sid),
+		"in", eventFrame("request.cancel", 11, `{"id":"srq-0rder0000000","method":"sudo","reason":"resolved"}`),
+		"in", eventFrame("message.start", 12, `{}`),
+	))
+	defer s.Close()
+	a, ctx := startAgent(t, s)
+	got := collect(t, ctx, a, is[hermes.MessageStart])
+	opened, closed := -1, -1
+	for i, e := range got {
+		switch b := e.Body.(type) {
+		case hermes.PromptOpened:
+			if b.Prompt.ID == "srq-0rder0000000" {
+				opened = i
+			}
+		case hermes.PromptClosed:
+			if b.ID == "srq-0rder0000000" {
+				closed = i
+			}
+		}
+	}
+	if opened < 0 || closed < opened {
+		t.Errorf("opened at %d, closed at %d; want the request before its cancel: %v", opened, closed, kinds(got))
 	}
 }
 

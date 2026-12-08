@@ -88,12 +88,19 @@ func (p *probe) runTurn(ctx context.Context, s *session, text string, extra map[
 	if err := s.c.Call(ctx, "prompt.submit", params, &sub); err != nil {
 		return "", fmt.Errorf("prompt.submit: %w", err)
 	}
-	reqs := s.c.ServerRequests()
 	for {
 		select {
-		case f, ok := <-s.c.Notifications():
+		case f, ok := <-s.c.Inbound():
 			if !ok {
 				return "", fmt.Errorf("connection closed before message.complete")
+			}
+			if f.IsRequest() {
+				if h.request != nil {
+					h.request(f)
+				} else {
+					log.Printf("server request %s %s: not answered", f.Method, f.ID)
+				}
+				continue
 			}
 			if eventOf(f).SessionID == s.id && eventOf(f).Seq > s.lastSeq {
 				s.lastSeq = eventOf(f).Seq
@@ -107,16 +114,6 @@ func (p *probe) runTurn(ctx context.Context, s *session, text string, extra map[
 				}
 				_ = json.Unmarshal(eventOf(f).Payload, &pl)
 				return fmt.Sprint(pl.Text), nil
-			}
-		case f, ok := <-reqs:
-			if !ok {
-				reqs = nil
-				continue
-			}
-			if h.request != nil {
-				h.request(f)
-			} else {
-				log.Printf("server request %s %s: not answered", f.Method, f.ID)
 			}
 		case <-ctx.Done():
 			return "", ctx.Err()
@@ -437,9 +434,13 @@ func (p *probe) waitWake(ctx context.Context, s *session, d time.Duration, on fu
 	defer deadline.Stop()
 	for {
 		select {
-		case f, ok := <-s.c.Notifications():
+		case f, ok := <-s.c.Inbound():
 			if !ok {
 				return false, fmt.Errorf("connection closed")
+			}
+			if f.IsRequest() {
+				log.Printf("server request %s %s: not answered", f.Method, f.ID)
+				continue
 			}
 			if on != nil {
 				on(f)
@@ -449,10 +450,6 @@ func (p *probe) waitWake(ctx context.Context, s *session, d time.Duration, on fu
 			}
 			if eventOf(f).SessionID == s.id && eventOf(f).Type == "message.complete" {
 				return true, nil
-			}
-		case f, ok := <-s.c.ServerRequests():
-			if ok {
-				log.Printf("server request %s %s: not answered", f.Method, f.ID)
 			}
 		case <-deadline.C:
 			return false, nil

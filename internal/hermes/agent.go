@@ -112,24 +112,10 @@ func (a *Agent) Run(ctx context.Context) error {
 
 // stream reads c until it ends, delivering the Bot Chat's events.
 func (a *Agent) stream(ctx context.Context, c *Conn) {
-	// Server requests are drained alongside notifications: they are never
-	// answered here, only reported (prompts.go).
-	notifs, sreqs := c.Notifications(), c.ServerRequests()
-	for notifs != nil {
-		var f Frame
-		var ok bool
-		select {
-		case f, ok = <-notifs:
-			if !ok {
-				notifs = nil
-				continue
-			}
-		case f, ok = <-sreqs:
-			if !ok {
-				sreqs = nil
-			} else {
-				a.serverRequest(ctx, f)
-			}
+	for f := range c.Inbound() {
+		if f.IsRequest() {
+			// Never answered here, only reported (prompts.go).
+			a.serverRequest(ctx, f)
 			continue
 		}
 		if f.Method != "event" {

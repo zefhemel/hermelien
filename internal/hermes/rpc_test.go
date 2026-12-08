@@ -15,7 +15,8 @@ import (
 
 // miniGateway is a tiny hermes-gateway-v1 lookalike: it sends gateway.ready,
 // answers "echo" with its params, "boom" with an error, and on "notify" emits
-// an event notification plus a server request before replying.
+// an event notification, a server request and a second notification before
+// replying.
 func miniGateway(t *testing.T, gotOrigin *string, gotReply chan<- json.RawMessage) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +60,7 @@ func miniGateway(t *testing.T, gotOrigin *string, gotReply chan<- json.RawMessag
 			case req.Method == "notify":
 				write(map[string]any{"jsonrpc": "2.0", "method": "event", "params": map[string]any{"type": "message.delta", "session_id": "s1", "seq": 7, "payload": map[string]any{"text": "hi"}}})
 				write(map[string]any{"jsonrpc": "2.0", "id": "srv-1", "method": "approval", "params": map[string]any{"session_id": "s1"}})
+				write(map[string]any{"jsonrpc": "2.0", "method": "event", "params": map[string]any{"type": "request.cancel", "session_id": "s1", "seq": 8, "payload": map[string]any{"id": "srv-1"}}})
 				write(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"ok": true}})
 			}
 		}
@@ -86,10 +88,10 @@ func TestConnCallNotifyServerRequest(t *testing.T) {
 		t.Fatalf("expected no Origin header, got %q", origin)
 	}
 
-	ready := <-c.Notifications()
+	ready := <-c.Inbound()
 	var rp sessionEvent
 	_ = json.Unmarshal(ready.Params, &rp)
-	if ready.Method != "event" || rp.Type != "gateway.ready" {
+	if ready.Method != "event" || rp.Type != "gateway.ready" || ready.IsRequest() {
 		t.Fatalf("first frame = %+v", ready)
 	}
 
@@ -119,15 +121,21 @@ func TestConnCallNotifyServerRequest(t *testing.T) {
 	if err := c.Call(ctx, "notify", nil, nil); err != nil {
 		t.Fatalf("notify: %v", err)
 	}
-	n := <-c.Notifications()
+	// Notifications and server requests arrive on one channel, in order.
+	n := <-c.Inbound()
 	var np sessionEvent
 	_ = json.Unmarshal(n.Params, &np)
-	if np.Type != "message.delta" || np.SessionID != "s1" || np.Seq != 7 || !strings.Contains(string(np.Payload), "hi") {
+	if n.IsRequest() || np.Type != "message.delta" || np.SessionID != "s1" || np.Seq != 7 || !strings.Contains(string(np.Payload), "hi") {
 		t.Fatalf("notification = %+v", n)
 	}
-	sr := <-c.ServerRequests()
-	if sr.Method != "approval" || string(sr.ID) != `"srv-1"` {
+	sr := <-c.Inbound()
+	if !sr.IsRequest() || sr.Method != "approval" || string(sr.ID) != `"srv-1"` {
 		t.Fatalf("server request = %+v", sr)
+	}
+	cn := <-c.Inbound()
+	_ = json.Unmarshal(cn.Params, &np)
+	if cn.IsRequest() || np.Type != "request.cancel" {
+		t.Fatalf("frame after the server request = %+v, want its request.cancel", cn)
 	}
 	if err := c.Reply(sr.ID, map[string]string{"choice": "deny"}); err != nil {
 		t.Fatalf("Reply: %v", err)
@@ -172,8 +180,8 @@ func TestConnCallFailsWhenClosed(t *testing.T) {
 	if err := c.Call(ctx, "echo", nil, nil); !errors.Is(err, ErrClosed) {
 		t.Fatalf("call after close: got %v, want ErrClosed", err)
 	}
-	// Channels are closed after the reader exits.
-	for range c.Notifications() {
+	// Inbound is closed after the reader exits.
+	for range c.Inbound() {
 	}
 }
 

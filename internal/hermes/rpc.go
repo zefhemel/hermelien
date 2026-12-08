@@ -21,10 +21,14 @@ import (
 // name.
 type Frame struct {
 	Method string
-	ID     json.RawMessage
+	ID     json.RawMessage // nil for a notification
 	Params json.RawMessage
 	Raw    json.RawMessage
 }
+
+// IsRequest reports whether f is a server→client request (it has an id)
+// rather than a notification.
+func (f Frame) IsRequest() bool { return len(f.ID) > 0 }
 
 // RPCError is a JSON-RPC error answer from the gateway. Reason is the
 // error's data.reason, which names a refusal ("" when there is none).
@@ -92,8 +96,7 @@ type Conn struct {
 	pending map[string]chan response
 	err     error
 
-	notif  *queue
-	sreqs  *queue
+	in     *queue // notifications and server requests, in arrival order
 	done   chan struct{}
 	cancel context.CancelFunc
 }
@@ -143,8 +146,7 @@ func Dial(ctx context.Context, ar AttachResult, opts ...DialOption) (*Conn, erro
 		ws:       ws,
 		recorder: cfg.recorder,
 		pending:  map[string]chan response{},
-		notif:    newQueue(),
-		sreqs:    newQueue(),
+		in:       newQueue(),
 		done:     make(chan struct{}),
 		cancel:   cancel,
 	}
@@ -152,11 +154,10 @@ func Dial(ctx context.Context, ar AttachResult, opts ...DialOption) (*Conn, erro
 	return c, nil
 }
 
-// Notifications delivers event notifications in arrival order. Closed when the connection ends.
-func (c *Conn) Notifications() <-chan Frame { return c.notif.out }
-
-// ServerRequests delivers server→client requests. Closed when the connection ends.
-func (c *Conn) ServerRequests() <-chan Frame { return c.sreqs.out }
+// Inbound delivers notifications and server→client requests on one channel,
+// in arrival order (see Frame.IsRequest). It is closed when the connection
+// ends.
+func (c *Conn) Inbound() <-chan Frame { return c.in.out }
 
 // Done is closed when the connection has ended; Err then reports why.
 func (c *Conn) Done() <-chan struct{} { return c.done }
@@ -257,8 +258,7 @@ func (c *Conn) readLoop(ctx context.Context) {
 		c.err = readErr
 		c.mu.Unlock()
 		close(c.done)
-		c.notif.close()
-		c.sreqs.close()
+		c.in.close()
 		c.ws.CloseNow()
 	}()
 	for {
@@ -288,10 +288,12 @@ func (c *Conn) readLoop(ctx context.Context) {
 					ch <- response{result: env.Result}
 				}
 			}
-		case env.Method != "" && hasID:
-			c.sreqs.push(Frame{Method: env.Method, ID: env.ID, Params: env.Params, Raw: raw})
 		case env.Method != "":
-			c.notif.push(Frame{Method: env.Method, Params: env.Params, Raw: raw})
+			f := Frame{Method: env.Method, Params: env.Params, Raw: raw}
+			if hasID {
+				f.ID = env.ID // a server→client request
+			}
+			c.in.push(f)
 		}
 	}
 }

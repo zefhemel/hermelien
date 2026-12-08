@@ -258,7 +258,7 @@ func (p *probe) connect(ctx context.Context) (*hermes.Conn, error) {
 		return nil, err
 	}
 	select {
-	case f := <-c.Notifications():
+	case f := <-c.Inbound():
 		if eventOf(f).Type != "gateway.ready" {
 			return nil, fmt.Errorf("first frame was %s/%s, want gateway.ready", f.Method, eventOf(f).Type)
 		}
@@ -390,7 +390,7 @@ func (p *probe) submitAndWait(ctx context.Context, s *session, text string) (str
 func (p *probe) waitComplete(ctx context.Context, s *session) (string, error) {
 	for {
 		select {
-		case f, ok := <-s.c.Notifications():
+		case f, ok := <-s.c.Inbound():
 			if !ok {
 				return "", errors.New("connection closed before message.complete")
 			}
@@ -580,7 +580,7 @@ func drain(ctx context.Context, c *hermes.Conn, d time.Duration, s *session) {
 	defer t.Stop()
 	for {
 		select {
-		case f, ok := <-c.Notifications():
+		case f, ok := <-c.Inbound():
 			if !ok {
 				return
 			}

@@ -44,7 +44,9 @@ func (m promptMemory) remember(p OpenPrompt) {
 }
 
 // rememberCancel records a settled server request, so the request itself is
-// dropped if it is drained after its request.cancel event (separate queues).
+// dropped should it arrive after its request.cancel. Hermes writes a request
+// before its cancel and Conn.Inbound keeps arrival order, so this guards a
+// wire order Hermes does not produce; it no longer patches reordering.
 func (m promptMemory) rememberCancel(id string) {
 	if id != "" {
 		m.cancelled.Put(id, struct{}{})

@@ -70,15 +70,15 @@ func dial(t *testing.T, ctx context.Context, s *Server) *hermes.Conn {
 	return c
 }
 
-// collectUntil reads notifications until one has the given event type.
+// collectUntil reads inbound frames until one has the given event type.
 func collectUntil(t *testing.T, ctx context.Context, c *hermes.Conn, typ string) []hermes.Frame {
 	t.Helper()
 	var got []hermes.Frame
 	for {
 		select {
-		case f, ok := <-c.Notifications():
+		case f, ok := <-c.Inbound():
 			if !ok {
-				t.Fatalf("notifications closed before %s; got %d frames", typ, len(got))
+				t.Fatalf("inbound closed before %s; got %d frames", typ, len(got))
 			}
 			got = append(got, f)
 			if ev(f).Type == typ {
@@ -97,7 +97,7 @@ func TestFakeReplaysChat(t *testing.T) {
 	defer cancel()
 	c := dial(t, ctx, s)
 
-	ready := <-c.Notifications()
+	ready := <-c.Inbound()
 	if ev(ready).Type != "gateway.ready" {
 		t.Fatalf("first notification = %q, want gateway.ready", ev(ready).Type)
 	}
@@ -299,19 +299,19 @@ func TestReplaysServerRequestAndAcceptsResponse(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	c := dial(t, ctx, s)
-	if ready := <-c.Notifications(); ev(ready).Type != "gateway.ready" {
+	if ready := <-c.Inbound(); ev(ready).Type != "gateway.ready" {
 		t.Fatalf("first notification = %q", ev(ready).Type)
 	}
 	if err := c.Call(ctx, "prompt.submit", map[string]any{"session_id": "s1", "text": "ask me", "submission_id": "y"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if start := <-c.Notifications(); ev(start).Type != "message.start" {
+	if start := <-c.Inbound(); ev(start).Type != "message.start" {
 		t.Fatalf("got %q, want message.start", ev(start).Type)
 	}
 
 	var req hermes.Frame
 	select {
-	case req = <-c.ServerRequests():
+	case req = <-c.Inbound():
 	case <-ctx.Done():
 		t.Fatal("no server request replayed")
 	}
@@ -321,7 +321,7 @@ func TestReplaysServerRequestAndAcceptsResponse(t *testing.T) {
 
 	// Nothing after the answer is sent before the client answers.
 	select {
-	case f := <-c.Notifications():
+	case f := <-c.Inbound():
 		t.Fatalf("got %q before answering the server request", ev(f).Type)
 	case <-time.After(150 * time.Millisecond):
 	}
@@ -331,7 +331,7 @@ func TestReplaysServerRequestAndAcceptsResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case f := <-c.Notifications():
+	case f := <-c.Inbound():
 		t.Fatalf("got %q after answering an unknown request", ev(f).Type)
 	case <-time.After(150 * time.Millisecond):
 	}
@@ -375,7 +375,7 @@ func replayAsHermelien(t *testing.T, path string, answer func(f hermes.Frame) (s
 	var got []hermes.Frame
 	for {
 		select {
-		case f := <-c.Notifications():
+		case f := <-c.Inbound():
 			got = append(got, f)
 			if method, params := answer(f); method != "" {
 				if err := c.Call(ctx, method, params, nil); err != nil {
@@ -439,7 +439,7 @@ func TestFakeRewritesSubmissionID(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	c := dial(t, ctx, s)
-	<-c.Notifications()
+	<-c.Inbound()
 	for _, call := range recordedCalls(t, rectest.Path(t, chatRec), 1) {
 		params := call.Params
 		if call.Method == "prompt.submit" {

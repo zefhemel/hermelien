@@ -3,7 +3,7 @@ package hermes
 import "context"
 
 // PendingServerRequests reports how many server→client requests wait in the
-// current connection's queue (-1 while disconnected).
+// current connection's inbound queue (-1 while disconnected).
 func (a *Agent) PendingServerRequests() int {
 	a.link.mu.Lock()
 	c := a.link.cur
@@ -11,9 +11,15 @@ func (a *Agent) PendingServerRequests() int {
 	if c == nil {
 		return -1
 	}
-	c.sreqs.mu.Lock()
-	defer c.sreqs.mu.Unlock()
-	return len(c.sreqs.items)
+	c.in.mu.Lock()
+	defer c.in.mu.Unlock()
+	n := 0
+	for _, f := range c.in.items {
+		if f.IsRequest() {
+			n++
+		}
+	}
+	return n
 }
 
 // RoundTrip makes one call on the current connection, so every frame the

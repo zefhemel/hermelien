@@ -131,15 +131,15 @@ func (w *queueWatch) until(ctx context.Context, d time.Duration, cond func() boo
 	defer deadline.Stop()
 	for !cond() {
 		select {
-		case f, ok := <-w.s.c.Notifications():
+		case f, ok := <-w.s.c.Inbound():
 			if !ok {
 				return false, fmt.Errorf("connection closed")
 			}
-			w.see(f)
-		case f, ok := <-w.s.c.ServerRequests():
-			if ok {
+			if f.IsRequest() {
 				log.Printf("server request %s %s: not answered", f.Method, f.ID)
+				continue
 			}
+			w.see(f)
 		case <-deadline.C:
 			return false, nil
 		case <-ctx.Done():
