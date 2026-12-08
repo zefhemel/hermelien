@@ -97,6 +97,22 @@ export function Composer({ onSend, initialText = "", onDraft }: ComposerProps) {
     el.setSelectionRange(end, end);
   }, []);
 
+  // Touch devices: close the keyboard when the app goes to the background.
+  // iOS 27 Safari brings the keyboard back on resume but then reports a
+  // visual viewport ~100 px too tall (its toolbar is laid out as if hidden
+  // behind the keyboard while the form bar is still drawn), so the composer
+  // ends up under the form bar (S6/S7). A closed keyboard reopens cleanly on
+  // the next tap. Desktop keeps the caret across tab switches.
+  useEffect(() => {
+    const onVisibility = () => {
+      const el = ta.current;
+      if (document.visibilityState !== "hidden" || !el || document.activeElement !== el) return;
+      if (keyboardOpen() || coarsePointer()) el.blur();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+
   const update = (v: string) => {
     setText(v);
     onDraft?.(v);
