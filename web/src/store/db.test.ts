@@ -1,5 +1,6 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { openDB as idbOpen } from "idb";
 import type { Event, Message } from "../protocol";
 import {
   applyEvents,
@@ -67,6 +68,54 @@ describe("db", () => {
     const b = msg("default", 2, { id: "b", createdAt: "2026-12-01T00:00:05.5Z" });
     await applyEvents(db, [upserted(b, 1), upserted(a, 2)], 2);
     expect((await loadRecent(db, "default")).map((m) => m.id)).toEqual(["a", "b"]);
+  });
+
+  it("keeps write order for messages with the same timestamp", async () => {
+    // Optimistic ids are random UUIDs; with equal timestamps the primary key
+    // must not decide the order.
+    const at = "2026-12-01T00:00:05.123Z";
+    const z = msg("default", 1, { id: "z", clientId: "z", state: "sending", text: "first", createdAt: at });
+    const a = msg("default", 2, { id: "a", clientId: "a", state: "sending", text: "second", createdAt: at });
+    await putOutbox(db, z);
+    await putOutbox(db, a);
+    expect((await loadRecent(db, "default")).map((m) => m.id)).toEqual(["z", "a"]);
+
+    // Server messages too: arrival order, not id order.
+    const y = msg("default", 3, { id: "y", createdAt: "2026-12-01T00:00:09Z" });
+    const b = msg("default", 4, { id: "b", createdAt: "2026-12-01T00:00:09Z" });
+    await applyEvents(db, [upserted(y, 1), upserted(b, 2)], 2);
+    // Re-upserting an existing message keeps its place.
+    await applyEvents(db, [upserted({ ...y, text: "edited" }, 3)], 3);
+    // The server copy of "z" replaces the optimistic one in place.
+    await applyEvents(db, [upserted({ ...z, id: "s-z", state: "complete" }, 4)], 4);
+    expect((await loadRecent(db, "default")).map((m) => m.id)).toEqual(["s-z", "a", "y", "b"]);
+  });
+
+  it("migrates a version 1 cache without losing messages", async () => {
+    const name = `${dbName}-v1`;
+    const v1 = await idbOpen(name, 1, {
+      upgrade(d) {
+        const m = d.createObjectStore("messages", { keyPath: ["agentId", "id"] });
+        m.createIndex("byAgentTime", ["agentId", "ts"]);
+        d.createObjectStore("agents", { keyPath: "id" });
+        d.createObjectStore("outbox", { keyPath: "clientId" });
+        d.createObjectStore("meta", { keyPath: "k" });
+      },
+    });
+    for (const i of [2, 1, 3]) {
+      const m = msg("default", i);
+      await v1.put("messages", { ...m, ts: Date.parse(m.createdAt) });
+    }
+    v1.close();
+
+    const db2 = await openDB(name);
+    try {
+      expect((await loadRecent(db2, "default")).map((m) => m.id)).toEqual(["m1", "m2", "m3"]);
+      expect(await loadRecent(db2, "default")).toEqual([msg("default", 1), msg("default", 2), msg("default", 3)]);
+    } finally {
+      db2.close();
+      indexedDB.deleteDatabase(name);
+    }
   });
 
   it("a later upsert of the same message replaces it", async () => {

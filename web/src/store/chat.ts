@@ -138,3 +138,9 @@ export function upsertAgent(a: Agent): void {
   agents.value = next;
   setStatus(a.id, a.status);
 }
+
+/** Replaces the whole agent list (a snapshot); agents not in it are dropped. */
+export function replaceAgents(list: Agent[]): void {
+  agents.value = new Map(list.map((a) => [a.id, a]));
+  status.value = new Map(list.map((a) => [a.id, a.status]));
+}

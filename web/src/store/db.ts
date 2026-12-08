@@ -8,10 +8,16 @@ import { openDB as idbOpen, type DBSchema, type IDBPDatabase, type IDBPTransacti
 import type { Agent, Event, Message, Snapshot } from "../protocol";
 
 export const DB_NAME = "hermelien";
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 
-/** A cached message. `ts` is the parsed `createdAt` (ms), used for ordering. */
-export type StoredMessage = Message & { ts: number };
+/**
+ * A cached message. `ts` is the parsed `createdAt` (ms), used for ordering;
+ * `n` is a monotonic write counter that breaks ties between messages with the
+ * same `ts` (otherwise IndexedDB would fall back to the primary key, a random
+ * UUID for optimistic messages). A message keeps its `n` when it is updated or
+ * when the server copy replaces the optimistic one.
+ */
+export type StoredMessage = Message & { ts: number; n: number };
 
 /** A message waiting to be sent. Its optimistic copy lives in `messages` under id = clientId. */
 export interface OutboxItem {
@@ -32,7 +38,7 @@ interface HermelienDB extends DBSchema {
   messages: {
     key: [string, string];
     value: StoredMessage;
-    indexes: { byAgentTime: [string, number] };
+    indexes: { byAgentTime: [string, number, number] };
   };
   agents: { key: string; value: Agent };
   outbox: { key: string; value: OutboxItem };
@@ -45,14 +51,28 @@ type RWTx<S extends StoreName[]> = IDBPTransaction<HermelienDB, S, "readwrite">;
 
 export function openDB(name: string = DB_NAME): Promise<DB> {
   return idbOpen<HermelienDB>(name, DB_VERSION, {
-    upgrade(db) {
-      const messages = db.createObjectStore("messages", { keyPath: ["agentId", "id"] });
-      // Ordered by parsed time rather than the RFC 3339 string: Go emits a
-      // variable number of fraction digits, which does not sort as text.
-      messages.createIndex("byAgentTime", ["agentId", "ts"]);
-      db.createObjectStore("agents", { keyPath: "id" });
-      db.createObjectStore("outbox", { keyPath: "clientId" });
-      db.createObjectStore("meta", { keyPath: "k" });
+    async upgrade(db, oldVersion, _newVersion, tx) {
+      if (oldVersion < 1) {
+        db.createObjectStore("messages", { keyPath: ["agentId", "id"] });
+        db.createObjectStore("agents", { keyPath: "id" });
+        db.createObjectStore("outbox", { keyPath: "clientId" });
+        db.createObjectStore("meta", { keyPath: "k" });
+      }
+      const messages = tx.objectStore("messages");
+      if (oldVersion >= 1 && oldVersion < 2) {
+        // v1 indexed [agentId, ts]. Number the existing rows in that order so
+        // none drop out of the new index (rows without `n` are not indexed).
+        const rows = await messages.index("byAgentTime").getAll();
+        messages.deleteIndex("byAgentTime");
+        let n = 0;
+        for (const r of rows) await messages.put({ ...r, n: ++n });
+      }
+      if (oldVersion < 2) {
+        // Ordered by parsed time rather than the RFC 3339 string (Go emits a
+        // variable number of fraction digits, which does not sort as text),
+        // then by write order.
+        messages.createIndex("byAgentTime", ["agentId", "ts", "n"]);
+      }
     },
   });
 }
@@ -62,17 +82,24 @@ function timeOf(createdAt: string): number {
   return Number.isFinite(t) ? t : 0;
 }
 
-function toStored(m: Message): StoredMessage {
-  return { ...m, ts: timeOf(m.createdAt) };
+let lastN = 0;
+/** Strictly increasing, also across reloads (it starts from the clock). */
+function nextN(): number {
+  lastN = Math.max(Date.now() * 1000, lastN + 1);
+  return lastN;
+}
+
+function toStored(m: Message, n: number): StoredMessage {
+  return { ...m, ts: timeOf(m.createdAt), n };
 }
 
 export function fromStored(s: StoredMessage): Message {
-  const { ts: _ts, ...m } = s;
+  const { ts: _ts, n: _n, ...m } = s;
   return m;
 }
 
 function agentRange(agentId: string): IDBKeyRange {
-  return IDBKeyRange.bound([agentId, -Infinity], [agentId, Infinity]);
+  return IDBKeyRange.bound([agentId, -Infinity, -Infinity], [agentId, Infinity, Infinity]);
 }
 
 /** The newest `n` messages of an agent's chat, oldest first. */
@@ -95,11 +122,16 @@ export async function loadRecent(db: DB, agentId: string, n = 50): Promise<Messa
  */
 async function putServerMessage(tx: RWTx<StoreName[]>, m: Message): Promise<void> {
   const store = tx.objectStore("messages");
+  let n = (await store.get([m.agentId, m.id]))?.n;
   if (m.clientId && m.clientId !== m.id) {
     const key: [string, string] = [m.agentId, m.clientId];
-    if (await store.get(key)) await store.delete(key);
+    const local = await store.get(key);
+    if (local) {
+      n ??= local.n;
+      await store.delete(key);
+    }
   }
-  await store.put(toStored(m));
+  await store.put(toStored(m, n ?? nextN()));
 }
 
 /** Applies journal events and advances the cursor, in one transaction. */
@@ -202,24 +234,19 @@ export async function requestPersist(): Promise<boolean> {
 
 // ---- Outbox ----------------------------------------------------------------
 
-let lastN = 0;
-function nextN(): number {
-  lastN = Math.max(Date.now() * 1000, lastN + 1);
-  return lastN;
-}
-
 /** Queues an optimistic message: the outbox row plus its cached copy, atomically. */
 export async function putOutbox(db: DB, m: Message): Promise<void> {
   if (!m.clientId) throw new Error("outbox message needs a clientId");
   const tx = db.transaction(["outbox", "messages"], "readwrite");
+  const n = nextN();
   await tx.objectStore("outbox").put({
     clientId: m.clientId,
     agentId: m.agentId,
     text: m.text,
     createdAt: m.createdAt,
-    n: nextN(),
+    n,
   });
-  await tx.objectStore("messages").put(toStored(m));
+  await tx.objectStore("messages").put(toStored(m, n));
   await tx.done;
 }
 
@@ -258,7 +285,7 @@ export async function applyAck(
       ? fromStored(local)
       : { id: clientId, agentId: item.agentId, clientId, role: "user", text: item.text, state: "sending", createdAt: item.createdAt };
     result = { ...base, id: messageId, state: base.state === "sending" ? "complete" : base.state };
-    await messages.put(toStored(result));
+    await messages.put(toStored(result, local?.n ?? item.n));
   }
   if (local && messageId !== clientId) await messages.delete(localKey);
   await tx.done;

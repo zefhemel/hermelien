@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ClientFrame, Message, ServerFrame } from "../protocol";
 import { getCursor, getOutbox, loadRecent, openDB, type DB } from "../store/db";
-import { connection, messages, resetChat } from "../store/chat";
+import { agents, connection, messages, resetChat, status } from "../store/chat";
 import { connect, type Connection } from "./connection";
 
 class MockSocket {
@@ -194,10 +194,18 @@ describe("connection", () => {
     const { liveText } = await import("../store/chat");
     await until(() => liveText.get("a9")?.value === "pong", "live text");
 
+    const agent = (id: string) => ({ id, name: id, title: "", avatar: "", status: "", unread: 0 });
+    s.serverSend({
+      t: "events",
+      cursor: 5,
+      events: [{ seq: 5, agentId: "gone", type: "agent.upserted", data: agent("gone") }],
+    });
+    await until(() => agents.value.has("gone"), "agent added");
+
     s.serverSend({
       t: "snapshot",
       cursor: 900,
-      agents: [],
+      agents: [agent("default")],
       messages: [
         {
           id: "s1",
@@ -212,5 +220,8 @@ describe("connection", () => {
     await until(async () => (await getCursor(db)) === 900, "snapshot applied");
     await until(() => messages.value.get("default")?.[0]?.id === "s1", "store replaced");
     expect(messages.value.get("default")).toHaveLength(1);
+    // Agents absent from the snapshot are dropped from memory too.
+    expect([...agents.value.keys()]).toEqual(["default"]);
+    expect(status.value.has("gone")).toBe(false);
   });
 });

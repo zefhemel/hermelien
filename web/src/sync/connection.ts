@@ -24,6 +24,7 @@ import {
   hydrate,
   messages,
   remove,
+  replaceAgents,
   setStatus,
   upsert,
   upsertAgent,
@@ -187,7 +188,7 @@ export function connect(opts: ConnectOptions): Connection {
       }
       case "snapshot": {
         await applySnapshot(db, f);
-        for (const a of f.agents) upsertAgent(a);
+        replaceAgents(f.agents);
         const ids = new Set([...messages.value.keys(), ...f.agents.map((a) => a.id), ...f.messages.map((m) => m.agentId)]);
         for (const id of ids) hydrate(id, await loadRecent(db, id));
         break;
