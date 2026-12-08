@@ -1,0 +1,153 @@
+import { describe, expect, it } from "vitest";
+import { Virtualizer } from "./virtualizer";
+
+const VH = 600;
+
+/** n items of 100 px each, viewport 600 px, overscan 200 px. Starts at the bottom. */
+function make(n = 100, h = 100) {
+  const v = new Virtualizer({ estimate: () => h, overscanPx: 200 });
+  v.setViewport(VH);
+  v.setCount(n);
+  return v;
+}
+
+/** Screen y of item i's top, relative to the viewport top, after restoring scroll. */
+function screenTop(v: Virtualizer, i: number): number {
+  return v.offsetOf(i) - v.scrollTopToRestore();
+}
+
+describe("Virtualizer", () => {
+  it("starts at the bottom", () => {
+    const v = make();
+    expect(v.totalHeight()).toBe(10_000);
+    expect(v.scrollTopToRestore()).toBe(10_000 - VH);
+    expect(v.isAtBottom()).toBe(true);
+  });
+
+  it("range covers viewport plus overscan", () => {
+    const v = make();
+    v.onScroll(5000); // viewport 5000..5600, with overscan 4800..5800
+    const r = v.range();
+    expect(r.start).toBe(48);
+    expect(r.end).toBe(58);
+    expect(r.padTop).toBe(4800);
+    expect(r.padBottom).toBe(10_000 - 5800);
+    expect(r.padTop + (r.end - r.start) * 100 + r.padBottom).toBe(v.totalHeight());
+
+    // Partially visible items count; range clamps at the ends.
+    v.onScroll(50);
+    const top = v.range();
+    expect(top.start).toBe(0);
+    expect(top.end).toBe(9); // covers 0..850
+    expect(top.padTop).toBe(0);
+  });
+
+  it("uses measured heights over estimates", () => {
+    const v = make(10, 100);
+    v.setMeasured(3, 250);
+    expect(v.totalHeight()).toBe(1150);
+    expect(v.offsetOf(4)).toBe(550);
+  });
+
+  it("keeps anchor when item above viewport grows", () => {
+    const v = make();
+    v.onScroll(5000);
+    expect(v.isAtBottom()).toBe(false);
+    const a = v.anchor();
+    const before = screenTop(v, a.index);
+    v.setMeasured(10, 300); // +200, well above the viewport
+    expect(v.anchor().index).toBe(a.index);
+    expect(screenTop(v, a.index)).toBe(before);
+    expect(v.scrollTopToRestore()).toBe(5200);
+    // The range follows the restored position.
+    expect(v.range().start).toBe(48);
+  });
+
+  it("keeps anchor on prepend of 50 items", () => {
+    const v = make();
+    v.onScroll(3000);
+    const a = v.anchor();
+    const before = screenTop(v, a.index);
+    v.setCount(150, { prepended: 50 });
+    expect(v.anchor().index).toBe(a.index + 50);
+    expect(screenTop(v, a.index + 50)).toBe(before);
+    expect(v.scrollTopToRestore()).toBe(3000 + 50 * 100);
+    // Measured heights move with their items.
+    const w = make(10, 100);
+    w.setMeasured(9, 400);
+    w.setCount(12, { prepended: 2 });
+    expect(w.offsetOf(11)).toBe(1100);
+    expect(w.totalHeight()).toBe(1500);
+  });
+
+  it("sticks to bottom when last item grows while at bottom", () => {
+    const v = make();
+    v.onScroll(10_000 - VH - 10); // within threshold
+    expect(v.isAtBottom()).toBe(true);
+    v.setMeasured(99, 900);
+    expect(v.scrollTopToRestore()).toBe(v.totalHeight() - VH);
+    expect(v.isAtBottom()).toBe(true);
+    // A new message at the end also stays pinned.
+    v.setCount(101);
+    expect(v.scrollTopToRestore()).toBe(v.totalHeight() - VH);
+  });
+
+  it("does not stick when user scrolled up", () => {
+    const v = make();
+    v.onScroll(10_000 - VH - 300);
+    expect(v.isAtBottom()).toBe(false);
+    const st = v.scrollTopToRestore();
+    v.setMeasured(99, 900);
+    v.setCount(101);
+    expect(v.scrollTopToRestore()).toBe(st);
+    expect(v.isAtBottom()).toBe(false);
+  });
+
+  it("viewport shrink at bottom keeps last item bottom-aligned", () => {
+    const v = make();
+    v.setViewport(300); // keyboard opens
+    expect(v.scrollTopToRestore()).toBe(10_000 - 300);
+    expect(v.offsetOf(99) + 100 - v.scrollTopToRestore()).toBe(300);
+    v.setViewport(VH); // keyboard closes
+    expect(v.scrollTopToRestore()).toBe(10_000 - VH);
+  });
+
+  it("viewport shrink mid-list keeps the anchor's distance from the bottom", () => {
+    const v = make();
+    v.onScroll(5000);
+    const a = v.anchor();
+    v.setViewport(300);
+    const bottom = v.scrollTopToRestore() + 300;
+    expect(v.offsetOf(a.index) + 100 - bottom).toBe(a.offsetFromViewportBottom);
+  });
+
+  it("handles content shorter than the viewport and empty lists", () => {
+    const v = make(3, 100);
+    expect(v.scrollTopToRestore()).toBe(0);
+    expect(v.isAtBottom()).toBe(true);
+    expect(v.range()).toEqual({ start: 0, end: 3, padTop: 0, padBottom: 0 });
+    v.setCount(0);
+    expect(v.range()).toEqual({ start: 0, end: 0, padTop: 0, padBottom: 0 });
+    expect(v.scrollTopToRestore()).toBe(0);
+  });
+});
+
+describe("Virtualizer.batch", () => {
+  it("re-anchors once with the same result as individual updates", () => {
+    const a = make();
+    const b = make();
+    a.onScroll(5000);
+    b.onScroll(5000);
+    a.setMeasured(10, 300);
+    a.setMeasured(20, 50);
+    a.clearMeasured(20);
+    b.batch(() => {
+      b.setMeasured(10, 300);
+      b.setMeasured(20, 50);
+      b.clearMeasured(20);
+    });
+    expect(b.scrollTopToRestore()).toBe(a.scrollTopToRestore());
+    expect(b.range()).toEqual(a.range());
+    expect(b.scrollTopToRestore()).toBe(5200);
+  });
+});

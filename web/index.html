@@ -129,8 +129,32 @@
         min-height: 0;
         overflow-y: auto;
         overscroll-behavior: contain;
+        overflow-anchor: none; /* MessageList restores scroll itself */
         -webkit-overflow-scrolling: touch;
         padding: 12px calc(12px + var(--safe-right)) 12px calc(12px + var(--safe-left));
+      }
+      .row {
+        display: flex;
+        padding: 3px 0;
+      }
+      .row-user {
+        justify-content: flex-end;
+      }
+      .bubble {
+        max-width: min(80%, 40rem);
+        padding: 8px 14px;
+        border-radius: var(--radius);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .bubble-user {
+        background: var(--bubble-user);
+        color: var(--bubble-user-ink);
+      }
+      .bubble-agent {
+        background: var(--bubble-agent);
+        color: var(--bubble-agent-ink);
+        border: 1px solid var(--line);
       }
       .composer {
         flex: none;
