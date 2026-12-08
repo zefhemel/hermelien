@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 )
 
@@ -228,6 +229,10 @@ type Event struct {
 	value    any
 }
 
+// newEvent marshals data once and keeps data itself as the decoded value, so
+// Decode on an in-process event costs nothing. The cached value shares its
+// slices, maps and pointers with the argument: producers must not mutate
+// anything they passed to a constructor after emitting the event.
 func newEvent(typ, agentID string, data any) Event {
 	b, err := json.Marshal(data)
 	if err != nil {
@@ -345,7 +350,7 @@ type Snapshot struct {
 // ---- Frames ----------------------------------------------------------------
 //
 // Every frame is a JSON object tagged by "t". The Go structs carry no tag
-// field: MarshalJSON writes it, DecodeClientFrame/DecodeServerFrame read it.
+// field: MarshalJSON writes it, DecodeClientFrame reads it (both through frameTable).
 
 // Client → server frames.
 type (
@@ -438,6 +443,60 @@ type (
 	PongFrame struct{}
 )
 
+// frameDef is one row of the frame table: a frame's "t" tag, which side
+// sends it, and how to decode it.
+type frameDef struct {
+	tag        string
+	fromClient bool
+	decode     func([]byte) (any, error)
+}
+
+// frameTable is the one list of frames. MarshalJSON finds a frame's tag in
+// it (by Go type), and the Decode functions find a decoder by tag.
+var frameTable = map[reflect.Type]frameDef{
+	reflect.TypeFor[HelloFrame]():       {"hello", true, decodeAs[HelloFrame]},
+	reflect.TypeFor[SendFrame]():        {"send", true, decodeAs[SendFrame]},
+	reflect.TypeFor[HistoryFrame]():     {"history", true, decodeAs[HistoryFrame]},
+	reflect.TypeFor[AnswerFrame]():      {"answer", true, decodeAs[AnswerFrame]},
+	reflect.TypeFor[TaskActionFrame]():  {"task", true, decodeAs[TaskActionFrame]},
+	reflect.TypeFor[QueueActionFrame](): {"queueAction", true, decodeAs[QueueActionFrame]},
+	reflect.TypeFor[PingFrame]():        {"ping", true, decodeAs[PingFrame]},
+	reflect.TypeFor[EventsFrame]():      {"events", false, decodeAs[EventsFrame]},
+	reflect.TypeFor[SnapshotFrame](): {"snapshot", false, func(b []byte) (any, error) {
+		s, err := decodeInto[Snapshot](b)
+		return SnapshotFrame{s}, err
+	}},
+	reflect.TypeFor[LiveFrame](): {"live", false, func(b []byte) (any, error) {
+		l, err := decodeInto[Live](b)
+		return LiveFrame{l}, err
+	}},
+	reflect.TypeFor[AckFrame]():   {"ack", false, decodeAs[AckFrame]},
+	reflect.TypeFor[ErrorFrame](): {"error", false, decodeAs[ErrorFrame]},
+	reflect.TypeFor[PongFrame]():  {"pong", false, decodeAs[PongFrame]},
+}
+
+// decodeFrame decodes b as the frame its "t" tag names, from the client
+// (fromClient) or the server.
+func decodeFrame(b []byte, fromClient bool) (any, error) {
+	t, err := frameTag(b)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range frameTable {
+		if d.tag == t && d.fromClient == fromClient {
+			return d.decode(b)
+		}
+	}
+	side := "server"
+	if fromClient {
+		side = "client"
+	}
+	return nil, fmt.Errorf("protocol: unknown %s frame %q", side, t)
+}
+
+// tagFor is the "t" tag of frame type F.
+func tagFor[F any]() string { return frameTable[reflect.TypeFor[F]()].tag }
+
 func tagged(t string, v any) ([]byte, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -457,44 +516,50 @@ func tagged(t string, v any) ([]byte, error) {
 
 func (f HelloFrame) MarshalJSON() ([]byte, error) {
 	type plain HelloFrame
-	return tagged("hello", plain(f))
+	return tagged(tagFor[HelloFrame](), plain(f))
 }
 
 func (f SendFrame) MarshalJSON() ([]byte, error) {
 	type plain SendFrame
-	return tagged("send", plain(f))
+	return tagged(tagFor[SendFrame](), plain(f))
 }
 
 func (f HistoryFrame) MarshalJSON() ([]byte, error) {
 	type plain HistoryFrame
-	return tagged("history", plain(f))
+	return tagged(tagFor[HistoryFrame](), plain(f))
 }
 
 func (f AnswerFrame) MarshalJSON() ([]byte, error) {
 	type plain AnswerFrame
-	return tagged("answer", plain(f))
+	return tagged(tagFor[AnswerFrame](), plain(f))
 }
 
 func (f TaskActionFrame) MarshalJSON() ([]byte, error) {
 	type plain TaskActionFrame
-	return tagged("task", plain(f))
+	return tagged(tagFor[TaskActionFrame](), plain(f))
 }
 
 func (f QueueActionFrame) MarshalJSON() ([]byte, error) {
 	type plain QueueActionFrame
-	return tagged("queueAction", plain(f))
+	return tagged(tagFor[QueueActionFrame](), plain(f))
 }
 
-func (f PingFrame) MarshalJSON() ([]byte, error) { return []byte(`{"t":"ping"}`), nil }
+func (f PingFrame) MarshalJSON() ([]byte, error) {
+	type plain PingFrame
+	return tagged(tagFor[PingFrame](), plain(f))
+}
 
-func (f PongFrame) MarshalJSON() ([]byte, error) { return []byte(`{"t":"pong"}`), nil }
+func (f PongFrame) MarshalJSON() ([]byte, error) {
+	type plain PongFrame
+	return tagged(tagFor[PongFrame](), plain(f))
+}
 
 func (f EventsFrame) MarshalJSON() ([]byte, error) {
 	type plain EventsFrame
 	if f.Events == nil {
 		f.Events = []Event{}
 	}
-	return tagged("events", plain(f))
+	return tagged(tagFor[EventsFrame](), plain(f))
 }
 
 func (f SnapshotFrame) MarshalJSON() ([]byte, error) {
@@ -511,52 +576,19 @@ func (f SnapshotFrame) MarshalJSON() ([]byte, error) {
 	if s.Tasks == nil {
 		s.Tasks = []Task{}
 	}
-	return tagged("snapshot", s)
+	return tagged(tagFor[SnapshotFrame](), s)
 }
 
-func (f LiveFrame) MarshalJSON() ([]byte, error) { return tagged("live", f.Live) }
+func (f LiveFrame) MarshalJSON() ([]byte, error) { return tagged(tagFor[LiveFrame](), f.Live) }
 
 func (f AckFrame) MarshalJSON() ([]byte, error) {
 	type plain AckFrame
-	return tagged("ack", plain(f))
+	return tagged(tagFor[AckFrame](), plain(f))
 }
 
 func (f ErrorFrame) MarshalJSON() ([]byte, error) {
 	type plain ErrorFrame
-	return tagged("error", plain(f))
-}
-
-// FrameType returns the "t" tag of a frame value ("" if v is not a frame).
-func FrameType(v any) string {
-	switch v.(type) {
-	case HelloFrame:
-		return "hello"
-	case SendFrame:
-		return "send"
-	case HistoryFrame:
-		return "history"
-	case AnswerFrame:
-		return "answer"
-	case TaskActionFrame:
-		return "task"
-	case QueueActionFrame:
-		return "queueAction"
-	case PingFrame:
-		return "ping"
-	case PongFrame:
-		return "pong"
-	case EventsFrame:
-		return "events"
-	case SnapshotFrame:
-		return "snapshot"
-	case LiveFrame:
-		return "live"
-	case AckFrame:
-		return "ack"
-	case ErrorFrame:
-		return "error"
-	}
-	return ""
+	return tagged(tagFor[ErrorFrame](), plain(f))
 }
 
 func frameTag(b []byte) (string, error) {
@@ -578,55 +610,10 @@ func decodeInto[T any](b []byte) (T, error) {
 	return v, err
 }
 
+// decodeAs is decodeInto with the result as any.
+func decodeAs[T any](b []byte) (any, error) { return decodeInto[T](b) }
+
 // DecodeClientFrame decodes a client → server frame into HelloFrame,
 // SendFrame, HistoryFrame, AnswerFrame, TaskActionFrame, QueueActionFrame or
 // PingFrame.
-func DecodeClientFrame(b []byte) (any, error) {
-	t, err := frameTag(b)
-	if err != nil {
-		return nil, err
-	}
-	switch t {
-	case "hello":
-		return decodeInto[HelloFrame](b)
-	case "send":
-		return decodeInto[SendFrame](b)
-	case "history":
-		return decodeInto[HistoryFrame](b)
-	case "answer":
-		return decodeInto[AnswerFrame](b)
-	case "task":
-		return decodeInto[TaskActionFrame](b)
-	case "queueAction":
-		return decodeInto[QueueActionFrame](b)
-	case "ping":
-		return PingFrame{}, nil
-	}
-	return nil, fmt.Errorf("protocol: unknown client frame %q", t)
-}
-
-// DecodeServerFrame decodes a server → client frame into EventsFrame,
-// SnapshotFrame, LiveFrame, AckFrame, ErrorFrame or PongFrame.
-func DecodeServerFrame(b []byte) (any, error) {
-	t, err := frameTag(b)
-	if err != nil {
-		return nil, err
-	}
-	switch t {
-	case "events":
-		return decodeInto[EventsFrame](b)
-	case "snapshot":
-		s, err := decodeInto[Snapshot](b)
-		return SnapshotFrame{s}, err
-	case "live":
-		l, err := decodeInto[Live](b)
-		return LiveFrame{l}, err
-	case "ack":
-		return decodeInto[AckFrame](b)
-	case "error":
-		return decodeInto[ErrorFrame](b)
-	case "pong":
-		return PongFrame{}, nil
-	}
-	return nil, fmt.Errorf("protocol: unknown server frame %q", t)
-}
+func DecodeClientFrame(b []byte) (any, error) { return decodeFrame(b, true) }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -124,7 +125,7 @@ func dialClient(t *testing.T, ctx context.Context, hsURL string) *client {
 			if err != nil {
 				return
 			}
-			f, err := protocol.DecodeServerFrame(b)
+			f, err := decodeServerFrame(b)
 			if err != nil {
 				t.Errorf("bad server frame %s: %v", b, err)
 				return
@@ -189,10 +190,42 @@ func (c *client) quiet(d time.Duration, pred func(f any) bool) {
 	}
 }
 
+// decodeServerFrame decodes a server → client frame by its "t" tag.
+func decodeServerFrame(b []byte) (any, error) {
+	var head struct {
+		T string `json:"t"`
+	}
+	if err := json.Unmarshal(b, &head); err != nil {
+		return nil, err
+	}
+	switch head.T {
+	case "events":
+		var f protocol.EventsFrame
+		return f, json.Unmarshal(b, &f)
+	case "snapshot":
+		var s protocol.Snapshot
+		err := json.Unmarshal(b, &s)
+		return protocol.SnapshotFrame{Snapshot: s}, err
+	case "live":
+		var l protocol.Live
+		err := json.Unmarshal(b, &l)
+		return protocol.LiveFrame{Live: l}, err
+	case "ack":
+		var f protocol.AckFrame
+		return f, json.Unmarshal(b, &f)
+	case "error":
+		var f protocol.ErrorFrame
+		return f, json.Unmarshal(b, &f)
+	case "pong":
+		return protocol.PongFrame{}, nil
+	}
+	return nil, fmt.Errorf("unknown server frame %q", head.T)
+}
+
 func describe(fs []any) string {
 	var parts []string
 	for _, f := range fs {
-		parts = append(parts, protocol.FrameType(f))
+		parts = append(parts, fmt.Sprintf("%T", f))
 	}
 	return strings.Join(parts, ",")
 }

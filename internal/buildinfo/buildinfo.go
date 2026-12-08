@@ -19,9 +19,6 @@ var (
 	BuildTime = ""
 )
 
-// Dev reports whether this is an unstamped development build.
-func Dev() bool { return Version == "dev" || Version == "" }
-
 // Time is BuildTime parsed; zero when unset or malformed.
 func Time() time.Time {
 	t, err := time.Parse(time.RFC3339, BuildTime)

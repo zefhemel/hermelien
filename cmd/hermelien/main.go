@@ -127,12 +127,7 @@ func run() error {
 	var dial hermes.DialFunc
 	var avatar server.Avatar
 	if fake {
-		var paths []string
-		for _, p := range strings.Split(strings.TrimPrefix(*hermesMode, "fake:"), ",") {
-			if p = strings.TrimSpace(p); p != "" {
-				paths = append(paths, p)
-			}
-		}
+		paths := splitList(strings.TrimPrefix(*hermesMode, "fake:"))
 		gw, err := fakegw.Open(paths...)
 		if err != nil {
 			return err
@@ -148,12 +143,7 @@ func run() error {
 	}
 
 	agent := hermes.NewAgent(agentID, dial)
-	var extra []string
-	for _, o := range strings.Split(*origins, ",") {
-		if o = strings.TrimSpace(o); o != "" {
-			extra = append(extra, o)
-		}
-	}
+	extra := splitList(*origins)
 	var bots server.BotEditor
 	if *hermesMode == "" {
 		bots = botEditor{hermes.Bots{HermesBin: *hermesBin}}

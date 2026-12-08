@@ -6,12 +6,14 @@ import (
 	"net/url"
 	"path"
 	"strings"
+
+	"hermelien/internal/httpx"
 )
 
 // GET /api/version: the running build and the latest release, if checked.
 func (s *Server) serveVersion(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Updates == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"version": "dev", "updateAvailable": false})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"version": "dev", "updateAvailable": false})
 		return
 	}
 	s.cfg.Updates.ServeStatus(w, r)
@@ -20,7 +22,7 @@ func (s *Server) serveVersion(w http.ResponseWriter, r *http.Request) {
 // POST /api/upgrade: install the latest release and restart.
 func (s *Server) serveUpgrade(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Updates == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Updates are off."})
+		httpx.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "Updates are off."})
 		return
 	}
 	s.log.Info("upgrade requested", "remote", r.RemoteAddr)

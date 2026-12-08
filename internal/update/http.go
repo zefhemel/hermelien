@@ -2,24 +2,18 @@ package update
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
+
+	"hermelien/internal/httpx"
 )
 
 const upgradeTimeout = 5 * time.Minute
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
 // ServeStatus answers GET with c.Status().
 func (c *Checker) ServeStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, c.Status())
+	httpx.WriteJSON(w, http.StatusOK, c.Status())
 }
 
 // UpgradeResult is the answer to a successful POST upgrade.
@@ -36,18 +30,18 @@ func (c *Checker) ServeUpgrade(w http.ResponseWriter, r *http.Request) {
 	force := r.URL.Query().Get("force") == "1"
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), upgradeTimeout)
 	defer cancel()
-	rel, err := c.install(ctx, force)
+	rel, err := c.Install(ctx, force)
 	switch {
 	case errors.Is(err, ErrUpToDate):
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "Hermelien is already up to date."})
+		httpx.WriteJSON(w, http.StatusConflict, map[string]string{"error": "Hermelien is already up to date."})
 	case errors.Is(err, ErrBusy):
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "An update is already being installed."})
+		httpx.WriteJSON(w, http.StatusConflict, map[string]string{"error": "An update is already being installed."})
 	case errors.Is(err, ErrNoRelease):
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "There's no release build for this platform."})
+		httpx.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "There's no release build for this platform."})
 	case err != nil:
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "The update failed: " + err.Error()})
+		httpx.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": "The update failed: " + err.Error()})
 	default:
-		writeJSON(w, http.StatusOK, UpgradeResult{Version: rel.Version})
+		httpx.WriteJSON(w, http.StatusOK, UpgradeResult{Version: rel.Version})
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}

@@ -6,7 +6,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -16,6 +15,7 @@ import (
 
 	"hermelien/internal/auth"
 	"hermelien/internal/hermes"
+	"hermelien/internal/httpx"
 	"hermelien/internal/journal"
 	"hermelien/internal/protocol"
 	"hermelien/internal/update"
@@ -147,7 +147,7 @@ func New(cfg Config, ports map[string]AgentPort, j *journal.Journal) *Server {
 	s.mux.HandleFunc("GET /api/version", s.serveVersion)
 	s.mux.HandleFunc("POST /api/upgrade", s.serveUpgrade)
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found."})
+		httpx.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "Not found."})
 	})
 	if cfg.QA {
 		newQAHandler().mount(s.mux)
@@ -160,16 +160,16 @@ func New(cfg Config, ports map[string]AgentPort, j *journal.Journal) *Server {
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !s.hostAllowed(r.Host) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Unknown host."})
+		httpx.WriteJSON(w, http.StatusForbidden, map[string]string{"error": "Unknown host."})
 		return
 	}
 	if unsafeMethod(r.Method) && !s.sameOrigin(r) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Cross-origin request refused."})
+		httpx.WriteJSON(w, http.StatusForbidden, map[string]string{"error": "Cross-origin request refused."})
 		return
 	}
 	if s.cfg.Auth != nil && needsSession(r.URL.Path) && !s.cfg.Auth.Valid(w, r) {
 		// /ws too: refused before the WebSocket upgrade.
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Log in to Hermelien first."})
+		httpx.WriteJSON(w, http.StatusUnauthorized, map[string]string{"error": "Log in to Hermelien first."})
 		return
 	}
 	s.mux.ServeHTTP(w, r)
@@ -210,11 +210,4 @@ func (s *Server) Run(ctx context.Context) error {
 	<-s.ctx.Done()
 	wg.Wait()
 	return ctx.Err()
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
 }

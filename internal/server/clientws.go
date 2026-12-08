@@ -272,7 +272,7 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 		s.idx.finishSend(f.ClientID, sendFailed)
 		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyUnreachable})
 		return err
-	})
+	}, "agent", f.AgentID)
 }
 
 // sendNotJournaled forgets the claim of a send the journal did not take and

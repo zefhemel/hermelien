@@ -3,8 +3,8 @@
 // per-client backoff on failures. A login creates a session: a random 32-byte
 // token in an HttpOnly, SameSite=Lax cookie, stored only as its SHA-256 in the
 // journal database (so sessions survive restarts and upgrades). Sessions
-// slide: each expires after Idle without use, and last-seen is written at most
-// every TouchEvery. Sessions remember a hash of the credentials they were made
+// slide: each expires after the idle time without use, and last-seen is written
+// at most every touch interval. Sessions remember a hash of the credentials they were made
 // with, so changing the username or password logs everyone out.
 package auth
 
@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"hermelien/internal/httpx"
 	"hermelien/internal/journal"
 )
 
@@ -53,18 +54,33 @@ type Auth struct {
 	store            Store
 	log              *slog.Logger
 
-	Idle       time.Duration
-	TouchEvery time.Duration
-	Now        func() time.Time
-	Limiter    *Limiter
+	idle       time.Duration
+	touchEvery time.Duration
+	now        func() time.Time
+	limiter    *Limiter
 
 	mu    sync.Mutex
 	cache map[string]time.Time // token hash -> last seen written to the store
 }
 
+// Option tunes an Auth built by New.
+type Option func(*Auth)
+
+// WithIdle sets how long a session lives without use (default DefaultIdle).
+func WithIdle(d time.Duration) Option { return func(a *Auth) { a.idle = d } }
+
+// WithTouchEvery sets how often a session's last use is written (default DefaultTouchEvery).
+func WithTouchEvery(d time.Duration) Option { return func(a *Auth) { a.touchEvery = d } }
+
+// WithClock replaces time.Now.
+func WithClock(now func() time.Time) Option { return func(a *Auth) { a.now = now } }
+
+// WithLimiter replaces the default login backoff policy.
+func WithLimiter(l *Limiter) Option { return func(a *Auth) { a.limiter = l } }
+
 // New returns an Auth for username and password over store, and purges
 // sessions that are idle or were made with other credentials.
-func New(username, password string, store Store, log *slog.Logger) (*Auth, error) {
+func New(username, password string, store Store, log *slog.Logger, opts ...Option) (*Auth, error) {
 	if username == "" || password == "" {
 		return nil, errors.New("auth: username and password are both required")
 	}
@@ -82,13 +98,16 @@ func New(username, password string, store Store, log *slog.Logger) (*Auth, error
 		credHash:   key,
 		store:      store,
 		log:        log,
-		Idle:       DefaultIdle,
-		TouchEvery: DefaultTouchEvery,
-		Now:        time.Now,
-		Limiter:    NewLimiter(),
+		idle:       DefaultIdle,
+		touchEvery: DefaultTouchEvery,
+		now:        time.Now,
+		limiter:    NewLimiter(),
 		cache:      map[string]time.Time{},
 	}
-	if n, err := store.PurgeSessions(a.credHash, a.Now().Add(-a.Idle)); err != nil {
+	for _, o := range opts {
+		o(a)
+	}
+	if n, err := store.PurgeSessions(a.credHash, a.now().Add(-a.idle)); err != nil {
 		return nil, err
 	} else if n > 0 {
 		log.Info("removed expired or outdated login sessions", "n", n)
@@ -102,7 +121,7 @@ func hashToken(token string) []byte {
 }
 
 // Valid reports whether r carries a live session, sliding its expiry (and
-// the cookie's) when it was last recorded more than TouchEvery ago.
+// the cookie's) when it was last recorded more than the touch interval ago.
 func (a *Auth) Valid(w http.ResponseWriter, r *http.Request) bool {
 	c, err := r.Cookie(CookieName)
 	if err != nil || c.Value == "" || len(c.Value) > 100 {
@@ -110,7 +129,7 @@ func (a *Auth) Valid(w http.ResponseWriter, r *http.Request) bool {
 	}
 	th := hashToken(c.Value)
 	key := string(th)
-	now := a.Now()
+	now := a.now()
 
 	a.mu.Lock()
 	seen, cached := a.cache[key]
@@ -126,11 +145,11 @@ func (a *Auth) Valid(w http.ResponseWriter, r *http.Request) bool {
 		}
 		seen = s.LastSeen
 	}
-	if now.Sub(seen) > a.Idle {
+	if now.Sub(seen) > a.idle {
 		a.forget(key, th)
 		return false
 	}
-	if now.Sub(seen) >= a.TouchEvery {
+	if now.Sub(seen) >= a.touchEvery {
 		if err := a.store.TouchSession(th, now); err != nil {
 			a.log.Warn("recording a login session's use failed", "err", err)
 		} else {
@@ -164,7 +183,7 @@ func (a *Auth) setCookie(w http.ResponseWriter, r *http.Request, token string) {
 		Name:     CookieName,
 		Value:    token,
 		Path:     "/",
-		MaxAge:   int(a.Idle / time.Second),
+		MaxAge:   int(a.idle / time.Second),
 		HttpOnly: true,
 		Secure:   HTTPS(r),
 		SameSite: http.SameSiteLaxMode,
@@ -178,23 +197,16 @@ func clearCookie(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
 // ServeLogin is POST /api/login with {"username", "password"}: 204 and a
 // session cookie, 401 on wrong credentials, 429 (Retry-After) while the
 // client is backing off.
 func (a *Auth) ServeLogin(w http.ResponseWriter, r *http.Request) {
 	ip := ClientIP(r)
-	now := a.Now()
-	if wait := a.Limiter.Wait(ip, now); wait > 0 {
+	now := a.now()
+	if wait := a.limiter.Wait(ip, now); wait > 0 {
 		secs := int((wait + time.Second - 1) / time.Second)
 		w.Header().Set("Retry-After", strconv.Itoa(secs))
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{
+		httpx.WriteJSON(w, http.StatusTooManyRequests, map[string]any{
 			"error":      "Too many attempts. Try again in a moment.",
 			"retryAfter": secs,
 		})
@@ -205,36 +217,36 @@ func (a *Auth) ServeLogin(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxLoginBody)).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request."})
+		httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request."})
 		return
 	}
 	u, p := sha256.Sum256([]byte(body.Username)), sha256.Sum256([]byte(body.Password))
 	userOK := subtle.ConstantTimeCompare(u[:], a.userSum[:])
 	passOK := subtle.ConstantTimeCompare(p[:], a.passSum[:])
 	if userOK&passOK != 1 {
-		a.Limiter.Fail(ip, now)
+		a.limiter.Fail(ip, now)
 		a.log.Warn("failed login", "client", ip)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Wrong username or password."})
+		httpx.WriteJSON(w, http.StatusUnauthorized, map[string]string{"error": "Wrong username or password."})
 		return
 	}
-	a.Limiter.Succeed(ip)
+	a.limiter.Succeed(ip)
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't log in."})
+		httpx.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't log in."})
 		return
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw[:])
 	th := hashToken(token)
 	if err := a.store.PutSession(journal.Session{TokenHash: th, CredHash: a.credHash, CreatedAt: now, LastSeen: now}); err != nil {
 		a.log.Error("storing a login session failed", "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't log in."})
+		httpx.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't log in."})
 		return
 	}
 	a.mu.Lock()
 	a.cache[string(th)] = now
 	a.mu.Unlock()
 	// Expired sessions go now and then; logins are rare.
-	if _, err := a.store.PurgeSessions(a.credHash, now.Add(-a.Idle)); err != nil {
+	if _, err := a.store.PurgeSessions(a.credHash, now.Add(-a.idle)); err != nil {
 		a.log.Warn("purging login sessions failed", "err", err)
 	}
 	a.setCookie(w, r, token)
@@ -262,10 +274,10 @@ type SessionInfo struct {
 // ServeSession is GET /api/session for a (possibly nil) Auth.
 func (a *Auth) ServeSession(w http.ResponseWriter, r *http.Request) {
 	if a == nil {
-		writeJSON(w, http.StatusOK, SessionInfo{Auth: false, Authenticated: true})
+		httpx.WriteJSON(w, http.StatusOK, SessionInfo{Auth: false, Authenticated: true})
 		return
 	}
-	writeJSON(w, http.StatusOK, SessionInfo{Auth: true, Authenticated: a.Valid(w, r)})
+	httpx.WriteJSON(w, http.StatusOK, SessionInfo{Auth: true, Authenticated: a.Valid(w, r)})
 }
 
 // ClientIP is the client's address for rate limiting: the peer address, or,

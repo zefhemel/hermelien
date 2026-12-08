@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -336,7 +337,7 @@ type Checker struct {
 	Exe string
 	// OnInstalled runs after a successful install (the caller restarts).
 	OnInstalled func(*Release)
-	Log         interface{ Warn(string, ...any) }
+	Log         *slog.Logger
 
 	mu        sync.Mutex
 	latest    *Release
@@ -403,18 +404,10 @@ func (c *Checker) Status() Status {
 	return st
 }
 
-// Upgrade fetches the release and installs it if it is newer (or anyway,
-// with force), then calls OnInstalled.
-func (c *Checker) Upgrade(ctx context.Context, force bool) (*Release, error) {
-	r, err := c.install(ctx, force)
-	if err == nil && c.OnInstalled != nil {
-		c.OnInstalled(r)
-	}
-	return r, err
-}
-
-// install is Upgrade without OnInstalled.
-func (c *Checker) install(ctx context.Context, force bool) (*Release, error) {
+// Install fetches the release and installs it if it is newer (or anyway,
+// with force). It does not call OnInstalled: the HTTP handler does, after
+// its response is out.
+func (c *Checker) Install(ctx context.Context, force bool) (*Release, error) {
 	if !c.upgrading.TryLock() {
 		return nil, ErrBusy
 	}

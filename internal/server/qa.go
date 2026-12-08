@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"hermelien/internal/httpx"
 )
 
 // ---- /debug/metrics (QA only) ------------------------------------------------
@@ -113,7 +115,7 @@ func (q *qaHandler) getMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	q.metricsMu.Unlock()
-	writeJSON(w, http.StatusOK, out)
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 // getMetricsSummary answers GET /debug/metrics/summary?scenario= with a
@@ -132,7 +134,7 @@ func (q *qaHandler) getMetricsSummary(w http.ResponseWriter, r *http.Request) {
 	for name, samples := range byScenario {
 		out[name] = summarize(samples)
 	}
-	writeJSON(w, http.StatusOK, out)
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 func summarize(samples []metricSample) MetricsSummary {
@@ -197,5 +199,5 @@ func (q *qaHandler) getScenario(w http.ResponseWriter, r *http.Request) {
 	name := q.scenario
 	q.scenarioMu.Unlock()
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]string{"scenario": name})
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{"scenario": name})
 }

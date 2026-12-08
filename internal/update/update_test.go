@@ -231,22 +231,20 @@ func TestInstallUnwritableDirectory(t *testing.T) {
 	}
 }
 
-func TestCheckerUpgrade(t *testing.T) {
+func TestCheckerInstall(t *testing.T) {
 	needUnix(t)
 	f := newFakeRelease(t)
 	exe := exeFile(t)
-	var installed atomic.Int32
 	c := &Checker{
-		Source:      f.source(),
-		Build:       Build{Version: "bbbbbbb", Commit: newCommit, BuildTime: f.published.Add(-time.Minute)},
-		Exe:         exe,
-		OnInstalled: func(*Release) { installed.Add(1) },
+		Source: f.source(),
+		Build:  Build{Version: "bbbbbbb", Commit: newCommit, BuildTime: f.published.Add(-time.Minute)},
+		Exe:    exe,
 	}
 	ctx := context.Background()
 	if st := c.Status(); st.Latest != nil || st.UpdateAvailable || st.Version != "bbbbbbb" {
 		t.Fatalf("status before a check %+v", st)
 	}
-	if _, err := c.Upgrade(ctx, false); !errors.Is(err, ErrUpToDate) {
+	if _, err := c.Install(ctx, false); !errors.Is(err, ErrUpToDate) {
 		t.Fatalf("same build: %v", err)
 	}
 	if st := c.Status(); st.Latest == nil || st.UpdateAvailable {
@@ -254,14 +252,11 @@ func TestCheckerUpgrade(t *testing.T) {
 	}
 
 	c.Build = Build{Version: "dev"}
-	if _, err := c.Upgrade(ctx, false); !errors.Is(err, ErrUpToDate) {
+	if _, err := c.Install(ctx, false); !errors.Is(err, ErrUpToDate) {
 		t.Fatalf("dev build without force: %v", err)
 	}
-	if _, err := c.Upgrade(ctx, true); err != nil {
+	if _, err := c.Install(ctx, true); err != nil {
 		t.Fatalf("dev build with force: %v", err)
-	}
-	if installed.Load() != 1 {
-		t.Fatal("OnInstalled not called")
 	}
 
 	c.Build = Build{Version: "aaaaaaa", BuildTime: f.published.Add(-time.Hour)}

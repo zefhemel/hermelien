@@ -55,16 +55,16 @@ func (s *Server) lookup(sess *session, clientID, agentID string) (*agent, bool) 
 
 // goHermes runs fn in the background, counted by wg (so Run waits for it),
 // with a context that ends after timeout or at shutdown. An error fn returns
-// is logged as "hermes <what> failed", unless the server is shutting down.
-// fn answers its own client.
-func (s *Server) goHermes(timeout time.Duration, what string, fn func(ctx context.Context) error) {
+// is logged as "hermes <what> failed" with attrs (then "err"), unless the
+// server is shutting down. fn answers its own client.
+func (s *Server) goHermes(timeout time.Duration, what string, fn func(ctx context.Context) error, attrs ...any) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		ctx, cancel := context.WithTimeout(s.ctx, timeout)
 		defer cancel()
 		if err := fn(ctx); err != nil && s.ctx.Err() == nil {
-			s.log.Warn("hermes "+what+" failed", "err", err)
+			s.log.Warn("hermes "+what+" failed", append(attrs, "err", err)...)
 		}
 	}()
 }
@@ -113,7 +113,7 @@ func (s *Server) handleAnswer(sess *session, f protocol.AnswerFrame) {
 		})
 		s.answers.succeed(f.ClientID, ackResult(f.PromptID, events, res), "")
 		return nil
-	})
+	}, "agent", f.AgentID)
 }
 
 // ackResult is what an answer's ack says: the prompt's journaled state
@@ -124,7 +124,8 @@ func ackResult(promptID string, events []protocol.Event, res hermes.AnswerResult
 			continue
 		}
 		v, _ := e.Decode() // built in-process: never fails
-		switch v.(protocol.Prompt).State {
+		p, _ := v.(protocol.Prompt)
+		switch p.State {
 		case protocol.PromptAnswered:
 			return protocol.ResultResolved
 		case protocol.PromptAnsweredElsewhere:
@@ -210,7 +211,7 @@ func (s *Server) handleTaskAction(sess *session, f protocol.TaskActionFrame) {
 			}
 		}
 		return err
-	})
+	}, "agent", f.AgentID, "action", f.Action)
 }
 
 // handleQueueAction cancels or steers a message waiting in Hermes's queue.
@@ -272,7 +273,7 @@ func (s *Server) handleQueueAction(sess *session, f protocol.QueueActionFrame) {
 			s.answers.succeed(f.ClientID, protocol.ResultUnavailable, errCopyQueueBusy)
 		}
 		return err
-	})
+	}, "agent", f.AgentID, "action", f.Action)
 }
 
 // leaveQueue journals user message id, while it is still queued, in state:

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"hermelien/internal/hermes"
+	"hermelien/internal/httpx"
 	"hermelien/internal/protocol"
 )
 
@@ -29,7 +30,7 @@ const (
 func (s *Server) botAgent(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := r.PathValue("id")
 	if s.cfg.Bots == nil || s.agents[id] == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown agent."})
+		httpx.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown agent."})
 		return "", false
 	}
 	return id, true
@@ -38,12 +39,12 @@ func (s *Server) botAgent(w http.ResponseWriter, r *http.Request) (string, bool)
 func (s *Server) botError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, hermes.ErrInvalid):
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	case errors.Is(err, hermes.ErrConflict):
-		writeJSON(w, http.StatusConflict, map[string]string{"error": hermes.ErrConflict.Error()})
+		httpx.WriteJSON(w, http.StatusConflict, map[string]string{"error": hermes.ErrConflict.Error()})
 	default:
 		s.log.Warn("bot settings via hermes failed", "err", err)
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": errCopyUnreachable})
+		httpx.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": errCopyUnreachable})
 	}
 }
 
@@ -60,7 +61,7 @@ func (s *Server) getBotSettings(w http.ResponseWriter, r *http.Request) {
 		s.botError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, st)
+	httpx.WriteJSON(w, http.StatusOK, st)
 }
 
 // PATCH /api/agents/{id}/settings with a hermes.BotUpdate.
@@ -71,7 +72,7 @@ func (s *Server) patchBotSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var u hermes.BotUpdate
 	if err := json.NewDecoder(io.LimitReader(r.Body, hermes.MaxSoul+64<<10)).Decode(&u); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request."})
+		httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request."})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), botTimeout)
@@ -94,7 +95,7 @@ func (s *Server) putBotPicture(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPut {
 		b, err := io.ReadAll(io.LimitReader(r.Body, hermes.MaxPicture+1))
 		if err != nil || len(b) == 0 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request."})
+			httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request."})
 			return
 		}
 		data = b

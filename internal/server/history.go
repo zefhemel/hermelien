@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"hermelien/internal/httpx"
 	"hermelien/internal/protocol"
 	"hermelien/internal/translate"
 )
@@ -33,7 +34,7 @@ func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request) {
 	agentID, before := q.Get("agentId"), q.Get("before")
 	a := s.agents[agentID]
 	if a == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown agent."})
+		httpx.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown agent."})
 		return
 	}
 	port := a.port
@@ -61,13 +62,13 @@ func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.log.Warn("history from hermes failed", "agent", agentID, "err", err)
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": errCopyUnreachable})
+		httpx.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": errCopyUnreachable})
 		return
 	}
 	if msgs == nil {
 		msgs = []protocol.Message{}
 	}
-	writeJSON(w, http.StatusOK, msgs)
+	httpx.WriteJSON(w, http.StatusOK, msgs)
 }
 
 func (s *Server) history(ctx context.Context, agentID string, port AgentPort, before string, limit int) ([]protocol.Message, error) {

@@ -202,10 +202,6 @@ func (j *Journal) Snapshot(perAgent int) (protocol.Snapshot, error) {
 		statusSeq int64
 		hasUpsert bool
 	}
-	type msgState struct {
-		m     protocol.Message
-		first int64
-	}
 	agents := map[string]*agentState{}
 	agentOf := func(id string) *agentState {
 		a := agents[id]
@@ -215,17 +211,9 @@ func (j *Journal) Snapshot(perAgent int) (protocol.Snapshot, error) {
 		}
 		return a
 	}
-	byAgent := map[string][]msgState{}
-	type promptState struct {
-		p     protocol.Prompt
-		first int64
-	}
-	type taskState struct {
-		t     protocol.Task
-		first int64
-	}
-	var prompts []promptState
-	var tasks []taskState
+	byAgent := map[string][]firstSeen[protocol.Message]{}
+	var prompts []firstSeen[protocol.Prompt]
+	var tasks []firstSeen[protocol.Task]
 	for rows.Next() {
 		var e protocol.Event
 		var data []byte
@@ -246,14 +234,14 @@ func (j *Journal) Snapshot(perAgent int) (protocol.Snapshot, error) {
 			a := agentOf(e.AgentID)
 			a.status, a.statusSeq = d.Status, e.Seq
 		case protocol.Message:
-			byAgent[d.AgentID] = append(byAgent[d.AgentID], msgState{d, first})
+			byAgent[d.AgentID] = append(byAgent[d.AgentID], firstSeen[protocol.Message]{d, first})
 		case protocol.Prompt:
 			if d.State == protocol.PromptOpen {
-				prompts = append(prompts, promptState{d, first})
+				prompts = append(prompts, firstSeen[protocol.Prompt]{d, first})
 			}
 		case protocol.Task:
 			if d.EndedAt == nil || d.EndedAt.After(endedSince) {
-				tasks = append(tasks, taskState{d, first})
+				tasks = append(tasks, firstSeen[protocol.Task]{d, first})
 			}
 		}
 	}
@@ -283,42 +271,42 @@ func (j *Journal) Snapshot(perAgent int) (protocol.Snapshot, error) {
 	sort.Strings(agentIDs)
 	for _, id := range agentIDs {
 		ms := byAgent[id]
-		sort.SliceStable(ms, func(a, b int) bool {
-			ta, tb := ms[a].m.CreatedAt, ms[b].m.CreatedAt
-			if !ta.Equal(tb) {
-				return ta.Before(tb)
-			}
-			return ms[a].first < ms[b].first
-		})
+		sortByTime(ms, func(m protocol.Message) time.Time { return m.CreatedAt })
 		if perAgent >= 0 && len(ms) > perAgent {
 			ms = ms[len(ms)-perAgent:]
 		}
 		for _, s := range ms {
-			snap.Messages = append(snap.Messages, s.m)
+			snap.Messages = append(snap.Messages, s.v)
 		}
 	}
 
-	sort.SliceStable(prompts, func(a, b int) bool {
-		ta, tb := prompts[a].p.CreatedAt, prompts[b].p.CreatedAt
-		if !ta.Equal(tb) {
-			return ta.Before(tb)
-		}
-		return prompts[a].first < prompts[b].first
-	})
+	sortByTime(prompts, func(p protocol.Prompt) time.Time { return p.CreatedAt })
 	for _, p := range prompts {
-		snap.Prompts = append(snap.Prompts, p.p)
+		snap.Prompts = append(snap.Prompts, p.v)
 	}
-	sort.SliceStable(tasks, func(a, b int) bool {
-		ta, tb := tasks[a].t.StartedAt, tasks[b].t.StartedAt
-		if !ta.Equal(tb) {
-			return ta.Before(tb)
-		}
-		return tasks[a].first < tasks[b].first
-	})
+	sortByTime(tasks, func(t protocol.Task) time.Time { return t.StartedAt })
 	for _, t := range tasks {
-		snap.Tasks = append(snap.Tasks, t.t)
+		snap.Tasks = append(snap.Tasks, t.v)
 	}
 	return snap, nil
+}
+
+// firstSeen is an entity with the seq of its first journal event, the
+// tie-break when two entities share a timestamp.
+type firstSeen[T any] struct {
+	v     T
+	first int64
+}
+
+// sortByTime orders items by at(item), ties by first appearance.
+func sortByTime[T any](items []firstSeen[T], at func(T) time.Time) {
+	sort.SliceStable(items, func(a, b int) bool {
+		ta, tb := at(items[a].v), at(items[b].v)
+		if !ta.Equal(tb) {
+			return ta.Before(tb)
+		}
+		return items[a].first < items[b].first
+	})
 }
 
 // Compact drops all but the last keepLast events, except that the latest

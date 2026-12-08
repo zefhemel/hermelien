@@ -123,7 +123,7 @@ func runUpgrade(args []string) error {
 		return err
 	}
 	fmt.Printf("No Hermelien server is running for %s; upgrading %s.\n", *dbPath, exe)
-	r, err := c.Upgrade(ctx, *force)
+	r, err := c.Install(ctx, *force)
 	switch {
 	case errors.Is(err, update.ErrUpToDate):
 		fmt.Printf("Already up to date (%s).\n", buildinfo.Version)

@@ -20,12 +20,11 @@ func setup(t *testing.T, user, pass string, j *journal.Journal) (*Auth, *clock) 
 	if j == nil {
 		j = openJournal(t)
 	}
-	a, err := New(user, pass, j, nil)
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
+	a, err := New(user, pass, j, nil, WithClock(c.now))
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
-	a.Now = c.now
 	return a, c
 }
 
