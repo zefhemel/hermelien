@@ -6,9 +6,12 @@
 // that deletes it at once. Both need a connection, and a server copy: a send
 // the server hasn't listed yet (still under its clientId) can't be touched.
 
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import type { Message, QueueAction } from "../protocol";
-import { queueAction, upNext } from "../store/chat";
+import { upNext } from "../store/chat";
+import { queueAction } from "../sync/actions";
+import { ConnectionContext } from "./ConnectionContext";
+import { errorCopy } from "./copy";
 
 export interface UpNextTrayProps {
   agentId: string;
@@ -20,7 +23,7 @@ export interface UpNextTrayProps {
 const FALLBACK_ERROR = "That couldn't be sent.";
 const ERROR_MS = 6000;
 const STEER_HOLD_MS = 10_000;
-const message = (e: unknown) => (e instanceof Error && e.message ? e.message : FALLBACK_ERROR);
+const message = (e: unknown) => errorCopy(e, FALLBACK_ERROR);
 
 /** A steer tapped here: the row's state then, and which tap it was. */
 interface Hold {
@@ -31,7 +34,9 @@ interface Hold {
 /** Still the optimistic copy: the server hasn't acked or listed it. */
 const unlisted = (m: Message) => !!m.clientId && m.id === m.clientId;
 
-export function UpNextTray({ agentId, online, onAction = queueAction }: UpNextTrayProps) {
+export function UpNextTray({ agentId, online, onAction }: UpNextTrayProps) {
+  const conn = useContext(ConnectionContext);
+  const act = onAction ?? ((m: Message, a: QueueAction) => queueAction(conn, m, a));
   const all = upNext(agentId).value;
   // Rows with a delete in flight (hidden until the server drops them), and
   // rows steered from here, by the state they had then (shown as steering
@@ -87,7 +92,7 @@ export function UpNextTray({ agentId, online, onAction = queueAction }: UpNextTr
     setError("");
     const n = ++nextHold.current;
     setSteering((s) => new Map(s).set(m.id, { was: m.state, n }));
-    onAction(m, "steer").then(
+    act(m, "steer").then(
       // Accepted: the server's copy takes over when it changes; should it
       // never (nothing to report), don't hold the row forever.
       () => {
@@ -109,7 +114,7 @@ export function UpNextTray({ agentId, online, onAction = queueAction }: UpNextTr
   const remove = (m: Message) => {
     setError("");
     setDeleting((s) => new Set(s).add(m.id));
-    onAction(m, "cancel").catch((e: unknown) => {
+    act(m, "cancel").catch((e: unknown) => {
       setDeleting((s) => without(s, m.id));
       setError(message(e));
     });

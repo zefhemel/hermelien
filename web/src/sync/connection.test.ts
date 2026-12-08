@@ -4,21 +4,27 @@ import type { ClientFrame, Message, Prompt, ServerFrame, Task, WireMessage } fro
 import { getCursor, getOutbox, loadPrompts, loadRecent, loadTasks, openDB, type DB } from "../store/db";
 import {
   agents,
-  answerPrompt,
   connection,
   hydratePrompts,
   messages,
   prompts,
   resetChat,
   status,
-  queueAction,
   setStatus,
-  taskAction,
   tasks,
   upNext,
 } from "../store/chat";
 import { MAX_SEND_BYTES } from "../protocol";
+import { errorCopy } from "../chat/copy";
+import { answerPrompt, queueAction, taskAction } from "./actions";
 import { connect, type Connection } from "./connection";
+
+/** The copy the user would see for a failed request. */
+const copyOf = (r: Promise<unknown>) =>
+  r.then(
+    () => "",
+    (e: unknown) => errorCopy(e, "fallback"),
+  );
 
 class MockSocket {
   static instances: MockSocket[] = [];
@@ -408,7 +414,7 @@ describe("prompts and tasks", () => {
     const { s } = await online();
     const p = prompt();
     hydratePrompts("default", [p]);
-    const r = answerPrompt(p, { choice: "once" });
+    const r = answerPrompt(conn!, p, { choice: "once" });
     await until(() => s.sent.some((f) => f.t === "answer"), "answer sent");
     const f = s.sent.find((x) => x.t === "answer")!;
     expect(f).toMatchObject({ t: "answer", promptId: "p:1", agentId: "default", choice: "once" });
@@ -422,23 +428,23 @@ describe("prompts and tasks", () => {
     const { s } = await online();
     const p = prompt();
     hydratePrompts("default", [p]);
-    const r = answerPrompt(p, { choice: "deny" });
+    const r = answerPrompt(conn!, p, { choice: "deny" });
     await until(() => s.sent.some((f) => f.t === "answer"), "answer sent");
     const f = s.sent.find((x) => x.t === "answer") as { clientId: string };
     s.serverSend({ t: "error", clientId: f.clientId, message: "Couldn't send your answer. Try again." });
-    await expect(r).rejects.toThrow("Couldn't send your answer. Try again.");
+    expect(await copyOf(r)).toBe("Couldn't send your answer. Try again.");
     expect(prompts("default").value[0].state).toBe("open");
   });
 
   it("answers fail at once while offline", async () => {
     start();
-    await expect(answerPrompt(prompt(), { choice: "once" })).rejects.toThrow("You're offline");
+    expect(await copyOf(answerPrompt(conn!, prompt(), { choice: "once" }))).toBe("You're offline");
   });
 
   it("an answer in flight is resent with the same clientId after a reconnect", async () => {
     const { s } = await online();
     const p = prompt();
-    const r = answerPrompt(p, { choice: "once" });
+    const r = answerPrompt(conn!, p, { choice: "once" });
     await until(() => s.sent.some((f) => f.t === "answer"), "answer sent");
     const f = s.sent.find((x) => x.t === "answer") as { clientId: string };
     s.serverDrop();
@@ -453,7 +459,7 @@ describe("prompts and tasks", () => {
 
   it("taskAction sends a task frame and resolves on a bare ack", async () => {
     const { s } = await online();
-    const r = taskAction(task(), "steer", "focus on the tests");
+    const r = taskAction(conn!, task(), "steer", "focus on the tests");
     await until(() => s.sent.some((f) => f.t === "task"), "task sent");
     const f = s.sent.find((x) => x.t === "task") as { clientId: string };
     expect(f).toMatchObject({ t: "task", taskId: "t:1", agentId: "default", action: "steer", text: "focus on the tests" });
@@ -466,7 +472,7 @@ describe("prompts and tasks", () => {
     const s = last();
     s.serverOpen();
     // Before the hello and the flush have gone out.
-    const r = taskAction(task(), "steer", "once only");
+    const r = taskAction(conn!, task(), "steer", "once only");
     await until(() => s.sent.some((f) => f.t === "hello"), "hello");
     await tick(20);
     expect(s.sent.filter((f) => f.t === "task")).toHaveLength(1);
@@ -478,7 +484,7 @@ describe("prompts and tasks", () => {
   it("queueAction sends a queueAction frame and does not resend after a reconnect", async () => {
     const { s } = await online();
     const m: Message = { id: "u-1", agentId: "default", role: "user", text: "x", state: "queued", createdAt: "2026-12-08T10:00:00Z" };
-    const r = queueAction(m, "steer");
+    const r = queueAction(conn!, m, "steer");
     await until(() => s.sent.some((f) => f.t === "queueAction"), "frame");
     const f = s.sent.find((x) => x.t === "queueAction") as { clientId: string };
     expect(f).toMatchObject({ t: "queueAction", agentId: "default", messageId: "u-1", action: "steer" });
@@ -496,10 +502,10 @@ describe("prompts and tasks", () => {
     ];
     for (const [result, copy, want] of cases) {
       const before = s.sent.length;
-      const r = queueAction(m, "steer");
+      const r = queueAction(conn!, m, "steer");
       const settled = r.then(
         () => null,
-        (e: Error) => e.message,
+        (e: unknown) => errorCopy(e, "fallback"),
       );
       await until(() => s.sent.length > before, "frame");
       const f = s.sent[s.sent.length - 1] as { clientId: string };
@@ -512,10 +518,10 @@ describe("prompts and tasks", () => {
   it("a queueAction in flight when the socket drops is not resent", async () => {
     const { s } = await online();
     const m: Message = { id: "u-1", agentId: "default", role: "user", text: "x", state: "queued", createdAt: "2026-12-08T10:00:00Z" };
-    const r = queueAction(m, "cancel");
+    const r = queueAction(conn!, m, "cancel");
     await until(() => s.sent.some((f) => f.t === "queueAction"), "frame");
     s.serverDrop();
-    await expect(r).rejects.toThrow("Couldn't send that. Try again.");
+    expect(await copyOf(r)).toBe("Couldn't send that. Try again.");
     await until(() => MockSocket.instances.length === 2, "reconnect");
     const s2 = last();
     s2.serverOpen();
@@ -526,11 +532,11 @@ describe("prompts and tasks", () => {
 
   it("a steer in flight when the socket drops is not resent", async () => {
     const { s } = await online();
-    const r = taskAction(task(), "steer", "focus on the tests");
+    const r = taskAction(conn!, task(), "steer", "focus on the tests");
     await until(() => s.sent.some((f) => f.t === "task"), "task sent");
     s.serverDrop();
     // The server doesn't dedupe task actions: resending could steer twice.
-    await expect(r).rejects.toThrow("Couldn't send that. Try again.");
+    expect(await copyOf(r)).toBe("Couldn't send that. Try again.");
     await until(() => MockSocket.instances.length === 2, "reconnect");
     const s2 = last();
     s2.serverOpen();

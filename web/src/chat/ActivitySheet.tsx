@@ -4,9 +4,11 @@
 // ended in the last 24 hours, newest first). Each prompt can jump to its card
 // in the chat; each task opens its sheet.
 
-import { useRef } from "preact/hooks";
+import { useContext, useRef } from "preact/hooks";
 import type { Prompt, Task } from "../protocol";
-import { answerPrompt, connection, prompts, tasks } from "../store/chat";
+import { connection, prompts, tasks } from "../store/chat";
+import { answerPrompt } from "../sync/actions";
+import { ConnectionContext } from "./ConnectionContext";
 import { PromptCard } from "./PromptCard";
 import { Sheet } from "./Sheet";
 import { TaskCard, isLive } from "./TaskCard";
@@ -29,6 +31,7 @@ const ms = (t: string | undefined) => {
 
 export function ActivitySheet({ agentId, onClose, onOpenTask, onJump }: ActivitySheetProps) {
   const online = connection.value === "online";
+  const conn = useContext(ConnectionContext);
   // A prompt answered here stays listed (collapsed) while the sheet is open,
   // so the answer shows where it was given.
   const seen = useRef(new Set<string>());
@@ -63,7 +66,7 @@ export function ActivitySheet({ agentId, onClose, onOpenTask, onJump }: Activity
           <ul class="activity-items">
             {needsYou.map((p) => (
               <li key={p.id}>
-                <PromptCard prompt={p} online={online} onAnswer={(a) => answerPrompt(p, a)} />
+                <PromptCard prompt={p} online={online} onAnswer={(a) => answerPrompt(conn, p, a)} />
                 <button type="button" class="sheet-btn is-quiet activity-jump" onClick={() => onJump(p.id)}>
                   Jump to chat
                 </button>

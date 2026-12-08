@@ -26,11 +26,13 @@
 // after the message it belongs to and is measured like a message.
 
 import { render } from "preact";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { is, type Message, type Task } from "../protocol";
-import { answerPrompt, awaitingReply, connection, messages, prependHistory, prompts, status, tasks } from "../store/chat";
+import { awaitingReply, connection, messages, prependHistory, prompts, status, tasks } from "../store/chat";
 import { noteUnauthorized } from "../server";
+import { answerPrompt } from "../sync/actions";
 import { consumeRestoredAnchor, setUpdateHooks } from "../update";
+import { ConnectionContext } from "./ConnectionContext";
 import { Calibration, estimateHeight, estimatePromptHeight, estimateTaskHeight } from "./estimate";
 import { loadHeights, saveHeights } from "./heightCache";
 import { Message as MessageView, TYPING_ID_PREFIX } from "./Message";
@@ -333,6 +335,7 @@ function typingRow(agentId: string, after: Message): Message {
 const noOpen = () => {};
 
 function Row({ m, onRetry, onOpenTask }: { m: Item; onRetry?: (msg: Message) => void; onOpenTask?: (t: Task) => void }) {
+  const conn = useContext(ConnectionContext);
   if (isTaskRow(m)) {
     const t = m.task;
     const mod = cardModule.value;
@@ -359,7 +362,7 @@ function Row({ m, onRetry, onOpenTask }: { m: Item; onRetry?: (msg: Message) => 
     return (
       <div class="row row-card" data-id={m.id}>
         {mod ? (
-          <mod.PromptCard prompt={p} online={connection.value === "online"} onAnswer={(a) => answerPrompt(p, a)} />
+          <mod.PromptCard prompt={p} online={connection.value === "online"} onAnswer={(a) => answerPrompt(conn, p, a)} />
         ) : (
           <div class="prompt-card">
             <p class="prompt-title">{p.title}</p>

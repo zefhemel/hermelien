@@ -2,6 +2,8 @@ import { effect, signal } from "@preact/signals";
 import { render } from "preact";
 import { ChatView, type ChatViewProps } from "./chat/ChatView";
 import { loadCards } from "./chat/lazyCards";
+import { ConnectionContext } from "./chat/ConnectionContext";
+import { freshIds } from "./chat/fresh";
 import { LOOK_KEY } from "./chat/look";
 import { setHeightStore } from "./chat/heightCache";
 import { installViewport } from "./chat/viewport";
@@ -20,6 +22,7 @@ import {
   setMeta,
   type DB,
 } from "./store/db";
+import { offlineConn } from "./sync/actions";
 import { CACHED_MESSAGES, connect, type Connection } from "./sync/connection";
 import { consumeRestoredDraft, importWithRecovery, setUpdateHooks, startUpdates } from "./update";
 
@@ -136,7 +139,14 @@ async function boot(): Promise<void> {
   const onSend = (text: string) => {
     clearTimeout(draftTimer);
     void saveDraft("");
-    conn?.send(agentId, text);
+    const m = conn?.send(agentId, text);
+    if (m) freshIds.add(m.id);
+  };
+
+  // Components get the connection that exists when they act (none yet, or
+  // none any more: offline). The overloads are the Connection's own.
+  const link = {
+    request: ((f) => (conn ?? offlineConn).request(f as never)) as Connection["request"],
   };
 
   setUpdateHooks({
@@ -158,14 +168,16 @@ async function boot(): Promise<void> {
 
   root.textContent = "";
   render(
-    <App
-      agentId={agentId}
-      onSend={onSend}
-      onRetry={(m) => conn?.retry(m)}
-      initialDraft={draft ?? ""}
-      onDraft={onDraft}
-      onLogout={onLogout}
-    />,
+    <ConnectionContext.Provider value={link}>
+      <App
+        agentId={agentId}
+        onSend={onSend}
+        onRetry={(m) => conn?.retry(m)}
+        initialDraft={draft ?? ""}
+        onDraft={onDraft}
+        onLogout={onLogout}
+      />
+    </ConnectionContext.Provider>,
     root,
   );
 

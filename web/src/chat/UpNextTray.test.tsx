@@ -2,8 +2,10 @@
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AckFrame, Message, MessageState, QueueAction } from "../protocol";
-import { releaseRequester, resetChat, setRequester, upsert, type Requester } from "../store/chat";
+import type { Message, MessageState, QueueAction } from "../protocol";
+import { resetChat, upsert } from "../store/chat";
+import type { Requests } from "../sync/actions";
+import { ConnectionContext } from "./ConnectionContext";
 import { UpNextTray } from "./UpNextTray";
 
 let host: HTMLElement;
@@ -189,17 +191,19 @@ describe("UpNextTray", () => {
 
   it("shows Hermes's refusal carried by the ack (the store's own queueAction)", async () => {
     waiting("go right");
-    const r: Requester = async (f) => ({ t: "ack", clientId: f.clientId, messageId: "", result: "started" }) as AckFrame;
-    setRequester(r);
-    try {
-      act(() => render(<UpNextTray agentId="default" online={true} />, host));
-      await click(steerIn(rows()[0]));
-      await act(async () => {});
-      expect(host.querySelector("[role=alert]")?.textContent).toBe("It already started.");
-      expect(steerIn(rows()[0])).toBeDefined();
-    } finally {
-      releaseRequester(r);
-    }
+    const conn = { request: async () => "started" } as unknown as Requests;
+    act(() =>
+      render(
+        <ConnectionContext.Provider value={conn}>
+          <UpNextTray agentId="default" online={true} />
+        </ConnectionContext.Provider>,
+        host,
+      ),
+    );
+    await click(steerIn(rows()[0]));
+    await act(async () => {});
+    expect(host.querySelector("[role=alert]")?.textContent).toBe("It already started.");
+    expect(steerIn(rows()[0])).toBeDefined();
   });
 
   it("shows a refusal under the tray", async () => {

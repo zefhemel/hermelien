@@ -10,7 +10,8 @@ import { effect } from "@preact/signals";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Message as ChatMessage, Step } from "../protocol";
 import { activitySummary, currentStep, formatDuration, stepDetail, stepLabel } from "./activity";
-import { freshIds, liveText, status } from "../store/chat";
+import { liveText, status } from "../store/chat";
+import { freshIds } from "./fresh";
 import { renderMarkdown, splitBlocks } from "./markdown";
 import { revealStep } from "./reveal";
 

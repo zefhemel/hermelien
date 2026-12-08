@@ -2,17 +2,17 @@
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AckFrame, Prompt } from "../protocol";
+import type { Prompt } from "../protocol";
 import {
-  answerPrompt,
   connection,
   hydratePrompts,
   hydrateTasks,
   prompts,
   resetChat,
-  setRequester,
   upsertPrompt,
 } from "../store/chat";
+import { answerPrompt, offlineConn, type Requests } from "../sync/actions";
+import { ConnectionContext } from "./ConnectionContext";
 import { ActivitySheet } from "./ActivitySheet";
 import { PromptCard } from "./PromptCard";
 import { task } from "./testTask";
@@ -54,15 +54,17 @@ const sectionTitles = () => [...host.querySelectorAll(".activity-section h3")].m
 const button = (label: string, root: ParentNode = host) =>
   [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === label);
 
-function show(handlers: { onOpenTask?: () => void; onJump?: (id: string) => void; onClose?: () => void } = {}) {
+function show(handlers: { onOpenTask?: () => void; onJump?: (id: string) => void; onClose?: () => void } = {}, conn: Requests = offlineConn) {
   act(() =>
     render(
-      <ActivitySheet
-        agentId="default"
-        onClose={handlers.onClose ?? (() => {})}
-        onOpenTask={handlers.onOpenTask ?? (() => {})}
-        onJump={handlers.onJump ?? (() => {})}
-      />,
+      <ConnectionContext.Provider value={conn}>
+        <ActivitySheet
+          agentId="default"
+          onClose={handlers.onClose ?? (() => {})}
+          onOpenTask={handlers.onOpenTask ?? (() => {})}
+          onJump={handlers.onJump ?? (() => {})}
+        />
+      </ConnectionContext.Provider>,
       host,
     ),
   );
@@ -115,21 +117,23 @@ describe("ActivitySheet", () => {
   it("answering in the sheet updates the chat card", async () => {
     hydratePrompts("default", [approval()]);
     const sent: unknown[] = [];
-    setRequester(async (f) => {
-      sent.push(f);
-      // The server journals the answered prompt before it acks.
-      upsertPrompt({ ...approval(), state: "answered", answer: "Allowed once" });
-      return { t: "ack", clientId: f.clientId, messageId: "", result: "resolved" } as AckFrame;
-    });
+    const conn = {
+      request: async (f: unknown) => {
+        sent.push(f);
+        // The server journals the answered prompt before it acks.
+        upsertPrompt({ ...approval(), state: "answered", answer: "Allowed once" });
+        return "resolved";
+      },
+    } as unknown as Requests;
     // The chat's card, driven by the same store.
     const chat = document.createElement("div");
     document.body.appendChild(chat);
     function ChatCard() {
       const p = prompts("default").value[0];
-      return <PromptCard prompt={p} online onAnswer={(a) => answerPrompt(p, a)} />;
+      return <PromptCard prompt={p} online onAnswer={(a) => answerPrompt(conn, p, a)} />;
     }
     act(() => render(<ChatCard />, chat));
-    show();
+    show({}, conn);
     await act(async () => button("Allow once")!.click());
     expect(sent).toHaveLength(1);
     expect(chat.querySelector(".prompt-card.is-closed")?.textContent).toContain("You allowed this once");

@@ -2,9 +2,12 @@
 // and (while it runs) a way to steer it with a new instruction or stop it.
 // Stopping asks first. Both need a connection.
 
-import { useState } from "preact/hooks";
+import { useContext, useState } from "preact/hooks";
 import type { Task, TaskAction } from "../protocol";
-import { connection, taskAction } from "../store/chat";
+import { connection } from "../store/chat";
+import { taskAction } from "../sync/actions";
+import { ConnectionContext } from "./ConnectionContext";
+import { errorCopy } from "./copy";
 import { Sheet } from "./Sheet";
 import { STATE_WORD, TaskDot, elapsedText, isLive, stepText, useNow } from "./TaskCard";
 
@@ -18,9 +21,11 @@ export interface TaskSheetProps {
 }
 
 const FALLBACK_ERROR = "Couldn't reach Hermes. Try again.";
-const message = (e: unknown) => (e instanceof Error && e.message ? e.message : FALLBACK_ERROR);
+const message = (e: unknown) => errorCopy(e, FALLBACK_ERROR);
 
-export function TaskSheet({ task, onClose, online, onAction = taskAction }: TaskSheetProps) {
+export function TaskSheet({ task, onClose, online, onAction }: TaskSheetProps) {
+  const conn = useContext(ConnectionContext);
+  const act = onAction ?? ((t: Task, a: TaskAction, text?: string) => taskAction(conn, t, a, text));
   const isOnline = online ?? connection.value === "online";
   const live = isLive(task);
   const now = useNow(live);
@@ -35,7 +40,7 @@ export function TaskSheet({ task, onClose, online, onAction = taskAction }: Task
     setConfirming(false);
     setStopping(true);
     setError("");
-    onAction(task, "stop").catch((e: unknown) => {
+    act(task, "stop").catch((e: unknown) => {
       setStopping(false);
       setError(message(e));
     });
@@ -47,7 +52,7 @@ export function TaskSheet({ task, onClose, online, onAction = taskAction }: Task
     setSending(true);
     setSent(false);
     setError("");
-    onAction(task, "steer", text).then(
+    act(task, "steer", text).then(
       () => {
         setSending(false);
         setDraft("");

@@ -7,7 +7,8 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AnswerResult, ApprovalChoice, Prompt, PromptState, Question, QuestionAnswer } from "../protocol";
-import { answerSummary } from "../store/chat";
+import { answerSummary } from "../sync/actions";
+import { errorCopy, OFFLINE_COPY } from "./copy";
 
 export interface PromptAnswer {
   choice?: ApprovalChoice;
@@ -24,7 +25,6 @@ export interface PromptCardProps {
 
 export const CAUTION_COPY = "Hermes's safety check advises against this.";
 export const ON_COMPUTER_COPY = "Do this on the computer running Hermes.";
-export const OFFLINE_NOTE = "You're offline";
 
 /** Buttons in the order shown, with their style. */
 const APPROVAL_BUTTONS: { choice: ApprovalChoice; label: string; style: string }[] = [
@@ -122,14 +122,14 @@ function Card({ prompt, online, onAnswer }: PromptCardProps) {
       (e: unknown) => {
         if (!mounted.current) return;
         setPending(null);
-        setError(e instanceof Error && e.message ? e.message : "Couldn't send your answer. Try again.");
+        setError(errorCopy(e, "Couldn't send your answer. Try again."));
       },
     );
   };
 
   const footer = (
     <>
-      {!online && <p class="prompt-offline">{OFFLINE_NOTE}</p>}
+      {!online && <p class="prompt-offline">{OFFLINE_COPY}</p>}
       {error && (
         <p class="prompt-error" role="alert">
           {error}

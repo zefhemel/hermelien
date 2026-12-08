@@ -14,17 +14,19 @@
 import type {
   AckFrame,
   AnswerFrame,
+  AnswerResult,
   ClientFrame,
   Event,
   Message,
   Prompt,
+  QueueResult,
   ServerFrame,
   Snapshot,
   Task,
   QueueActionFrame,
   TaskActionFrame,
 } from "../protocol";
-import { MAX_SEND_BYTES, parseServerFrame } from "../protocol";
+import { ANSWER_RESULTS, MAX_SEND_BYTES, parseServerFrame, QUEUE_RESULTS } from "../protocol";
 import { applied, applyAck, failSend, replaceOptimistic, type Applied } from "../store/apply";
 import {
   ackOutbox,
@@ -42,18 +44,14 @@ import {
 } from "../store/db";
 import {
   applyLive,
-  freshIds,
   markAwaiting,
   connection as connectionState,
   hydrate,
   hydratePrompts,
   hydrateTasks,
   messages,
-  OFFLINE_COPY,
   promptAgents,
   replaceAgents,
-  releaseRequester,
-  setRequester,
   setStatus,
   status,
   upsert,
@@ -63,6 +61,7 @@ import {
   type ConnectionState,
 } from "../store/chat";
 import { checkForUpdates } from "../update";
+import { newClientId, SyncError } from "./actions";
 
 export interface ConnectOptions {
   url: string;
@@ -191,12 +190,14 @@ export interface Connection {
    */
   retry(msg: Message): void;
   /**
-   * Sends an answer or task action and resolves with its ack, or rejects with
-   * a message fit to show. Never queued: it fails at once while offline. If
+   * Sends an answer, task action or queue action and resolves with its result,
+   * or rejects with a SyncError. Never queued: it fails at once while offline. If
    * the socket drops before the ack, it is resent (same clientId, so the
    * server handles it once) when the connection comes back, until it times out.
    */
-  request(f: AnswerFrame | TaskActionFrame | QueueActionFrame): Promise<AckFrame>;
+  request(f: AnswerFrame): Promise<AnswerResult>;
+  request(f: QueueActionFrame): Promise<QueueResult>;
+  request(f: TaskActionFrame): Promise<void>;
   /** Reconnects now if not connected (e.g. the app became visible). */
   wake(): void;
   close(): void;
@@ -205,21 +206,12 @@ export interface Connection {
 
 const OPEN = 1;
 
-function newClientId(): string {
-  const c = globalThis.crypto;
-  if (c?.randomUUID) return c.randomUUID();
-  const b = new Uint8Array(16);
-  c.getRandomValues(b);
-  return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
-}
-
 /** How long an answer or task action may wait for its ack. */
 export const REQUEST_TIMEOUT_MS = 30_000;
-export const REQUEST_TIMEOUT_COPY = "Couldn't send that. Try again.";
 
 interface PendingRequest {
   frame: AnswerFrame | TaskActionFrame | QueueActionFrame;
-  resolve: (a: AckFrame) => void;
+  resolve: (result: AckFrame["result"]) => void;
   reject: (e: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -414,7 +406,7 @@ export function connect(opts: ConnectOptions): Connection {
         // Events before the ack are applied by now (frames run in order).
         const p = settle(f.clientId);
         if (p) {
-          p.resolve(f);
+          p.resolve(f.result);
           break;
         }
         const acked = await store.ackOutbox(f.clientId, f.messageId);
@@ -425,7 +417,7 @@ export function connect(opts: ConnectOptions): Connection {
         if (!f.clientId) break;
         const p = settle(f.clientId);
         if (p) {
-          p.reject(new Error(f.message));
+          p.reject(new SyncError("refused", f.message));
           break;
         }
         // A send the server refused (too long, malformed): it fails, and
@@ -520,29 +512,38 @@ export function connect(opts: ConnectOptions): Connection {
   function giveUpSteers(): void {
     for (const [id, p] of [...pending]) {
       const steer = p.frame.t === "task" && p.frame.action === "steer";
-      if (steer || p.frame.t === "queueAction") settle(id)?.reject(new Error(REQUEST_TIMEOUT_COPY));
+      if (steer || p.frame.t === "queueAction") settle(id)?.reject(new SyncError("timeout"));
     }
   }
 
-  const request = (frame: AnswerFrame | TaskActionFrame | QueueActionFrame): Promise<AckFrame> => {
+  function request(f: AnswerFrame): Promise<AnswerResult>;
+  function request(f: QueueActionFrame): Promise<QueueResult>;
+  function request(f: TaskActionFrame): Promise<void>;
+  function request(frame: AnswerFrame | TaskActionFrame | QueueActionFrame): Promise<AnswerResult | QueueResult | void> {
     const s = ws;
-    if (closed || !isOpen(s)) return Promise.reject(new Error(OFFLINE_COPY));
+    if (closed || !isOpen(s)) return Promise.reject(new SyncError("offline"));
     const sent = sentOnSocket;
-    return new Promise<AckFrame>((resolve, reject) => {
+    return new Promise<AnswerResult | QueueResult | void>((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (settle(frame.clientId)) reject(new Error(REQUEST_TIMEOUT_COPY));
+        if (settle(frame.clientId)) reject(new SyncError("timeout"));
       }, REQUEST_TIMEOUT_MS);
-      pending.set(frame.clientId, { frame, resolve, reject, timer });
+      // An ack with no (or an unknown) result: resolved / done.
+      const result = (r: AckFrame["result"]) =>
+        frame.t === "answer"
+          ? ANSWER_RESULTS.find((x) => x === r) ?? "resolved"
+          : frame.t === "queueAction"
+            ? QUEUE_RESULTS.find((x) => x === r) ?? "done"
+            : undefined;
+      pending.set(frame.clientId, { frame, resolve: (r) => resolve(result(r)), reject, timer });
       if (!sendFrame(s, frame)) {
         settle(frame.clientId);
-        reject(new Error(OFFLINE_COPY));
+        reject(new SyncError("offline"));
         return;
       }
       // The flush on open must not send it again on this socket.
       sent.add(frame.clientId);
     });
-  };
-  setRequester(request);
+  }
 
   return {
     request,
@@ -558,7 +559,6 @@ export function connect(opts: ConnectOptions): Connection {
         state: (status.value.get(agentId) ?? "") !== "" ? "queued" : "sending",
         createdAt: new Date().toISOString(),
       };
-      freshIds.add(clientId);
       if (tooLong(text)) {
         // The server would refuse it; don't queue what can never be sent.
         const failed: Message = { ...msg, state: "failed" };
@@ -597,8 +597,7 @@ export function connect(opts: ConnectOptions): Connection {
       clearTimeout(retryTimer);
       clearTimeout(pongTimer);
       clearInterval(heartbeatTimer);
-      releaseRequester(request);
-      for (const id of [...pending.keys()]) settle(id)?.reject(new Error(OFFLINE_COPY));
+      for (const id of [...pending.keys()]) settle(id)?.reject(new SyncError("offline"));
       if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
         window.removeEventListener("online", onOnline);
         window.removeEventListener("offline", onOffline);

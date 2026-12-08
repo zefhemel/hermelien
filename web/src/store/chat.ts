@@ -3,22 +3,7 @@
 // so neither re-renders the list.
 
 import { signal, type Signal } from "@preact/signals";
-import type {
-  Agent,
-  AnswerFrame,
-  AnswerResult,
-  AckFrame,
-  ApprovalChoice,
-  Live,
-  Message,
-  Prompt,
-  QueueAction,
-  QueueActionFrame,
-  QuestionAnswer,
-  Task,
-  TaskAction,
-  TaskActionFrame,
-} from "../protocol";
+import type { Agent, Live, Message, Prompt, Task } from "../protocol";
 import { replaceOptimistic, timeOf } from "./apply";
 
 /** Messages per agent, oldest first. Replaced (never mutated) on every change. */
@@ -39,9 +24,6 @@ export const agents: Signal<Map<string, Agent>> = signal(new Map());
  */
 export const awaitingReply: Signal<Map<string, number>> = signal(new Map());
 export const AWAIT_TIMEOUT_MS = 90_000;
-
-/** Ids of messages that should animate in when first shown (sent from here). */
-export const freshIds: Set<string> = new Set();
 
 export function markAwaiting(agentId: string, now = Date.now()): void {
   const next = new Map(awaitingReply.value);
@@ -67,7 +49,6 @@ export const connection: Signal<ConnectionState> = signal("connecting");
 export function resetChat(): void {
   messages.value = new Map();
   liveText.clear();
-  freshIds.clear();
   awaitingReply.value = new Map();
   status.value = new Map();
   agents.value = new Map();
@@ -75,7 +56,6 @@ export function resetChat(): void {
   promptSignals.clear();
   taskSignals.clear();
   upNextSignals.clear();
-  requester = null;
 }
 
 function setList(agentId: string, list: Message[]): void {
@@ -233,109 +213,3 @@ export function upsertTask(t: Task): void {
 export function promptAgents(): string[] {
   return [...new Set([...promptSignals.keys(), ...taskSignals.keys()])];
 }
-
-// ---- Answers and task actions ------------------------------------------------
-
-/** What the connection offers for frames that are acked by clientId. */
-export type Requester = (f: AnswerFrame | TaskActionFrame | QueueActionFrame) => Promise<AckFrame>;
-
-let requester: Requester | null = null;
-
-/** Set by the sync connection while it exists. */
-export function setRequester(r: Requester): void {
-  requester = r;
-}
-
-/** Called by a connection that closes; a newer connection's requester stays. */
-export function releaseRequester(r: Requester): void {
-  if (requester === r) requester = null;
-}
-
-export const OFFLINE_COPY = "You're offline";
-
-function newClientId(): string {
-  const c = globalThis.crypto;
-  if (c?.randomUUID) return c.randomUUID();
-  const b = new Uint8Array(16);
-  c.getRandomValues(b);
-  return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
-}
-
-const APPROVAL_SUMMARY: Record<ApprovalChoice, string> = {
-  once: "Allowed once",
-  always: "Always allowed",
-  deny: "Not allowed",
-};
-
-/** The summary the server journals for an answer (see internal/translate). */
-export function answerSummary(p: Prompt, a: { choice?: ApprovalChoice; answers?: QuestionAnswer[] }): string {
-  if (a.choice) return APPROVAL_SUMMARY[a.choice];
-  const byId = new Map((a.answers ?? []).map((x) => [x.questionId, x]));
-  return (p.questions ?? [])
-    .map((q) => {
-      const x = byId.get(q.id);
-      if (!x || x.skipped) return "skipped";
-      const other = x.other?.trim() ?? "";
-      // A single-choice question with free text sends Hermes the text only.
-      if (!q.multi && other) return other;
-      return [...(x.choices ?? []), ...(other ? [other] : [])].join(", ");
-    })
-    .join("; ");
-}
-
-/**
- * Answers a prompt. Resolves with Hermes's result once the server acks;
- * rejects with a message fit to show (offline, or the server's error), in
- * which case the prompt stays open. Answers are never queued while offline.
- */
-export async function answerPrompt(
-  p: Prompt,
-  a: { choice?: ApprovalChoice; answers?: QuestionAnswer[] },
-): Promise<AnswerResult> {
-  if (!requester) throw new Error(OFFLINE_COPY);
-  const frame: AnswerFrame = { t: "answer", clientId: newClientId(), promptId: p.id, agentId: p.agentId };
-  if (a.choice) frame.choice = a.choice;
-  else frame.answers = a.answers ?? [];
-  const ack = await requester(frame);
-  const result = (ack.result ?? "resolved") as AnswerResult;
-  // The journaled prompt usually arrives before the ack; if it hasn't, show
-  // the outcome now (the journaled copy replaces this one when it comes).
-  const cur = prompts(p.agentId).value.find((x) => x.id === p.id);
-  if (cur && cur.state === "open") {
-    upsertPrompt(
-      result === "resolved"
-        ? { ...cur, state: "answered", answer: answerSummary(cur, a) }
-        : { ...cur, state: result === "expired" ? "expired" : "answered_elsewhere" },
-    );
-  }
-  return result;
-}
-
-/** Stops or steers a task. Rejects with a message fit to show. */
-export async function taskAction(t: Task, action: TaskAction, text?: string): Promise<void> {
-  if (!requester) throw new Error(OFFLINE_COPY);
-  const frame: TaskActionFrame = { t: "task", clientId: newClientId(), taskId: t.id, agentId: t.agentId, action };
-  if (action === "steer") frame.text = text ?? "";
-  await requester(frame);
-}
-
-/**
- * Steers or cancels a waiting message. Rejects with a message fit to show
- * (offline, or the server's refusal). The state change arrives as an ordinary
- * message upsert; nothing is resent after a reconnect.
- */
-export async function queueAction(m: Message, action: QueueAction): Promise<void> {
-  if (!requester) throw new Error(OFFLINE_COPY);
-  const frame: QueueActionFrame = { t: "queueAction", clientId: newClientId(), agentId: m.agentId, messageId: m.id, action };
-  const ack = await requester(frame);
-  // Hermes's refusals come as the ack's result (the server's error frame
-  // after it finds nothing left to settle). "gone": nothing to do any more.
-  const refusal = QUEUE_REFUSAL_COPY[ack.result ?? ""];
-  if (refusal) throw new Error(refusal);
-}
-
-/** What a queue action's refused result says (the server's copy, actions.go). */
-const QUEUE_REFUSAL_COPY: Record<string, string> = {
-  started: "It already started.",
-  unavailable: "It can't take that right now.",
-};
