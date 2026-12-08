@@ -43,6 +43,18 @@ describe("upNext", () => {
   });
 });
 
+describe("upsert", () => {
+  it("moves a message whose time changed (a waiting message sent later)", () => {
+    resetChat();
+    upsert(um("ask", 1, "complete"));
+    upsert(um("steer", 2, "steering"));
+    upsert({ ...um("reply", 3, "complete"), role: "agent" });
+    // Re-stamped when the turn took it: after the reply it steered.
+    upsert(um("steer", 9, "complete"));
+    expect(messages.value.get("default")!.map((m) => m.id)).toEqual(["ask", "reply", "steer"]);
+  });
+});
+
 describe("queueAction", () => {
   it("sends one frame per call with a fresh clientId", async () => {
     resetChat();

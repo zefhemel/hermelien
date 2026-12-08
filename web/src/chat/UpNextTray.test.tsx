@@ -74,8 +74,14 @@ describe("UpNextTray", () => {
 
     await click(steerIn(row));
     expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ id: m.id }), "steer");
+  });
+
+  it("trash deletes at once, without asking", async () => {
+    const m = waiting("never mind");
+    const onAction = show();
     await click(trashIn(rows()[0]));
     expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ id: m.id }), "cancel");
+    expect(host.innerHTML).toBe("");
   });
 
   it("hides Steer when Hermes doesn't offer it, but keeps trash", () => {
@@ -127,6 +133,29 @@ describe("UpNextTray", () => {
     expect(row.querySelector(".upnext-text")?.textContent).toBe("just sent");
     expect(steerIn(row)).toBeUndefined();
     expect(trashIn(row)!.disabled).toBe(true);
+  });
+
+  it("a refused steer shows why and brings the pill back", async () => {
+    waiting("too late");
+    show(true, () => Promise.reject(new Error("It can't take that right now.")));
+    await click(steerIn(rows()[0]));
+    expect(host.querySelector("[role=alert]")?.textContent).toBe("It can't take that right now.");
+    expect(rows()[0].textContent).not.toContain("Steering…");
+    expect(steerIn(rows()[0])).toBeDefined();
+  });
+
+  it("holds Steering… from the tap until the server's copy changes, and shows the pill if it comes back", async () => {
+    const m = waiting("go left");
+    show(); // the ack resolves at once, before any upsert
+    await click(steerIn(rows()[0]));
+    expect(rows()[0].textContent).toContain("Steering…");
+    expect(steerIn(rows()[0])).toBeUndefined();
+    act(() => upsert({ ...m, state: "steering", canSteer: false }));
+    expect(rows()[0].textContent).toContain("Steering…");
+    // The turn never took it: back in the queue, steerable again.
+    act(() => upsert({ ...m, state: "queued", canSteer: true }));
+    expect(rows()[0].textContent).not.toContain("Steering…");
+    expect(steerIn(rows()[0])).toBeDefined();
   });
 
   it("shows a refusal under the tray", async () => {

@@ -70,7 +70,14 @@ const ms = (t: string) => {
   return Number.isFinite(v) ? v : 0;
 };
 
-const isHidden = (m: Message) => m.state === "queued" || m.state === "steering" || m.state === "cancelled";
+/** Waiting (up next) or cancelled: not a row in the chat. */
+export const isHidden = (m: Message) => m.state === "queued" || m.state === "steering" || m.state === "cancelled";
+
+/** The newest message the chat shows (waiting and cancelled ones are not in it). */
+export function lastShown(list: readonly Message[]): Message | undefined {
+  for (let i = list.length - 1; i >= 0; i--) if (!isHidden(list[i])) return list[i];
+  return undefined;
+}
 
 const live = (t: Task) => t.state === "running" || t.state === "needs_you";
 

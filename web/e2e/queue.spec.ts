@@ -16,6 +16,9 @@ const SLOW = "Use the terminal tool to run exactly `sleep 20`, then reply with e
 const tray = (page: Page) => page.locator(".upnext");
 const rows = (page: Page) => page.locator(".upnext-row");
 const userBubble = (page: Page, text: string) => page.locator("main.list .bubble-user", { hasText: text });
+const placeholders = (page: Page) => page.locator("main.list .bubble-agent.thinking, main.list .bubble-agent.typing");
+/** The texts of the chat's bubbles, top to bottom. */
+const bubbleTexts = (page: Page) => page.locator("main.list .bubble").allInnerTexts();
 const agentBubble = (page: Page, text: string) =>
   page.locator("main.list .bubble-agent", { hasText: new RegExp(`^\\s*${text}\\s*$`) });
 
@@ -54,8 +57,9 @@ test.describe("up next", () => {
       await expect(tray(page)).toContainText("Up next, after this reply");
       await expect(rows(page)).toHaveCount(1);
       await expect(rows(page).first().locator(".upnext-text")).toHaveText("Reply with exactly: one");
-      // Not a chat bubble while it waits.
+      // Not a chat bubble while it waits, and no second thinking row for it.
       await expect(userBubble(page, "Reply with exactly: one")).toHaveCount(0);
+      await expect(placeholders(page)).toHaveCount(1);
       // The tray took its room from the list, which stayed at the bottom.
       await expect
         .poll(() =>
@@ -72,6 +76,7 @@ test.describe("up next", () => {
       await send(page, "Reply with exactly: two");
       await expect(tray(page)).toContainText("+1 more");
       await expect(userBubble(page, "Reply with exactly: two")).toHaveCount(0);
+      await expect(placeholders(page)).toHaveCount(1);
 
       // Tap the tray to see both, then delete the second.
       await page.locator(".upnext-toggle").click();
@@ -88,6 +93,16 @@ test.describe("up next", () => {
       await expect(tray(page)).toHaveCount(0);
       // The deleted one never runs.
       await expect(userBubble(page, "Reply with exactly: two")).toHaveCount(0);
+      // "one" sits after the reply it waited for, before its own.
+      const texts = (await bubbleTexts(page)).map((t) => t.trim());
+      const at = (t: string) => texts.lastIndexOf(t);
+      expect(at("done")).toBeLessThan(at("Reply with exactly: one"));
+      expect(at("Reply with exactly: one")).toBeLessThan(at("one"));
+      // Also after a reload (the journal has the same order).
+      await page.reload();
+      await waitOnline(page);
+      await expect(agentBubble(page, "one")).toBeVisible();
+      expect((await bubbleTexts(page)).map((t) => t.trim())).toEqual(texts);
     });
   });
 
@@ -120,6 +135,20 @@ test.describe("up next", () => {
       await expect(page.locator("main.list .bubble-agent", { hasText: "steered" })).toBeVisible({ timeout: 20_000 });
       await expect(tray(page)).toHaveCount(0);
       expect(await page.evaluate(() => (window as unknown as { sawSteering?: boolean }).sawSteering)).toBe(true);
+      // The steered message sits after the reply it steered, live and after a reload.
+      const order = async () => {
+        const texts = (await bubbleTexts(page)).map((t) => t.trim());
+        return { reply: texts.findIndex((t) => /steered$/.test(t) && t.startsWith("done")), steer: texts.lastIndexOf(text) };
+      };
+      let o = await order();
+      expect(o.reply).toBeGreaterThanOrEqual(0);
+      expect(o.steer).toBeGreaterThan(o.reply);
+      await page.reload();
+      await waitOnline(page);
+      await expect(userBubble(page, text)).toBeVisible();
+      o = await order();
+      expect(o.reply).toBeGreaterThanOrEqual(0);
+      expect(o.steer).toBeGreaterThan(o.reply);
     });
   });
 });

@@ -35,7 +35,7 @@ import { Calibration, estimateHeight, estimatePromptHeight, estimateTaskHeight }
 import { loadHeights, saveHeights } from "./heightCache";
 import { Message as MessageView, TYPING_ID_PREFIX } from "./Message";
 import { cardModule, loadCards } from "./lazyCards";
-import { buildTimeline, calibrationKey, isCardRow, isPromptRow, isTaskRow, type Item } from "./timeline";
+import { buildTimeline, calibrationKey, isCardRow, isPromptRow, isTaskRow, lastShown, type Item } from "./timeline";
 import { Virtualizer, type Range } from "./virtualizer";
 
 const PAGE = 50;
@@ -377,7 +377,9 @@ function Row({ m, onRetry, onOpenTask }: { m: Item; onRetry?: (msg: Message) => 
 
 export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOpenTask, jumpTo }: MessageListProps) {
   const base = messages.value.get(agentId) ?? EMPTY;
-  const last = base[base.length - 1];
+  // A waiting message is in the tray, not the chat: the typing row follows
+  // the newest message the chat shows.
+  const last = lastShown(base);
   const waiting =
     !!last &&
     last.role === "user" &&

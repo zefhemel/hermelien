@@ -878,6 +878,11 @@ func TestQueueActionSteer(t *testing.T) {
 	if s := states(got); !reflect.DeepEqual(s, []string{"queued", "queued+steer", "steering", "complete"}) {
 		t.Fatalf("states %q", s)
 	}
+	// Sent when the turn took it: it is re-stamped then, so it sits after
+	// what came before the steer took effect (live and after a reload).
+	if !got[3].CreatedAt.After(got[2].CreatedAt) {
+		t.Errorf("consumed steer kept its send time %v (sent %v)", got[3].CreatedAt, got[2].CreatedAt)
+	}
 }
 
 func TestQueueActionRefusals(t *testing.T) {
@@ -1031,4 +1036,45 @@ func TestReportedCancelYieldsToComplete(t *testing.T) {
 	if s := states(got); !reflect.DeepEqual(s, []string{"cancelled", "complete"}) {
 		t.Fatalf("states %q", s)
 	}
+}
+
+// mergeUser takes the translator's time only when a waiting message is sent
+// (queued or steering → complete); other changes keep the journaled time.
+func TestMergeUserRestampsSentWaiting(t *testing.T) {
+	e, _, _ := queuedEnv(t)
+	j, ok := e.srv.hub.userMessage("u:q1")
+	if !ok || j.State != protocol.StateQueued {
+		t.Fatalf("journaled %+v", j)
+	}
+	later := j.CreatedAt.Add(time.Hour)
+	up := j
+	up.CreatedAt, up.CanSteer = later.Add(time.Minute), false
+	evs := e.srv.mergeUserMessages([]protocol.Event{protocol.MessageUpserted(up)})
+	if len(evs) != 1 {
+		t.Fatalf("unsteerable change dropped: %v", evs)
+	}
+	if m := decodeMessage(t, evs[0]); !m.CreatedAt.Equal(j.CreatedAt) {
+		t.Errorf("a still-queued change moved the time to %v", m.CreatedAt)
+	}
+	up.State, up.CreatedAt = protocol.StateComplete, later
+	evs = e.srv.mergeUserMessages([]protocol.Event{protocol.MessageUpserted(up)})
+	if len(evs) != 1 {
+		t.Fatalf("send dropped: %v", evs)
+	}
+	if m := decodeMessage(t, evs[0]); m.State != protocol.StateComplete || !m.CreatedAt.Equal(later) || m.Text != "later" {
+		t.Errorf("sent %+v, want complete at %v", m, later)
+	}
+}
+
+func decodeMessage(t *testing.T, e protocol.Event) protocol.Message {
+	t.Helper()
+	v, err := e.Decode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := v.(protocol.Message)
+	if !ok {
+		t.Fatalf("not a message: %T", v)
+	}
+	return m
 }

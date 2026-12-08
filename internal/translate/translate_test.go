@@ -843,3 +843,44 @@ func TestTranslateQueueSteerGolden(t *testing.T) {
 	}
 	checkGolden(t, "queue-steer.json", steps)
 }
+
+// A waiting message that is sent takes that moment as its time: before the
+// reply of the turn it starts, after the reply it steered.
+func TestSentWaitingMessageTakesItsSendTime(t *testing.T) {
+	tr := newTest()
+	clock := fixedNow
+	tr.now = func() time.Time { return clock }
+	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "R", Payload: json.RawMessage(`{}`)})
+	tr.Apply(pendingInfo(true, runningRow,
+		pendingRow("X1", "x", "queued", false, `"steer"`, "one"),
+		pendingRow("Y1", "y", "queued", false, `"steer"`, "two")))
+
+	// y is steered and consumed while R runs.
+	clock = fixedNow.Add(10 * time.Second)
+	tr.Apply(pendingInfo(true, runningRow, pendingRow("X1", "x", "queued", false, `"steer"`, "one"), pendingRow("Y1", "y", "started", true, ``, "two")))
+	clock = fixedNow.Add(20 * time.Second)
+	evs, _ := tr.Apply(pendingInfo(true, runningRow, pendingRow("X1", "x", "queued", false, `"steer"`, "one")))
+	if m := oneUserMessage(t, evs); m.ID != UserMessageID("y") || m.State != protocol.StateComplete || !m.CreatedAt.Equal(clock) {
+		t.Fatalf("consumed steer %+v, want complete at %v", m, clock)
+	}
+
+	// R ends; x starts later: it takes its start time, and its reply opens after it.
+	tr.Apply(hermes.Event{AgentID: "default", Kind: "message.complete", AdmissionID: "R", Payload: json.RawMessage(`{"text":"done","outcome":"completed"}`)})
+	clock = fixedNow.Add(30 * time.Second)
+	evs, _ = tr.Apply(hermes.Event{AgentID: "default", Kind: "message.start", AdmissionID: "X1", Payload: json.RawMessage(`{}`)})
+	m := oneUserMessage(t, evs)
+	reply := agentMessages(t, evs)
+	if m.State != protocol.StateComplete || !m.CreatedAt.Equal(clock) || len(reply) != 1 || reply[0].CreatedAt.Before(m.CreatedAt) {
+		t.Fatalf("started %+v, reply %+v", m, reply)
+	}
+	// A cancel keeps the original time.
+	tr2 := newTest()
+	tr2.now = func() time.Time { return clock }
+	clock = fixedNow
+	tr2.Apply(pendingInfo(true, runningRow, pendingRow("Z1", "z", "queued", false, `"steer"`, "three")))
+	clock = fixedNow.Add(time.Minute)
+	evs, _ = tr2.Apply(pendingInfo(true, runningRow))
+	if m := oneUserMessage(t, evs); m.State != protocol.StateCancelled || !m.CreatedAt.Equal(fixedNow) {
+		t.Fatalf("cancelled %+v", m)
+	}
+}

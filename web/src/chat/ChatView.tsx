@@ -146,7 +146,7 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
         jumpTo={jump}
       />
       {/* In the composer's flow: the list gives it room, as when the composer grows. */}
-      <UpNextTray agentId={agentId} online={connection.value === "online"} />
+      <UpNextTray key={agentId} agentId={agentId} online={connection.value === "online"} />
       <Composer onSend={onSend} initialText={initialDraft} onDraft={onDraft} />
       {editing && cards && (
         <cards.BotSheet

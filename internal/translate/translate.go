@@ -410,8 +410,16 @@ func (t *Translator) updateWaiting(w *waiting, m protocol.Message) []protocol.Ev
 	return []protocol.Event{protocol.MessageUpserted(m)}
 }
 
+// setWaiting moves a waiting message to state. A waiting message that is sent
+// (started, or steered into the running turn) takes that moment as its time,
+// so it sits in the chat where it took effect: before the reply of the turn
+// it starts (whose message opens just after, see open), after the reply it
+// steered, after the turn it waited behind.
 func (t *Translator) setWaiting(w *waiting, state string) []protocol.Event {
 	m := w.msg
+	if state == protocol.StateComplete && (m.State == protocol.StateQueued || m.State == protocol.StateSteering) {
+		m.CreatedAt = t.now().UTC()
+	}
 	m.State, m.CanSteer = state, false
 	return t.updateWaiting(w, m)
 }

@@ -19,6 +19,7 @@ export interface UpNextTrayProps {
 
 const FALLBACK_ERROR = "That couldn't be sent.";
 const ERROR_MS = 6000;
+const STEER_HOLD_MS = 10_000;
 const message = (e: unknown) => (e instanceof Error && e.message ? e.message : FALLBACK_ERROR);
 
 /** Still the optimistic copy: the server hasn't acked or listed it. */
@@ -27,10 +28,12 @@ const unlisted = (m: Message) => !!m.clientId && m.id === m.clientId;
 export function UpNextTray({ agentId, online, onAction = queueAction }: UpNextTrayProps) {
   const all = upNext(agentId).value;
   const [expanded, setExpanded] = useState(false);
-  // Rows with a delete in flight (hidden until the server drops them) and
-  // with a steer in flight (shown as steering until the server answers).
+  // Rows with a delete in flight (hidden until the server drops them), and
+  // rows steered from here, by the state they had then (shown as steering
+  // until the server's copy changes state or leaves, so the pill can't come
+  // back between the ack and the upsert).
   const [deleting, setDeleting] = useState<ReadonlySet<string>>(new Set());
-  const [steering, setSteering] = useState<ReadonlySet<string>>(new Set());
+  const [steering, setSteering] = useState<ReadonlyMap<string, string>>(new Map());
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -39,12 +42,18 @@ export function UpNextTray({ agentId, online, onAction = queueAction }: UpNextTr
     return () => clearTimeout(t);
   }, [error]);
 
-  // Forget deletes whose row has left.
+  // Forget deletes whose row has left, and steers the server has taken over.
   useEffect(() => {
     if (deleting.size === 0) return;
     const ids = new Set(all.map((m) => m.id));
     if ([...deleting].some((id) => !ids.has(id))) setDeleting(new Set([...deleting].filter((id) => ids.has(id))));
   }, [all, deleting]);
+  useEffect(() => {
+    if (steering.size === 0) return;
+    const state = new Map(all.map((m) => [m.id, m.state]));
+    const held = [...steering].filter(([id, was]) => state.get(id) === was);
+    if (held.length !== steering.size) setSteering(new Map(held));
+  }, [all, steering]);
 
   const list = all.filter((m) => !deleting.has(m.id));
   // Down to one: the next batch starts folded again.
@@ -58,15 +67,23 @@ export function UpNextTray({ agentId, online, onAction = queueAction }: UpNextTr
   const more = list.length - 1;
 
   const without = (s: ReadonlySet<string>, id: string) => new Set([...s].filter((x) => x !== id));
+  const unsteer = (id: string) =>
+    setSteering((s) => {
+      if (!s.has(id)) return s;
+      const next = new Map(s);
+      next.delete(id);
+      return next;
+    });
 
   const steer = (m: Message) => {
     setError("");
-    setSteering((s) => new Set(s).add(m.id));
-    // Once answered, the server's copy (steering, or back in the queue) shows.
+    setSteering((s) => new Map(s).set(m.id, m.state));
     onAction(m, "steer").then(
-      () => setSteering((s) => without(s, m.id)),
+      // Accepted: the server's copy takes over when it changes; should it
+      // never (nothing to report), don't hold the row forever.
+      () => setTimeout(() => unsteer(m.id), STEER_HOLD_MS),
       (e: unknown) => {
-        setSteering((s) => without(s, m.id));
+        unsteer(m.id);
         setError(message(e));
       },
     );

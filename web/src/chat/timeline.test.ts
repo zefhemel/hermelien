@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message, Prompt } from "../protocol";
 import { task } from "./testTask";
-import { buildTimeline, calibrationKey, isPromptRow, isTaskRow } from "./timeline";
+import { buildTimeline, calibrationKey, isPromptRow, isTaskRow, lastShown } from "./timeline";
 
 const msg = (id: string, sec: number, role: "user" | "agent" = "agent"): Message => ({
   id,
@@ -110,5 +110,15 @@ describe("calibrationKey", () => {
     };
     const rows = buildTimeline([msg("a", 0), msg("u", 2, "user")], [p], [task({ messageId: "a" })]);
     expect(rows.map(calibrationKey)).toEqual(["card", "agent", "task", "user"]);
+  });
+});
+
+describe("lastShown", () => {
+  it("skips waiting and cancelled messages, so a busy send adds no second typing row", () => {
+    const q = (id: string, sec: number, state: Message["state"]): Message => ({ ...msg(id, sec, "user"), state });
+    const list = [msg("ask", 1, "user"), q("one", 2, "queued"), q("two", 3, "steering"), q("gone", 4, "cancelled")];
+    expect(lastShown(list)?.id).toBe("ask");
+    expect(lastShown([q("one", 2, "queued")])).toBeUndefined();
+    expect(lastShown([...list, msg("reply", 5)])?.id).toBe("reply");
   });
 });
