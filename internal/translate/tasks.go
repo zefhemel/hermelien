@@ -281,6 +281,8 @@ var (
 	procIDPattern     = regexp.MustCompile(`\bproc_[0-9a-f]+\b`)
 	delegationPattern = regexp.MustCompile(`\bdeleg_[0-9a-f]+\b`)
 	exitCodePattern   = regexp.MustCompile(`exit code (-?\d+)`)
+	// "Subagent Task Completed: <goal>" / "Subagent Task Interrupted: <goal>".
+	delegationTextPattern = regexp.MustCompile(`(?s)^\s*Subagent Task (\w+):\s*(.*)$`)
 )
 
 type wakePayload struct {
@@ -330,6 +332,16 @@ func (t *Translator) wakeUp(admissionID string, payload json.RawMessage) []proto
 		return t.endTask(te, state, summary)
 
 	case "async_delegation_complete":
+		outcome, goal := "", p.DisplayText
+		if m := delegationTextPattern.FindStringSubmatch(p.DisplayText); m != nil {
+			outcome, goal = m[1], m[2]
+		}
+		end := func(te *taskEntry) []protocol.Event {
+			if outcome == "Interrupted" {
+				return t.endTask(te, protocol.TaskCancelled, "")
+			}
+			return t.endTask(te, protocol.TaskDone, finishedSummary(te))
+		}
 		deleg := delegationPattern.FindString(p.Text)
 		var events []protocol.Event
 		known := false
@@ -340,7 +352,7 @@ func (t *Translator) wakeUp(admissionID string, payload json.RawMessage) []proto
 			}
 			known = true
 			if te.running() {
-				events = append(events, t.endTask(te, protocol.TaskDone, summaryFinished)...)
+				events = append(events, end(te)...)
 			}
 		}
 		if known {
@@ -353,7 +365,7 @@ func (t *Translator) wakeUp(admissionID string, payload json.RawMessage) []proto
 		if t.tasks[id] != nil {
 			return nil
 		}
-		title := plainTitle(strings.TrimSpace(strings.TrimPrefix(p.DisplayText, "Subagent Task Completed:")), maxTitle)
+		title := plainTitle(goal, maxTitle)
 		if title == "" {
 			title = titleSubagent
 		}
@@ -363,7 +375,7 @@ func (t *Translator) wakeUp(admissionID string, payload json.RawMessage) []proto
 			delegation: deleg,
 		}
 		t.track(te)
-		return t.endTask(te, protocol.TaskDone, summaryFinished)
+		return end(te)
 	}
 	return nil
 }

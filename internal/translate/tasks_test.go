@@ -342,3 +342,22 @@ func TestEndedProcessTitle(t *testing.T) {
 		t.Fatalf("reconciled %+v", ts)
 	}
 }
+
+// A wake-up for an interrupted delegation that was never seen running: a
+// stopped task titled from the goal, without Hermes's "Subagent Task
+// Interrupted:" prefix (seen live, Task 10 review).
+func TestAsyncDelegationInterrupted(t *testing.T) {
+	tr := newTest()
+	evs, _ := tr.Apply(ev("message.start", "wake", 4, `{"display_kind":"async_delegation_complete","display_text":"Subagent Task Interrupted: Run `+"`sleep 90`"+` then count","text":"[ASYNC DELEGATION BATCH COMPLETE — deleg_98d5d553]"}`))
+	ts := tasks(t, evs)
+	if len(ts) != 1 || ts[0].Title != "Run sleep 90 then count" || ts[0].State != protocol.TaskCancelled || ts[0].EndedAt == nil {
+		t.Fatalf("%+v", ts)
+	}
+	// A running delegation the wake-up reports as interrupted is stopped.
+	tr = newTest()
+	tr.Apply(ev("subagent.start", "adm", 3, `{"subagent_id":"sa-1","goal":"Count","delegation_id":"deleg_ab12"}`))
+	evs, _ = tr.Apply(ev("message.start", "wake", 4, `{"display_kind":"async_delegation_complete","display_text":"Subagent Task Interrupted: Count","text":"[ASYNC DELEGATION BATCH COMPLETE — deleg_ab12]"}`))
+	if ts := tasks(t, evs); len(ts) != 1 || ts[0].ID != "t:sa-1" || ts[0].State != protocol.TaskCancelled {
+		t.Fatalf("known %+v", ts)
+	}
+}
