@@ -414,12 +414,15 @@ test.describe("streaming", () => {
     await composer(page).fill("hello");
     await sendButton(page).tap();
     await expect(page.locator(".bubble-user", { hasText: /^hello$/ })).toHaveCount(1);
-    await page.waitForTimeout(1500);
-    const off = await page.evaluate(() => {
-      const el = document.querySelector<HTMLElement>("main.list")!;
-      return Math.round(el.scrollHeight - el.clientHeight - el.scrollTop);
-    });
-    expect(off).toBeLessThanOrEqual(1);
+    // Eases to the bottom (slowly when the machine is loaded and frames are long).
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const el = document.querySelector<HTMLElement>("main.list")!;
+          return Math.round(el.scrollHeight - el.clientHeight - el.scrollTop);
+        }),
+      )
+      .toBeLessThanOrEqual(1);
     await expect(page.locator(".jump.is-visible")).toHaveCount(0);
     await expect(page.locator(".jump.has-unread")).toHaveCount(0);
   });
