@@ -93,7 +93,7 @@ export function sessionTitle(agentId: string, r: Ref): string | undefined {
 
 /** A chip as HTML: a link for a safe @url, else a span with the full value as its title. */
 export function chipHTML(r: Ref, agentId: string): string {
-  const label = escapeHTML(refLabel(r, sessionTitle(agentId, r)));
+  const label = `<span class="ref-label">${escapeHTML(refLabel(r, sessionTitle(agentId, r)))}</span>`;
   const url = r.kind === "url" ? safeURL(r.value) : null;
   if (url) {
     return `<a class="ref-chip ref-url" href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;

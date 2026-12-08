@@ -11,7 +11,7 @@ import { sessionTitles } from "./sessionTitles";
 const CODE = /^ {0,3}(`{3,}|~{3,})[^\n`]*(?:\n[\s\S]*?(?:\n {0,3}\1[`~]*[ \t]*(?=\n|$)|(?![\s\S]))|(?![\s\S]))|(`+)[\s\S]*?[^`]\2(?!`)/gm;
 
 function Chip({ r, agentId }: { r: Ref; agentId: string }) {
-  const label = refLabel(r, sessionTitle(agentId, r));
+  const label = <span class="ref-label">{refLabel(r, sessionTitle(agentId, r))}</span>;
   const url = r.kind === "url" ? safeURL(r.value) : null;
   return url ? (
     <a class="ref-chip ref-url" href={url} target="_blank" rel="noopener noreferrer">

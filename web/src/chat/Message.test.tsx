@@ -319,5 +319,6 @@ describe("RefText", () => {
     act(() => render(<RefText text={"```\n@file:/a\n```\nthen @file:/b"} agentId="default" />, host));
     expect(host.querySelectorAll(".ref-chip")).toHaveLength(1);
     expect(host.querySelector(".ref-chip")?.textContent).toBe("b");
+    expect(host.querySelector(".ref-chip > .ref-label")?.textContent).toBe("b");
   });
 });

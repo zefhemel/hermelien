@@ -71,4 +71,31 @@ test.describe("ref chips", () => {
     await expect(list.locator("code", { hasText: "@file:/keep/me.txt" })).toHaveCount(1);
     await expect(page.locator(".ref-chip")).toHaveCount(3);
   });
+
+  test("chip text sits on the line's baseline", async ({ page }) => {
+    await page.goto("/");
+    await waitOnline(page);
+    await expect(page.locator(".ref-chip")).toHaveCount(3);
+    // An empty inline-block's bottom edge is the baseline of the line it sits
+    // on, so one probe beside each chip and one beside its text give both baselines.
+    const offsets = await page.locator(".ref-chip").evaluateAll((chips) =>
+      chips.map((chip) => {
+        const probe = () => {
+          const p = document.createElement("span");
+          p.style.display = "inline-block";
+          return p;
+        };
+        const outside = probe();
+        const inside = probe();
+        chip.before(outside);
+        const text = document.createTreeWalker(chip, NodeFilter.SHOW_TEXT).nextNode()!;
+        text.parentNode!.insertBefore(inside, text);
+        const d = inside.getBoundingClientRect().bottom - outside.getBoundingClientRect().bottom;
+        outside.remove();
+        inside.remove();
+        return Math.abs(d);
+      }),
+    );
+    for (const d of offsets) expect(d).toBeLessThan(1);
+  });
 });

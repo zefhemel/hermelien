@@ -54,7 +54,7 @@ describe("renderRich", () => {
     const html = renderRich("`@file:/x/y.txt` and @file:/x/y.txt");
     expect(html).toContain("<code>@file:/x/y.txt</code>");
     expect(html.match(/class="ref-chip ref-file"/g)).toHaveLength(1);
-    expect(html).toContain('<span class="ref-chip ref-file" title="/x/y.txt">y.txt</span>');
+    expect(html).toContain('<span class="ref-chip ref-file" title="/x/y.txt"><span class="ref-label">y.txt</span></span>');
   });
 
   it("makes no chip in a fenced block", () => {
@@ -63,7 +63,7 @@ describe("renderRich", () => {
 
   it("makes a url chip a safe link", () => {
     expect(renderRich("@url:https://a.example/p")).toContain(
-      '<a class="ref-chip ref-url" href="https://a.example/p" target="_blank" rel="noopener noreferrer">a.example/p</a>',
+      '<a class="ref-chip ref-url" href="https://a.example/p" target="_blank" rel="noopener noreferrer"><span class="ref-label">a.example/p</span></a>',
     );
   });
 

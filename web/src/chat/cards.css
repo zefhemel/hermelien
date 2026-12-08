@@ -354,8 +354,11 @@
 /* Inline ref chips (@session, @url, @file …) in bubbles (src/chat/refs.ts,
    RefText.tsx): a quiet pill in the bubble's own ink, the basename or title
    only, the full value in its tooltip. */
+/* An inline-flex chip takes its baseline from its label, so the label sits on
+   the line's baseline. Clipping goes on the label: an inline-block that clips
+   would take its baseline from its bottom edge and ride above the text. */
 .ref-chip {
-  display: inline-block;
+  display: inline-flex;
   max-width: 100%;
   margin: 0 1px;
   padding: 0 7px;
@@ -367,6 +370,9 @@
   line-height: 1.5;
   vertical-align: baseline;
   white-space: nowrap;
+}
+.ref-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
