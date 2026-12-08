@@ -253,6 +253,39 @@
           transition: none;
         }
       }
+      /* Hermes's own thinking line, shown in place of the typing dots. */
+      .thinking {
+        display: flex;
+        align-items: center;
+        min-height: 38px;
+        padding: 0 16px;
+        font-size: 15px;
+        color: var(--muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .thinking span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        animation: thinking-in 260ms ease-out both, thinking-glow 1.8s ease-in-out 260ms infinite;
+      }
+      @keyframes thinking-in {
+        from {
+          opacity: 0;
+          transform: translateY(3px);
+        }
+      }
+      @keyframes thinking-glow {
+        50% {
+          opacity: 0.55;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .thinking span {
+          animation: none;
+        }
+      }
       /* What the agent is doing (tool calls): a quiet line under a reply in
          progress, a tappable summary above a finished one. */
       .activity-line {
