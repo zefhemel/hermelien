@@ -47,7 +47,7 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>();
  * Saves (debounced) the heights of the given rows, in list order. The typing
  * placeholder is left out: it is transient.
  */
-export function saveHeights(agentId: string, width: number, rows: readonly Item[], heights: Map<string, number>): void {
+export function saveHeights(agentId: string, width: number, rows: readonly Item[], heights: ReadonlyMap<string, number>): void {
   if (!store || !(width > 0)) return;
   const key = keyOf(agentId);
   clearTimeout(timers.get(key));

@@ -135,12 +135,8 @@ type RestoreMode = "smooth" | "snap" | "auto";
 interface ListState {
   agentId: string;
   v: Virtualizer;
-  /** The rows the virtualizer's count was last synced to. */
+  /** The rows the virtualizer's items were last synced to. */
   synced: Item[];
-  /** Measured row heights by message id; survive re-indexing. */
-  heights: Map<string, number>;
-  /** Index of each message id in `synced`. */
-  index: Map<string, number>;
   /** Range of the last render, to know when a re-render is needed. */
   rendered: Range;
   hasMore: boolean;
@@ -179,8 +175,6 @@ function newState(agentId: string): ListState {
   const s = {
     agentId,
     synced: NO_ITEMS,
-    heights: new Map(),
-    index: new Map(),
     rendered: { start: 0, end: 0, padTop: 0, padBottom: 0 },
     hasMore: true,
     loading: false,
@@ -239,19 +233,10 @@ const reducedMotion = () =>
 const now = () => performance.now();
 
 /** Brings the virtualizer in step with a new row list. */
-function syncCount(s: ListState, list: Item[]): void {
+function syncItems(s: ListState, list: Item[]): void {
   if (list === s.synced) return;
   const old = s.synced;
   s.synced = list;
-  // Older messages prepended: the previous first message moved down.
-  let prepended = 0;
-  if (old.length > 0 && list.length > old.length) {
-    const first = rowKey(old[0]);
-    const at = list.findIndex((m) => rowKey(m) === first);
-    if (at > 0) prepended = at;
-  }
-  s.grewAtEnd = old.length > 0 && prepended === 0;
-  s.index = new Map(list.map((m, i) => [rowKey(m), i]));
   const v = s.v;
   // The user just sent from here: bring them back to the bottom to see it.
   const known = new Set(old.map(rowKey));
@@ -259,22 +244,17 @@ function syncCount(s: ListState, list: Item[]): void {
     (m) => m.kind === "message" && m.msg.role === "user" && m.msg.state === "sending" && !known.has(m.msg.id),
   );
   v.batch(() => {
-    v.setCount(list.length, { prepended });
-    // Indexes can shift for reasons other than a prepend (an optimistic copy
-    // replaced by the server's): re-apply known heights by id.
-    for (let i = 0; i < list.length; i++) {
-      const h = s.heights.get(rowKey(list[i]));
-      if (h === undefined) v.clearMeasured(i);
-      else v.setMeasured(i, h);
-    }
+    v.setItems(list.map(rowKey));
     if (sentNow && old.length > 0) v.pinToBottom();
   });
+  // Grew at the end unless this was a first load or older messages were
+  // prepended (the previous first row moved down).
+  s.grewAtEnd = old.length > 0 && !(list.length > old.length && v.indexOf(rowKey(old[0])) > 0);
   // Restore the position saved before an update reload, once the cache is in.
   const a = s.pendingAnchor;
   if (a && list.length > 0) {
     s.pendingAnchor = null;
-    const i = s.index.get(a.id);
-    if (i !== undefined) v.setAnchor(i, a.offset);
+    v.setAnchor(a.id, a.offset);
   }
 }
 
@@ -282,8 +262,7 @@ function syncCount(s: ListState, list: Item[]): void {
 function savedAnchor(s: ListState): SavedAnchor | null {
   if (s.v.stickToBottom) return null;
   const a = s.v.anchor();
-  const m = s.synced[a.index];
-  return m ? { agentId: s.agentId, id: rowKey(m), offset: a.offsetFromViewportBottom } : null;
+  return a.id ? { agentId: s.agentId, id: a.id, offset: a.offset } : null;
 }
 
 /**
@@ -297,16 +276,14 @@ function markPinned(el: HTMLElement, s: ListState): void {
 }
 
 function recordHeight(s: ListState, id: string, h: number): void {
-  const i = s.index.get(id);
-  const m = i === undefined ? undefined : s.synced[i];
+  const m = s.synced[s.v.indexOf(id)] as Item | undefined;
   // A row still growing is not its final height: no calibration from it.
-  if (m && !s.heights.has(id) && !growsAtEnd(m)) {
+  if (m && !s.v.heights().has(id) && !growsAtEnd(m)) {
     if (s.calib.observe(calibrationKey(m), rawEstimate(s, m), h)) s.v.estimatesChanged();
   }
-  s.heights.set(id, h);
   // A reply streaming in grows at its end: if the user has scrolled up into
   // it, its top (what they are reading) stays put (S11).
-  if (i !== undefined) s.v.setMeasured(i, h, { grewAtEnd: !!m && growsAtEnd(m) });
+  s.v.setMeasured(id, h, { grewAtEnd: !!m && growsAtEnd(m) });
 }
 
 /** Horizontal and vertical padding of the scroller, which is outside the virtualizer's coordinates. */
@@ -416,7 +393,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
   const [away, setAway] = useState(false);
   const [unread, setUnread] = useState(false);
 
-  syncCount(s, list);
+  syncItems(s, list);
   const r = s.v.range();
   s.rendered = r;
 
@@ -544,7 +521,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
   const persist = useCallback(() => {
     const st = stateRef.current;
     if (!st) return;
-    saveHeights(st.agentId, st.cacheWidth, st.synced, st.heights);
+    saveHeights(st.agentId, st.cacheWidth, st.synced, st.v.heights());
   }, []);
 
   /**
@@ -623,8 +600,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
       st.v.batch(() => {
         if (hadWidth) {
           // Off-screen heights are for the old width; on-screen rows re-measure themselves.
-          st.heights.clear();
-          for (let i = 0; i < st.synced.length; i++) st.v.clearMeasured(i);
+          st.v.clearHeights();
         }
         st.v.estimatesChanged();
       });
@@ -632,12 +608,8 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
       void loadHeights(agent, cacheWidth).then((cached) => {
         if (stateRef.current !== st || st.cacheWidth !== cacheWidth || cached.size === 0) return;
         st.v.batch(() => {
-          for (const [id, h] of cached) {
-            if (st.heights.has(id)) continue;
-            st.heights.set(id, h);
-            const i = st.index.get(id);
-            if (i !== undefined) st.v.setMeasured(i, h);
-          }
+          const known = st.v.heights();
+          for (const [id, h] of cached) if (!known.has(id)) st.v.setMeasured(id, h);
         });
         restore("auto");
       });
@@ -698,7 +670,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
           const id = observed.current.get(e.target);
           if (id === undefined) continue;
           const h = box ? box.blockSize : (e.target as HTMLElement).getBoundingClientRect().height;
-          if (id === lastId && h > (st.heights.get(id) ?? 0)) lastGrew = true;
+          if (id === lastId && h > (st.v.heights().get(id) ?? 0)) lastGrew = true;
           recordHeight(st, id, h);
         }
       });
@@ -896,7 +868,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
     if (i < 0) return;
     stopFollow(false);
     if (s.dev !== 0) restore("snap");
-    s.v.setAnchor(i, s.v.heightOf(i) + JUMP_TOP_PX - el.clientHeight);
+    s.v.setAnchor(rowKey(s.synced[i]), s.v.heightOf(i) + JUMP_TOP_PX - el.clientHeight);
     const isAway = !s.v.isAtBottom(AWAY_PX);
     setAway(isAway);
     if (!isAway) setUnread(false);

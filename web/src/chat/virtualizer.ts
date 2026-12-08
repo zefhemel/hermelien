@@ -1,11 +1,14 @@
 // Bottom-anchored, variable-height list virtualizer. Pure TS, no DOM.
 //
-// Positions come from prefix sums over each item's measured height (or its
-// estimate until measured). The scroll position is described by an *anchor*:
-// the item crossing the viewport bottom, plus how far that item's bottom edge
-// sits below the viewport bottom. User scrolls (`onScroll`) set the anchor.
-// Everything else (a measurement, a prepend, a new item, a viewport resize)
-// keeps the anchor and moves scrollTop instead:
+// Items are identified by id (`setItems`); measured heights are kept by id, so
+// they follow their item wherever the list puts it (a prepend, an insertion)
+// and survive it leaving and returning. Positions come from prefix sums over
+// each item's measured height (or its estimate until measured). The scroll
+// position is described by an *anchor*: the id of the item crossing the
+// viewport bottom, plus how far that item's bottom edge sits below the
+// viewport bottom. User scrolls (`onScroll`) set the anchor. Everything else
+// (a measurement, a prepend, a new item, a viewport resize) keeps the anchor
+// and moves scrollTop instead:
 //
 //   scrollTop = top(anchor) + h(anchor) - offsetFromViewportBottom - viewport
 //
@@ -25,11 +28,14 @@ export interface Range {
 }
 
 export interface Anchor {
-  index: number;
-  offsetFromViewportBottom: number;
+  /** The item crossing the viewport bottom. */
+  id: string;
+  /** How far its bottom edge sits below the viewport bottom, px. */
+  offset: number;
 }
 
 export interface VirtualizerOptions {
+  /** Height of the item at index i until it is measured. */
   estimate: (i: number) => number;
   overscanPx: number;
 }
@@ -39,14 +45,18 @@ const STICK_THRESHOLD_PX = 24;
 export class Virtualizer {
   private readonly estimate: (i: number) => number;
   private readonly overscanPx: number;
-  /** Measured heights; NaN means "not measured yet, use the estimate". */
-  private measured: number[] = [];
+  private ids: readonly string[] = [];
+  /** Index of each id in `ids`. */
+  private index = new Map<string, number>();
+  /** Measured heights by id; an item without one uses its estimate. */
+  private measured = new Map<string, number>();
   /** tops[i] = top of item i; tops[n] = total height. Rebuilt lazily. */
   private tops = new Float64Array(1);
   private topsDirty = false;
   private viewport = 0;
   private scrollTop = 0;
-  private anchorIndex = -1;
+  /** The anchor's id; "" for none. */
+  private anchorId = "";
   private anchorOffset = 0;
   /** True while the user is at the bottom; the list then stays pinned there. */
   stickToBottom = true;
@@ -59,52 +69,74 @@ export class Virtualizer {
   }
 
   get count(): number {
-    return this.measured.length;
+    return this.ids.length;
   }
 
   /**
-   * Sets the item count. `prepended` items were added before the existing ones
-   * (history paging); their positions shift and the anchor follows its item.
-   * Without it, items are added or removed at the end.
+   * Sets the items, in list order. The anchor follows its id wherever it
+   * moved (older history prepended above it). If its id is gone, the item now
+   * at its old index takes over (a row replaced in place), or past the end,
+   * the last item's bottom edge.
    */
-  setCount(n: number, opts?: { prepended?: number }): void {
-    n = Math.max(0, Math.floor(n));
-    const pre = Math.max(0, Math.min(n, Math.floor(opts?.prepended ?? 0)));
-    const old = this.measured;
-    const next = new Array<number>(n).fill(NaN);
-    for (let i = 0; i + pre < n && i < old.length; i++) next[i + pre] = old[i];
-    this.measured = next;
-    if (this.anchorIndex >= 0) this.anchorIndex += pre;
-    if (this.anchorIndex >= n) {
-      // The anchored item is gone: fall back to the last item's bottom edge.
-      this.anchorIndex = n - 1;
-      this.anchorOffset = 0;
+  setItems(ids: readonly string[]): void {
+    const was = this.anchorIndex;
+    this.ids = ids;
+    this.index = new Map(ids.map((id, i) => [id, i]));
+    const n = ids.length;
+    if (was >= 0 && !this.index.has(this.anchorId)) {
+      if (was < n) {
+        this.anchorId = ids[was];
+      } else if (n > 0) {
+        this.anchorId = ids[n - 1];
+        this.anchorOffset = 0;
+      } else {
+        this.anchorId = "";
+      }
     }
     this.topsDirty = true;
     this.settle();
   }
 
+  /** Index of the item with this id, or -1. */
+  indexOf(id: string): number {
+    return this.index.get(id) ?? -1;
+  }
+
+  /** Measured heights by id, including items not in the list right now. */
+  heights(): ReadonlyMap<string, number> {
+    return this.measured;
+  }
+
   /**
-   * Records an item's rendered height. `grewAtEnd`: the item changed at its
-   * end (a reply streaming in), so if it is the anchor, its top stays put and
-   * the new text appears below the viewport. Otherwise (a re-wrap) the
-   * anchor's bottom edge keeps its distance from the viewport bottom.
+   * Records an item's rendered height (kept even while the id is not in the
+   * list). `grewAtEnd`: the item changed at its end (a reply streaming in),
+   * so if it is the anchor, its top stays put and the new text appears below
+   * the viewport. Otherwise (a re-wrap) the anchor's bottom edge keeps its
+   * distance from the viewport bottom.
    */
-  setMeasured(i: number, h: number, opts?: { grewAtEnd?: boolean }): void {
-    if (i < 0 || i >= this.measured.length || !(h >= 0)) return;
-    if (this.measured[i] === h) return;
-    if (opts?.grewAtEnd && i === this.anchorIndex && !this.stickToBottom) {
+  setMeasured(id: string, h: number, opts?: { grewAtEnd?: boolean }): void {
+    if (!(h >= 0) || this.measured.get(id) === h) return;
+    const i = this.indexOf(id);
+    if (opts?.grewAtEnd && i >= 0 && id === this.anchorId && !this.stickToBottom) {
       this.anchorOffset += h - this.heightOf(i);
     }
-    this.measured[i] = h;
+    this.measured.set(id, h);
+    if (i < 0) return;
     this.topsDirty = true;
     this.settle();
   }
 
   /** Forgets an item's measurement, so its estimate is used again. */
-  clearMeasured(i: number): void {
-    if (i < 0 || i >= this.measured.length || Number.isNaN(this.measured[i])) return;
-    this.measured[i] = NaN;
+  clearMeasured(id: string): void {
+    if (!this.measured.delete(id) || !this.index.has(id)) return;
+    this.topsDirty = true;
+    this.settle();
+  }
+
+  /** Forgets every measurement (the width changed). */
+  clearHeights(): void {
+    if (this.measured.size === 0) return;
+    this.measured.clear();
     this.topsDirty = true;
     this.settle();
   }
@@ -141,21 +173,21 @@ export class Virtualizer {
   /** Top offset of item i (i === count gives the total height). */
   offsetOf(i: number): number {
     this.ensureTops();
-    return this.tops[Math.max(0, Math.min(i, this.measured.length))];
+    return this.tops[Math.max(0, Math.min(i, this.ids.length))];
   }
 
   heightOf(i: number): number {
-    const m = this.measured[i];
-    return Number.isNaN(m) ? Math.max(0, this.estimate(i)) : m;
+    const m = this.measured.get(this.ids[i]);
+    return m === undefined ? Math.max(0, this.estimate(i)) : m;
   }
 
   totalHeight(): number {
-    return this.offsetOf(this.measured.length);
+    return this.offsetOf(this.ids.length);
   }
 
   /** Items to render for the current (restored) scroll position, with spacer sizes. */
   range(): Range {
-    const n = this.measured.length;
+    const n = this.ids.length;
     if (n === 0) return { start: 0, end: 0, padTop: 0, padBottom: 0 };
     this.ensureTops();
     const st = this.scrollTop;
@@ -172,21 +204,21 @@ export class Virtualizer {
   }
 
   /**
-   * Scrolls so that item `index` sits `offsetFromViewportBottom` px below the
+   * Scrolls so that item `id`'s bottom edge sits `offset` px below the
    * viewport bottom (a position saved before an update reload). Ignored when
-   * the item does not exist.
+   * the item is not in the list.
    */
-  setAnchor(index: number, offsetFromViewportBottom: number): void {
-    if (!Number.isInteger(index) || index < 0 || index >= this.measured.length) return;
-    if (!Number.isFinite(offsetFromViewportBottom)) return;
-    this.anchorIndex = index;
-    this.anchorOffset = offsetFromViewportBottom;
+  setAnchor(id: string, offset: number): void {
+    if (!this.index.has(id) || !Number.isFinite(offset)) return;
+    this.anchorId = id;
+    this.anchorOffset = offset;
     this.stickToBottom = false;
     this.settle();
   }
 
+  /** The current anchor; its id is "" while the list is empty or was just pinned to the bottom. */
   anchor(): Anchor {
-    return { index: this.anchorIndex, offsetFromViewportBottom: this.anchorOffset };
+    return { id: this.anchorId, offset: this.anchorOffset };
   }
 
   /** The scrollTop that keeps the anchor fixed (or the bottom pinned) after changes. */
@@ -222,13 +254,13 @@ export class Virtualizer {
 
   /** Whether item i has a real measurement. */
   isMeasured(i: number): boolean {
-    return i >= 0 && i < this.measured.length && !Number.isNaN(this.measured[i]);
+    return i >= 0 && i < this.ids.length && this.measured.has(this.ids[i]);
   }
 
   /** Pins the list to the bottom again (the user sent a message, or tapped "jump to latest"). */
   pinToBottom(): void {
     this.stickToBottom = true;
-    this.anchorIndex = -1;
+    this.anchorId = "";
     this.settle();
   }
 
@@ -237,6 +269,11 @@ export class Virtualizer {
   }
 
   // ---- internals ----------------------------------------------------------
+
+  /** The anchor's index, or -1 for none. */
+  private get anchorIndex(): number {
+    return this.anchorId === "" ? -1 : this.indexOf(this.anchorId);
+  }
 
   /** After a layout change: move scrollTop to keep the anchor, then re-derive it. */
   private settle(): void {
@@ -249,9 +286,9 @@ export class Virtualizer {
   }
 
   private captureAnchor(): void {
-    const n = this.measured.length;
+    const n = this.ids.length;
     if (n === 0) {
-      this.anchorIndex = -1;
+      this.anchorId = "";
       this.anchorOffset = 0;
       return;
     }
@@ -259,12 +296,12 @@ export class Virtualizer {
     const y = this.scrollTop + this.viewport;
     // Item containing y: last item whose top is <= y.
     const i = Math.max(0, Math.min(n - 1, this.firstTopAbove(y) - 1));
-    this.anchorIndex = i;
+    this.anchorId = this.ids[i];
     this.anchorOffset = this.tops[i] + this.heightOf(i) - y;
   }
 
   private ensureTops(): void {
-    const n = this.measured.length;
+    const n = this.ids.length;
     if (!this.topsDirty && this.tops.length === n + 1) return;
     if (this.tops.length !== n + 1) this.tops = new Float64Array(n + 1);
     let acc = 0;
@@ -279,7 +316,7 @@ export class Virtualizer {
   /** Smallest i in [0, n] with tops[i] > y (n + 1 if none). */
   private firstTopAbove(y: number): number {
     let lo = 0;
-    let hi = this.measured.length + 1;
+    let hi = this.ids.length + 1;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
       if (this.tops[mid] > y) hi = mid;
@@ -291,7 +328,7 @@ export class Virtualizer {
   /** Smallest i in [0, n] with tops[i] >= y (n + 1 if none). */
   private firstTopAtLeast(y: number): number {
     let lo = 0;
-    let hi = this.measured.length + 1;
+    let hi = this.ids.length + 1;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
       if (this.tops[mid] >= y) hi = mid;
