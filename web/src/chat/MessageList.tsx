@@ -52,6 +52,14 @@ const SCROLL_REST_MS = 140;
 /** Background measuring: per-slice time budget and pause while scrolling. */
 const MEASURE_SLICE_MS = 8;
 const MEASURE_BATCH = 12;
+/**
+ * iOS scrolls asynchronously: a scrollTop write made before the previous one
+ * has round-tripped to the scrolling thread is undone by that one's echo, and
+ * the frame paints the old position (a bounce). Background measuring moves
+ * scrollTop whenever rows above the viewport change height, so it waits this
+ * long after any write.
+ */
+const SCROLL_WRITE_SETTLE_MS = 120;
 const EMPTY: Message[] = [];
 /** Performance mark set once, when the first messages are laid out (launch-to-paint tests). */
 export const FIRST_MESSAGES_MARK = "hermelien:first-messages";
@@ -146,6 +154,8 @@ interface ListState {
   /** When the width last changed: row resizes then are re-wrapping, not new content. */
   widthChangedAt: number;
   lastScrollAt: number;
+  /** When restore() last wrote scrollTop. */
+  wroteAt: number;
   restTimer: ReturnType<typeof setTimeout> | undefined;
   measureTimer: ReturnType<typeof setTimeout> | undefined;
 }
@@ -173,6 +183,7 @@ function newState(agentId: string): ListState {
     clientH: 0,
     widthChangedAt: 0,
     lastScrollAt: 0,
+    wroteAt: Number.NEGATIVE_INFINITY,
     restTimer: undefined,
     measureTimer: undefined,
   } as Omit<ListState, "v"> as ListState;
@@ -433,7 +444,10 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
         st.dev = 0;
         applyDev();
       }
-      if (Math.abs(el.scrollTop - top) >= 1) el.scrollTop = top;
+      if (Math.abs(el.scrollTop - top) >= 1) {
+        el.scrollTop = top;
+        st.wroteAt = now();
+      }
     },
     [rerender, followTick, stopFollow, touchScrolling, applyDev],
   );
@@ -452,7 +466,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
   /**
    * Background measuring: lays out unmeasured messages off-screen in small
    * slices, nearest the viewport first (upward first), pausing while the user
-   * scrolls.
+   * scrolls and after each scrollTop write (SCROLL_WRITE_SETTLE_MS).
    */
   const scheduleMeasure = useCallback(
     (delay = 120) => {
@@ -465,6 +479,11 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
         if (!el || !box || stateRef.current !== st) return;
         if (st.touching || now() - st.lastScrollAt < 250) {
           scheduleMeasure(250);
+          return;
+        }
+        const settle = st.wroteAt + SCROLL_WRITE_SETTLE_MS - now();
+        if (settle > 0) {
+          scheduleMeasure(settle);
           return;
         }
         const t0 = now();

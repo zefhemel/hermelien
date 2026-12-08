@@ -226,4 +226,46 @@ test.describe("rotation", () => {
     const s = await server.summary("rotate-short");
     expect(s?.unexpectedJumps).toBe(0);
   });
+
+  // S21 on iOS: after a rotation the background measurer re-measures the
+  // rows above the viewport, and each slice moves scrollTop to keep the
+  // anchor. iOS scrolls asynchronously: a write made before the previous one
+  // has round-tripped is undone by its echo, and that frame paints the old
+  // position (a ~100-500 px bounce). Writes must be spaced out.
+  test("re-measuring after a rotation never writes scrollTop in quick succession", async ({ page }) => {
+    await page.goto("/?qa=1");
+    await waitOnline(page);
+    await expect(page.locator('[data-id="seed:199"]')).toBeVisible({ timeout: 30_000 });
+    await page.waitForTimeout(500);
+    await page.evaluate(() => {
+      const list = document.querySelector<HTMLElement>("main.list")!;
+      list.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+      list.scrollTop = list.scrollHeight / 2;
+    });
+    await page.waitForTimeout(1500);
+    await page.evaluate(() => {
+      const list = document.querySelector<HTMLElement>("main.list")!;
+      const desc = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
+      const w = window as unknown as { __writes: number[] };
+      w.__writes = [];
+      Object.defineProperty(list, "scrollTop", {
+        configurable: true,
+        get() {
+          return desc.get!.call(this);
+        },
+        set(v: number) {
+          w.__writes.push(performance.now());
+          desc.set!.call(this, v);
+        },
+      });
+    });
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: size.height, height: size.width });
+    await page.waitForTimeout(2500);
+    const writes = await page.evaluate(() => (window as unknown as { __writes: number[] }).__writes);
+    expect(writes.length).toBeGreaterThan(1);
+    const gaps = writes.slice(1).map((t, i) => Math.round(t - writes[i]));
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(50);
+    await page.setViewportSize(size);
+  });
 });
