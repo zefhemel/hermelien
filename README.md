@@ -253,5 +253,51 @@ With a recording you can also run the whole app without Hermes:
 go run ./cmd/hermelien --hermes=fake:internal/hermes/testdata/recordings/chat.jsonl --db /tmp/h.db
 ```
 
+To try a development server on your phone, put Tailscale in front of it as
+in [Reaching it from your phone](#reaching-it-from-your-phone):
+`tailscale serve --bg 8740`.
+
+### Contract tests
+
+The contract tests talk to the real Hermes install on this machine, so they
+sit behind the `contract` build tag and never run in a plain `go test`. They
+use the `default` profile only and send it a few short prompts ("Reply with
+exactly: pong"), which land in its Bot Chat like any other message. They
+don't change models or config and delete nothing.
+
+`internal/server`'s smoke test needs a running server attached to Hermes
+(`HERMELIEN_URL`, default `http://127.0.0.1:8740`), so start one first:
+
+```sh
+go run ./cmd/hermelien --db /tmp/hermelien-contract.db &
+go test -tags contract ./...
+```
+
+`HERMES_BIN` overrides the `hermes` CLI they run. To run one package:
+`go test -tags contract ./internal/hermes -run Contract -v`.
+
+### QA mode
+
+`--qa` turns on the `/debug/metrics` endpoints the performance and
+keyboard/viewport QA use. Open the app with `?qa=1` and it records viewport,
+scroll, jump, layout-shift, long-task and input-to-paint samples, labelled
+with the current scenario, and posts them to the server every 500 ms:
+
+```sh
+go run ./cmd/hermelien --qa --static web/dist --db /tmp/hermelien-qa.db
+# open http://localhost:8740/?qa=1, then in the console:
+#   window.__qa.setScenario("S1-safari-iphone")
+curl -s 'http://127.0.0.1:8740/debug/metrics/summary?scenario=S1-safari-iphone'
+```
+
+The summary gives each scenario's pass/fail numbers (`maxGapPx`,
+`maxScrollY`, `unexpectedJumps`, `layoutShift`, `p95InputToPaintMs`). The
+iOS Simulator scenarios and their pass criteria are in
+[qa/ios/scenarios.md](qa/ios/scenarios.md), the results in `qa/ios/results/`,
+and the checklist for a real iPhone in
+[qa/ios/device-checklist.md](qa/ios/device-checklist.md). A build made with
+`VITE_QA=1 pnpm build` records without `?qa=1`. Without `--qa`, `/debug/*`
+is a 404.
+
 `main` is published as the `edge` release by
 [.github/workflows/edge.yml](.github/workflows/edge.yml) on every push.
