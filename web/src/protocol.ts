@@ -6,6 +6,8 @@ export interface Agent {
   name: string;
   title: string;
   avatar: string;
+  /** Tint, a CSS color; "" (or absent, in caches from before it existed) for the default. */
+  color?: string;
   status: string;
   unread: number;
 }
@@ -166,6 +168,7 @@ export function isAgent(v: unknown): v is Agent {
     isStr(v.name) &&
     isStr(v.title) &&
     isStr(v.avatar) &&
+    optStr(v.color) &&
     isStr(v.status) &&
     isNum(v.unread)
   );

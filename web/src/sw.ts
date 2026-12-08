@@ -25,6 +25,23 @@ registerRoute(
   }),
 );
 
+// Agent pictures: versioned URLs (?v=<hash>) never change, so serve them from
+// a cache first; they then show offline too. Kept outside the precache, which
+// only holds the app shell.
+const AVATAR_CACHE = "avatars";
+registerRoute(
+  ({ url, request }) =>
+    request.method === "GET" && /^\/api\/agents\/[^/]+\/avatar$/.test(url.pathname) && url.searchParams.has("v"),
+  async ({ request }) => {
+    const cache = await caches.open(AVATAR_CACHE);
+    const hit = await cache.match(request);
+    if (hit) return hit;
+    const res = await fetch(request);
+    if (res.ok) await cache.put(request, res.clone());
+    return res;
+  },
+);
+
 self.addEventListener("message", (event) => {
   const type = (event.data as { type?: string } | null)?.type;
   if (type === "SKIP_WAITING") {

@@ -1,4 +1,4 @@
-// Chat screen: header (agent name, avatar, live status), the message list (the
+// Chat screen: floating header (the bot's face and name, see Header.tsx), the message list (the
 // only scroller) and the composer, laid out as a column inside the
 // viewport-sized app root (see viewport.ts and index.html).
 
@@ -6,9 +6,9 @@ import { useEffect, useRef } from "preact/hooks";
 import type { Message } from "../protocol";
 import { agents, connection, status } from "../store/chat";
 import { Composer } from "./Composer";
+import { Header } from "./Header";
+import { applyTint, lookOf, readLook, saveLook } from "./look";
 import { MessageList, type FetchHistory } from "./MessageList";
-
-export const OFFLINE_STATUS = "Offline — messages will send when you're back";
 
 /** A downward drag longer than this on the list dismisses the keyboard. */
 export const DISMISS_DRAG_PX = 32;
@@ -28,15 +28,16 @@ export function shouldDismissKeyboard(dy: number, composerFocused: boolean, list
   return composerFocused && listAtBottom && dy > DISMISS_DRAG_PX;
 }
 
-export function statusLine(agentId: string): string {
-  if (connection.value === "offline") return OFFLINE_STATUS;
-  return status.value.get(agentId) ?? "";
-}
-
 export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, onRetry }: ChatViewProps) {
   const agent = agents.value.get(agentId);
-  const name = agent?.name || "Hermes";
+  // Before the agent is known (first launch, no cache), the look saved last time.
+  const look = agent ? lookOf(agent) : (readLook() ?? lookOf(undefined));
   const header = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    applyTint(look.color);
+    if (agent) saveLook(look);
+  }, [agent, look.title, look.color, look.avatar]);
 
   // Swipe down on the list to dismiss the keyboard. Taps don't blur, so text
   // in messages can still be selected.
@@ -82,17 +83,12 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
 
   return (
     <>
-      <header class="header" ref={header}>
-        <div class="avatar" aria-hidden="true">
-          {name.slice(0, 1).toUpperCase()}
-        </div>
-        <div class="header-text">
-          <h1 class="title">{name}</h1>
-          <div class="status" aria-live="polite">
-            {statusLine(agentId)}
-          </div>
-        </div>
-      </header>
+      <Header
+        innerRef={header}
+        look={look}
+        status={status.value.get(agentId) ?? ""}
+        connection={connection.value}
+      />
       <MessageList agentId={agentId} loadHistory={loadHistory} onRetry={onRetry} />
       <Composer onSend={onSend} initialText={initialDraft} onDraft={onDraft} />
     </>

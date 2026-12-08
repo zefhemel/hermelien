@@ -80,6 +80,7 @@ func run() error {
 
 	info := protocol.Agent{ID: agentID, Name: agentID}
 	var dial hermes.DialFunc
+	var avatar server.Avatar
 	if fake {
 		var paths []string
 		for _, p := range strings.Split(strings.TrimPrefix(*hermesMode, "fake:"), ",") {
@@ -97,7 +98,7 @@ func run() error {
 		}
 		log.Info("using the fake gateway", "recordings", paths)
 	} else {
-		info = setupAgent(ctx, log, *hermesBin, info)
+		info, avatar = setupAgent(ctx, log, *hermesBin, info)
 		dial = hermes.AttachDialer(*hermesBin, agentID)
 	}
 
@@ -108,11 +109,17 @@ func run() error {
 			extra = append(extra, o)
 		}
 	}
+	avatars := map[string]server.Avatar{}
+	if avatar.Data != nil {
+		avatars[agentID] = avatar
+		info.Avatar = avatar.URL(agentID)
+	}
 	srv := server.New(server.Config{
 		Addr:           *addr,
 		StaticDir:      *static,
 		QA:             *qa,
 		AgentInfo:      map[string]protocol.Agent{agentID: info},
+		AgentAvatars:   avatars,
 		OriginPatterns: extra,
 		Logger:         log,
 	}, map[string]server.AgentPort{agentID: agent}, j)
@@ -162,16 +169,17 @@ func defaultHermesBin(home string) string {
 	return filepath.Join(home, ".local", "bin", "hermes")
 }
 
-// setupAgent reads the agent's profile (display name, title) and makes sure
+// setupAgent reads the agent's profile (display name, title, color, avatar) and makes sure
 // Hermes Desktop's agent marker exists when no profile carries it, the way
 // Desktop sets up an install. Failures are logged, never fatal.
-func setupAgent(ctx context.Context, log *slog.Logger, hermesBin string, info protocol.Agent) protocol.Agent {
+func setupAgent(ctx context.Context, log *slog.Logger, hermesBin string, info protocol.Agent) (protocol.Agent, server.Avatar) {
+	var avatar server.Avatar
 	lctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	profiles, err := hermes.ListProfiles(lctx, hermesBin)
 	if err != nil {
 		log.Warn("listing hermes profiles failed; using defaults", "err", err)
-		return info
+		return info, avatar
 	}
 	marked := false
 	var self *hermes.AgentInfo
@@ -182,9 +190,10 @@ func setupAgent(ctx context.Context, log *slog.Logger, hermesBin string, info pr
 		}
 	}
 	if self == nil {
-		return info
+		return info, avatar
 	}
-	info.Name, info.Title, info.Avatar = self.Name, self.Title, self.AvatarURL
+	info.Name, info.Title, info.Color = self.Name, self.Title, self.Color
+	avatar = server.Avatar{Data: self.Avatar, MIME: self.AvatarMIME}
 	if info.Name == "" {
 		info.Name = info.ID
 	}
@@ -197,7 +206,7 @@ func setupAgent(ctx context.Context, log *slog.Logger, hermesBin string, info pr
 			log.Info("wrote the hermes-bots marker", "file", self.ProfileYAML)
 		}
 	}
-	return info
+	return info, avatar
 }
 
 func compactLoop(ctx context.Context, log *slog.Logger, j *journal.Journal) {

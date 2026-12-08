@@ -1,0 +1,75 @@
+// @vitest-environment happy-dom
+import { render } from "preact";
+import { act } from "preact/test-utils";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Header, moodOf } from "./Header";
+import { LOOK_KEY, applyTint, lookOf, readLook, saveLook } from "./look";
+
+let host: HTMLElement;
+beforeEach(() => {
+  host = document.createElement("div");
+  document.body.appendChild(host);
+});
+afterEach(() => {
+  render(null, host);
+  host.remove();
+  localStorage.clear();
+});
+
+const look = { title: "Hermie", color: "hsl(270 68% 58%)", avatar: "" };
+
+describe("Header", () => {
+  it("shows the bot's name and a live face with its mood", () => {
+    act(() => render(<Header look={look} status="(⌐■_■) cogitating…" connection="online" />, host));
+    expect(host.querySelector(".title")?.textContent).toBe("Hermie");
+    expect(host.querySelector("svg.face")?.classList.contains("is-thinking")).toBe(true);
+    expect(host.querySelector(".header-dot")?.getAttribute("aria-label")).toBe("Connected");
+    expect(host.querySelector(".status")?.textContent).toBe("");
+  });
+
+  it("shows a picture when the bot has one", () => {
+    act(() => render(<Header look={{ ...look, avatar: "/api/agents/default/avatar?v=1" }} status="" connection="online" />, host));
+    expect(host.querySelector("img.face")?.getAttribute("src")).toBe("/api/agents/default/avatar?v=1");
+    expect(host.querySelector("svg.face")).toBeNull();
+  });
+
+  it("says when it is offline or still connecting", () => {
+    act(() => render(<Header look={look} status="Typing…" connection="offline" />, host));
+    expect(host.querySelector(".status")?.textContent).toBe("Offline");
+    expect(host.querySelector(".face")?.classList.contains("is-idle")).toBe(true);
+    act(() => render(<Header look={look} status="" connection="connecting" />, host));
+    expect(host.querySelector(".header")?.classList.contains("is-connecting")).toBe(true);
+    expect(host.querySelector(".header-dot")?.getAttribute("aria-label")).toBe("Connecting…");
+  });
+
+  it("maps statuses to moods", () => {
+    expect(moodOf("")).toBe("idle");
+    expect(moodOf("Typing…")).toBe("typing");
+    expect(moodOf("Thinking…")).toBe("thinking");
+  });
+});
+
+describe("look", () => {
+  it("prefers the title, then the profile name", () => {
+    const a = { id: "default", name: "default", title: "", avatar: "", status: "", unread: 0 };
+    expect(lookOf({ ...a, title: "Hermie", color: "#8b5cf6" })).toEqual({ title: "Hermie", color: "#8b5cf6", avatar: "" });
+    expect(lookOf(a).title).toBe("default");
+    expect(lookOf(undefined).title).toBe("Hermes");
+  });
+
+  it("is remembered for the next first paint", () => {
+    expect(readLook()).toBeNull();
+    saveLook(look);
+    expect(readLook()).toEqual(look);
+    localStorage.setItem(LOOK_KEY, "{broken");
+    expect(readLook()).toBeNull();
+  });
+
+  it("tints the app, and clears the tint without a color", () => {
+    const el = document.createElement("div");
+    applyTint("#8b5cf6", el);
+    expect(el.style.getPropertyValue("--bubble-user")).toBe("#8b5cf6");
+    applyTint("", el);
+    expect(el.style.getPropertyValue("--bubble-user")).toBe("");
+  });
+});

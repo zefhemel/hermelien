@@ -36,7 +36,7 @@ const OPTIONAL: Record<string, readonly string[]> = {
   error: ["clientId"],
 };
 const FIELDS: Record<string, readonly string[]> = {
-  agent: keys<Agent>()(["id", "name", "title", "avatar", "status", "unread"]),
+  agent: keys<Agent>()(["id", "name", "title", "avatar", "color", "status", "unread"]),
   message: keys<Message>()(["id", "agentId", "clientId", "role", "text", "state", "createdAt", "activity"]),
   step: keys<Step>()(["id", "tool", "detail", "state", "durationMs"]),
   event: keys<Fields<Event>>()(["seq", "type", "agentId", "data"]),

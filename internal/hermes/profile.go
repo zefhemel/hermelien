@@ -3,13 +3,17 @@ package hermes
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -25,7 +29,11 @@ type AgentInfo struct {
 	Name        string // display name (falls back to ID)
 	Title       string // ui_meta.hermes-bots.title, if any
 	Description string
-	AvatarURL   string // not served by Hermes in M1; always ""
+	Color       string // ui_meta.hermes-bots.color, if it is a plain CSS color
+	// Avatar is the profile's picture (profiles.get_asset), nil when it has
+	// none or only a raster of its drawn face (see IsFaceRaster).
+	Avatar     []byte
+	AvatarMIME string
 
 	// ProfileYAML is where this profile's profile.yaml lives (it may not exist
 	// yet: the default profile's home is ~/.hermes itself).
@@ -47,7 +55,70 @@ func ListProfiles(ctx context.Context, hermesBin string) ([]AgentInfo, error) {
 		return nil, err
 	}
 	defer c.Close()
-	return ListProfilesVia(ctx, c)
+	infos, err := ListProfilesVia(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	for i := range infos {
+		data, mime, err := AvatarVia(ctx, c, infos[i].ID)
+		if err == nil && data != nil && !IsFaceRaster(data) {
+			infos[i].Avatar, infos[i].AvatarMIME = data, mime
+		}
+	}
+	return infos, nil
+}
+
+// AvatarVia reads a profile's avatar picture (profiles.get_asset); nil data
+// when it has none.
+func AvatarVia(ctx context.Context, c *Conn, profile string) (data []byte, mime string, err error) {
+	var res struct {
+		Found bool   `json:"found"`
+		MIME  string `json:"mime"`
+		Data  string `json:"data"` // data URL
+	}
+	if err := c.Call(ctx, "profiles.get_asset", map[string]any{"name": profile, "asset": "avatar"}, &res); err != nil {
+		return nil, "", fmt.Errorf("profiles.get_asset: %w", err)
+	}
+	if !res.Found {
+		return nil, "", nil
+	}
+	_, b64, ok := strings.Cut(res.Data, ";base64,")
+	if !ok {
+		return nil, "", errors.New("profiles.get_asset: not a base64 data URL")
+	}
+	data, err = base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return nil, "", fmt.Errorf("profiles.get_asset: %w", err)
+	}
+	switch res.MIME {
+	case "image/png", "image/jpeg", "image/webp":
+	default:
+		return nil, "", fmt.Errorf("profiles.get_asset: unexpected type %q", res.MIME)
+	}
+	return data, res.MIME, nil
+}
+
+// IsFaceRaster reports whether an avatar is Hermes Desktop's 160×160 PNG
+// snapshot of a drawn face (shape, color, eyes) rather than a picture someone
+// chose. Clients draw that face themselves, live.
+func IsFaceRaster(data []byte) bool {
+	if len(data) < 24 || !bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")) {
+		return false
+	}
+	w := binary.BigEndian.Uint32(data[16:20])
+	h := binary.BigEndian.Uint32(data[20:24])
+	return w == 160 && h == 160
+}
+
+var cssColor = regexp.MustCompile(`^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\([0-9.,%/ deg]+\))$`)
+
+// plainColor returns s if it is a plain CSS color (#hex, rgb(), hsl()), else "".
+func plainColor(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 40 || !cssColor.MatchString(s) {
+		return ""
+	}
+	return s
 }
 
 // ListProfilesVia lists profiles over an open gateway connection
@@ -81,9 +152,11 @@ func ListProfilesVia(ctx context.Context, c *Conn) ([]AgentInfo, error) {
 			info.HasBotsMarker = true
 			var meta struct {
 				Title string `json:"title"`
+				Color string `json:"color"`
 			}
 			_ = json.Unmarshal(raw, &meta)
 			info.Title = meta.Title
+			info.Color = plainColor(meta.Color)
 		}
 		rs = append(rs, ranked{info, p.IsDefault})
 	}

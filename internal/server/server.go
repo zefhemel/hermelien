@@ -48,6 +48,8 @@ type Config struct {
 	// AgentInfo describes the agents (name, title, avatar) by id. Agents
 	// without an entry are shown by id.
 	AgentInfo map[string]protocol.Agent
+	// AgentAvatars are the agents' pictures by id, served at Avatar.URL.
+	AgentAvatars map[string]Avatar
 	// OriginPatterns are extra hosts allowed to open /ws cross-origin (see
 	// websocket.AcceptOptions); same-origin is always allowed.
 	OriginPatterns []string
@@ -105,6 +107,7 @@ func New(cfg Config, agents map[string]AgentPort, j *journal.Journal) *Server {
 	s.mux = http.NewServeMux()
 	s.mux.HandleFunc("GET /ws", s.serveWS)
 	s.mux.HandleFunc("GET /api/history", s.serveHistory)
+	s.mux.HandleFunc("GET /api/agents/{id}/avatar", s.serveAvatar)
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found."})
 	})
@@ -178,7 +181,7 @@ func (s *Server) startup() error {
 		}
 		want.Status, want.Unread = "", 0
 		got, ok := have[id]
-		if !ok || got.Name != want.Name || got.Title != want.Title || got.Avatar != want.Avatar {
+		if !ok || got.Name != want.Name || got.Title != want.Title || got.Avatar != want.Avatar || got.Color != want.Color {
 			events = append(events, protocol.AgentUpserted(want))
 		} else if got.Status != "" {
 			events = append(events, protocol.AgentStatus(id, ""))

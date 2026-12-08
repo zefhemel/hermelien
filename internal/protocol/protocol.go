@@ -35,10 +35,13 @@ const (
 
 // Agent is one Hermes agent (profile) as the app shows it.
 type Agent struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Title  string `json:"title"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Title string `json:"title"`
+	// Avatar is the URL of the agent's picture, or "" to draw its face.
 	Avatar string `json:"avatar"`
+	// Color is the agent's tint (a CSS color: #hex, rgb() or hsl()), or "".
+	Color  string `json:"color"`
 	Status string `json:"status"`
 	Unread int    `json:"unread"`
 }
