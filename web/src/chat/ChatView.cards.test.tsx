@@ -1,0 +1,68 @@
+// @vitest-environment happy-dom
+import { render } from "preact";
+import { act } from "preact/test-utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Message } from "../protocol";
+import { connection, resetChat, setStatus, upsert } from "../store/chat";
+import { ChatView } from "./ChatView";
+
+// The cards chunk can't be fetched (offline, not cached yet).
+const { loadCards } = vi.hoisted(() => ({ loadCards: vi.fn(() => Promise.reject(new Error("offline"))) }));
+vi.mock("./lazyCards", async () => {
+  const { signal } = await import("@preact/signals");
+  return { cardModule: signal(null), loadCards };
+});
+
+const updateApi = {
+  fetchVersion: () => new Promise<never>(() => {}),
+  startUpgrade: () => new Promise<never>(() => {}),
+};
+
+let host: HTMLElement;
+beforeEach(() => {
+  resetChat();
+  loadCards.mockClear();
+  // Nothing here needs the network (history, avatars): never answer.
+  vi.stubGlobal("fetch", () => new Promise<never>(() => {}));
+  host = document.createElement("div");
+  document.body.appendChild(host);
+});
+afterEach(() => {
+  act(() => render(null, host));
+  host.remove();
+  resetChat();
+  vi.unstubAllGlobals();
+});
+
+const queued: Message = {
+  id: "m1",
+  clientId: "c1",
+  agentId: "default",
+  role: "user",
+  text: "later",
+  state: "queued",
+  createdAt: "2026-12-08T10:00:00.000Z",
+};
+
+describe("ChatView loading the cards chunk", () => {
+  it("asks once while a message waits, not on every render, and again when back online", async () => {
+    act(() => {
+      connection.value = "offline";
+      render(<ChatView agentId="default" onSend={() => {}} updateApi={updateApi as never} />, host);
+    });
+    expect(loadCards).not.toHaveBeenCalled();
+    act(() => upsert(queued));
+    await act(async () => {});
+    expect(loadCards).toHaveBeenCalledTimes(1);
+    for (const s of ["Thinking…", "Typing…", "Reading…"]) {
+      act(() => setStatus("default", s));
+      await act(async () => {});
+    }
+    expect(loadCards).toHaveBeenCalledTimes(1);
+    act(() => {
+      connection.value = "online";
+    });
+    await act(async () => {});
+    expect(loadCards).toHaveBeenCalledTimes(2);
+  });
+});

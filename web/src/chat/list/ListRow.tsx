@@ -3,7 +3,7 @@
 // a card shows its title only.
 
 import type { ComponentChildren } from "preact";
-import { useContext } from "preact/hooks";
+import { useContext, useEffect } from "preact/hooks";
 import type { Message, Task } from "../../protocol";
 import { connection } from "../../store/chat";
 import { answerPrompt } from "../../sync/actions";
@@ -19,7 +19,11 @@ const noOpen = () => {};
 /** A card row: the card once its chunk is in (loading it if needed), else `fallback`. */
 function LazyCard({ id, card, fallback }: { id: string; card: (mod: Cards) => ComponentChildren; fallback: ComponentChildren }) {
   const mod = cardModule.value;
-  if (!mod) void loadCards().catch(() => {});
+  // Retried when the connection comes back, not on every render.
+  const online = !mod && connection.value === "online";
+  useEffect(() => {
+    if (!mod) void loadCards().catch(() => {});
+  }, [mod, online]);
   return (
     <div class="row row-card" data-id={id}>
       {mod ? card(mod) : fallback}

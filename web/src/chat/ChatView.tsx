@@ -62,8 +62,14 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
   // The task whose sheet is open (by id, so the sheet follows its updates).
   const [openTask, setOpenTask] = useState<string | null>(null);
   const cards = cardModule.value;
-  // The up next tray comes with the cards chunk: load it as soon as a message waits.
-  if (!cards && upNext(agentId).value.length > 0) void loadCards().catch(() => {});
+  const waiting = upNext(agentId).value.length > 0;
+  const online = connection.value === "online";
+  // The up next tray comes with the cards chunk: load it as soon as a message
+  // waits. A failed load is retried when the connection comes back, not on
+  // every render.
+  useEffect(() => {
+    if (!cards && waiting) void loadCards().catch(() => {});
+  }, [cards, waiting, online]);
   const taskList = tasks(agentId).value;
   const shownTask = openTask ? taskList.find((t) => t.id === openTask) : undefined;
   const [activity, setActivity] = useState(false);
