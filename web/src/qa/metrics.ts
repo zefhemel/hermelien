@@ -290,7 +290,7 @@ export function startQA(opts: QAOptions): QAHandle {
     // The new anchor: the row crossing the list's bottom edge (or the last
     // row above it).
     let found: { el: Element; off: number } | null = null;
-    const rows = list.querySelectorAll(":scope > [data-id]");
+    const rows = list.querySelectorAll(":scope > .list-content > [data-id]");
     for (let i = rows.length - 1; i >= 0; i--) {
       const r = rows[i].getBoundingClientRect();
       if (r.top < bottom) {

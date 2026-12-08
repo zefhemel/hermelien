@@ -68,6 +68,9 @@ function newClientId(): string {
   return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 }
 
+/** How many cached messages a chat holds in memory (the IndexedDB purge keeps 2000). */
+export const CACHED_MESSAGES = 2000;
+
 export function connect(opts: ConnectOptions): Connection {
   const { db, url } = opts;
   const WS = opts.WebSocket ?? WebSocket;
@@ -197,7 +200,7 @@ export function connect(opts: ConnectOptions): Connection {
         await applySnapshot(db, f);
         replaceAgents(f.agents);
         const ids = new Set([...messages.value.keys(), ...f.agents.map((a) => a.id), ...f.messages.map((m) => m.agentId)]);
-        for (const id of ids) hydrate(id, await loadRecent(db, id));
+        for (const id of ids) hydrate(id, await loadRecent(db, id, CACHED_MESSAGES));
         break;
       }
       case "ack": {

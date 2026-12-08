@@ -1,0 +1,67 @@
+import { describe, expect, it } from "vitest";
+import type { Message } from "../protocol";
+import { Calibration, estimateHeight } from "./estimate";
+
+const m = (role: "user" | "agent", text: string): Message => ({
+  id: "x",
+  agentId: "default",
+  role,
+  text,
+  state: "complete",
+  createdAt: "2026-12-08T10:00:00Z",
+});
+
+describe("estimateHeight", () => {
+  it("one short line is about one line tall", () => {
+    const h = estimateHeight(m("agent", "pong"), 375);
+    expect(h).toBeGreaterThan(35);
+    expect(h).toBeLessThan(60);
+  });
+
+  it("grows with text length and shrinks with width", () => {
+    const long = "word ".repeat(300);
+    const narrow = estimateHeight(m("agent", long), 375);
+    const wide = estimateHeight(m("agent", long), 1200);
+    expect(narrow).toBeGreaterThan(400);
+    expect(wide).toBeLessThan(narrow);
+  });
+
+  it("counts code blocks, tables, lists and headings", () => {
+    const md = [
+      "## Making tea",
+      "",
+      "- Boil water",
+      "- Steep",
+      "",
+      "| Tea | Time |",
+      "| --- | --- |",
+      "| Green | 3 |",
+      "| Black | 5 |",
+      "",
+      "```",
+      "a",
+      "b",
+      "c",
+      "```",
+    ].join("\n");
+    const h = estimateHeight(m("agent", md), 375);
+    // heading ~36 + list 45 + table 108 + code 84 + gaps + chrome ≈ 310
+    expect(h).toBeGreaterThan(240);
+    expect(h).toBeLessThan(380);
+  });
+
+  it("multi-line user text counts each line", () => {
+    expect(estimateHeight(m("user", "a\nb\nc"), 375)).toBeGreaterThan(estimateHeight(m("user", "abc"), 375) + 40);
+  });
+});
+
+describe("Calibration", () => {
+  it("moves toward the measured ratio, clamped", () => {
+    const c = new Calibration();
+    for (let i = 0; i < 100; i++) c.observe("agent", 100, 130);
+    expect(c.factor("agent")).toBeGreaterThan(1.25);
+    expect(c.factor("agent")).toBeLessThan(1.31);
+    for (let i = 0; i < 200; i++) c.observe("user", 100, 1000);
+    expect(c.factor("user")).toBeLessThanOrEqual(2);
+  });
+});
