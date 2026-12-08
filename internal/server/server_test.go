@@ -441,16 +441,16 @@ func newStubPort(n int, base time.Time) *stubPort {
 	return p
 }
 
-func (p *stubPort) Submit(ctx context.Context, _ string, key string) error {
+func (p *stubPort) Submit(ctx context.Context, _ string, key string) (hermes.SubmitResult, error) {
 	p.submits.Add(1)
 	if p.hang {
 		<-ctx.Done()
-		return ctx.Err()
+		return hermes.SubmitResult{}, ctx.Err()
 	}
 	if p.submit != nil {
-		return p.submit(key)
+		return hermes.SubmitResult{}, p.submit(key)
 	}
-	return nil
+	return hermes.SubmitResult{}, nil
 }
 func (p *stubPort) Events() <-chan hermes.Event { return p.events }
 func (p *stubPort) Answer(context.Context, hermes.Answer) (hermes.AnswerResult, error) {

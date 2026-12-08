@@ -37,7 +37,7 @@ import (
 // AgentPort is what the server needs from an agent connection
 // (*hermes.Agent implements it).
 type AgentPort interface {
-	Submit(ctx context.Context, text, key string) error
+	Submit(ctx context.Context, text, key string) (hermes.SubmitResult, error)
 	History(ctx context.Context, before string, limit int) ([]hermes.RawMessage, error)
 	Events() <-chan hermes.Event
 	BotChatID() string
@@ -406,7 +406,7 @@ func (s *Server) reconcile(ctx context.Context, agentID string, port AgentPort, 
 	pending := map[string]bool{}
 	if g.resumed != nil {
 		for _, adm := range g.resumed.Pending {
-			pending[adm] = true
+			pending[adm.AdmissionID] = true
 		}
 	}
 	for _, t := range g.open {

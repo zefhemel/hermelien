@@ -236,7 +236,7 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 		defer s.wg.Done()
 		ctx, cancel := context.WithTimeout(s.ctx, submitTimeout)
 		defer cancel()
-		err := port.Submit(ctx, f.Text, f.ClientID)
+		_, err := port.Submit(ctx, f.Text, f.ClientID)
 		if err == nil {
 			s.hub.finishSend(f.ClientID, sendDone)
 			return
