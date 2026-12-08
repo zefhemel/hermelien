@@ -28,14 +28,14 @@ const ids = (items: ReturnType<typeof buildTimeline>) =>
   items.map((i) => (isPromptRow(i) ? i.prompt.id : isTaskRow(i) ? i.task.id : i.id));
 
 describe("buildTimeline", () => {
-  it("puts a card after its message, else by time", () => {
+  it("puts a prompt card before its reply, else by time", () => {
     const msgs = [msg("u1", 1, "user"), msg("a1", 2), msg("u2", 10, "user"), msg("a2", 11)];
     const items = buildTimeline(msgs, [
       prompt("p:late", 5, { messageId: "a1" }),
       prompt("p:first", 3, { messageId: "a1" }),
       prompt("p:loose", 12),
     ]);
-    expect(ids(items)).toEqual(["u1", "a1", "p:first", "p:late", "u2", "a2", "p:loose"]);
+    expect(ids(items)).toEqual(["u1", "p:first", "p:late", "a1", "u2", "a2", "p:loose"]);
   });
 
   it("leaves out closed cards older than the loaded messages, keeps open ones", () => {
@@ -55,7 +55,7 @@ describe("buildTimeline", () => {
     expect(buildTimeline(msgs, [])).toBe(msgs);
   });
 
-  it("places task cards like prompt cards, and leaves out checklist turns", () => {
+  it("puts a task card after its message, and leaves out checklist turns", () => {
     const msgs = [msg("u1", 1, "user"), msg("a1", 2), msg("a2", 20)];
     const at = (sec: number) => new Date(Date.UTC(2026, 11, 8, 10, 0, sec)).toISOString();
     const items = buildTimeline(
@@ -67,7 +67,7 @@ describe("buildTimeline", () => {
         task({ id: "t:turn:x", kind: "turn", messageId: "a1", startedAt: at(5) }),
       ],
     );
-    expect(ids(items)).toEqual(["u1", "a1", "p:1", "t:sub", "a2", "t:proc"]);
+    expect(ids(items)).toEqual(["u1", "p:1", "a1", "t:sub", "a2", "t:proc"]);
   });
 });
 
@@ -87,6 +87,6 @@ describe("calibrationKey", () => {
       answer: "",
     };
     const rows = buildTimeline([msg("a", 0), msg("u", 2, "user")], [p], [task({ messageId: "a" })]);
-    expect(rows.map(calibrationKey)).toEqual(["agent", "task", "card", "user"]);
+    expect(rows.map(calibrationKey)).toEqual(["card", "agent", "task", "user"]);
   });
 });
