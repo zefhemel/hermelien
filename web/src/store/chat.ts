@@ -163,10 +163,10 @@ const typingExpired = signal(0);
 
 /**
  * The id of the message the typing indicator follows, or null for none: the
- * newest message the chat shows is the user's (not failed) and a reply is
- * awaited or the agent has a status. Once shown for a message, it stays until
- * the reply arrives or TYPING_HOLD_MS pass, so a flickering status can't add
- * and remove a row.
+ * newest message the chat shows is the user's (not failed), no reply after it
+ * ended silent, and a reply is awaited or the agent has a status. Once shown
+ * for a message, it stays until the reply arrives or TYPING_HOLD_MS pass, so
+ * a flickering status can't add and remove a row.
  */
 export function typingAfter(agentId: string): ReadonlySignal<string | null> {
   let s = typingSignals.get(agentId);
@@ -177,6 +177,8 @@ export function typingAfter(agentId: string): ReadonlySignal<string | null> {
       // A waiting message is in the tray, not the chat.
       const last = lastShown(list);
       if (!last || last.role !== "user" || last.state === "failed") return null;
+      // A reply that ended silent is hidden, but it answered.
+      if (list.slice(list.indexOf(last)).some((m) => m.state === "silent")) return null;
       const waiting = awaitingReply.value.has(agentId) || (status.value.get(agentId) ?? "") !== "";
       let held = typingHeld.get(agentId);
       if (waiting && held?.id !== last.id) typingHeld.set(agentId, (held = { id: last.id, since: Date.now() }));

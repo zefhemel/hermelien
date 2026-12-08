@@ -94,6 +94,28 @@ describe("typingAfter", () => {
     }
   });
 
+  it("is null once the reply ends silent, though the hold has time left", () => {
+    vi.useFakeTimers();
+    try {
+      resetChat();
+      const typing = typingAfter("default");
+      upsert(um("ask", 1, "complete"));
+      markAwaiting("default");
+      expect(typing.value).toBe("ask");
+      upsert({ ...um("a:1", 2, "streaming"), role: "agent" });
+      expect(typing.value).toBeNull();
+      upsert({ ...um("a:1", 2, "silent"), role: "agent", text: "" });
+      setStatus("default", "");
+      expect(typing.value).toBeNull();
+      setStatus("default", "Thinking…");
+      expect(typing.value).toBeNull();
+      upsert(um("next", 3, "complete"));
+      expect(typing.value).toBe("next");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("is null after a failed or waiting message", () => {
     resetChat();
     const typing = typingAfter("default");
