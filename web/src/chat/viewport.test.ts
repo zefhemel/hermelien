@@ -8,6 +8,11 @@ describe("computeViewportVars", () => {
     expect(v.vvh).toBe(0);
     expect(v.keyboard).toBe(292);
   });
+  it("keeps a fractional pan offset (S8: iOS pans 14.66 px; rounding to 15 left the composer 0.34 px off)", () => {
+    const v = computeViewportVars({ height: 324.33, offsetTop: 14.66 }, 714);
+    expect(v.top).toBe(14.66);
+    expect(v.vvh).toBe(324.33);
+  });
   it("computeViewportVars reports keyboard height", () => {
     expect(computeViewportVars({ height: 400, offsetTop: 0 }, 844)).toEqual({
       vvh: 400,

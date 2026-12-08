@@ -31,12 +31,16 @@ export function computeViewportVars(
   // are taller than the layout viewport (iPhone landscape); a negative
   // --vvh is invalid CSS and the root grew to its whole content height.
   const height = Math.max(0, vv.height);
+  // Not rounded to whole px: the root must land exactly on the visible area
+  // (iOS pans by fractions of a px, e.g. 14.66 when the emoji keyboard opens).
   return {
-    vvh: Math.round(height),
-    top: Math.max(0, Math.round(vv.offsetTop)),
+    vvh: round2(height),
+    top: Math.max(0, round2(vv.offsetTop)),
     keyboard: Math.max(0, Math.round(layoutHeight - height)),
   };
 }
+
+const round2 = (x: number) => Math.round(x * 100) / 100;
 
 let kbHeight = 0;
 let vkHeight = 0;
