@@ -37,6 +37,20 @@ export function shouldDismissKeyboard(dy: number, composerFocused: boolean, list
   return composerFocused && listAtBottom && dy > DISMISS_DRAG_PX;
 }
 
+/**
+ * Pure: whether the list is at the bottom for the swipe-to-dismiss gesture.
+ * Pinned counts too: while following a streaming reply the list can trail
+ * the growing bottom by more than the threshold (S11).
+ */
+export function listAtBottom(list: {
+  scrollHeight: number;
+  scrollTop: number;
+  clientHeight: number;
+  dataset: { pinned?: string };
+}): boolean {
+  return list.dataset.pinned === "1" || list.scrollHeight - list.scrollTop - list.clientHeight <= AT_BOTTOM_PX;
+}
+
 export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, onRetry, onLogout, updateApi }: ChatViewProps) {
   const agent = agents.value.get(agentId);
   // Before the agent is known (first launch, no cache), the look saved last time.
@@ -78,7 +92,7 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
         return;
       }
       startY = e.touches[0].clientY;
-      atBottom = list.scrollHeight - list.scrollTop - list.clientHeight <= AT_BOTTOM_PX;
+      atBottom = listAtBottom(list);
     };
     const onMove = (e: TouchEvent) => {
       if (startY === null || !list) return;

@@ -79,3 +79,33 @@ export async function network(context: BrowserContext): Promise<Network> {
     },
   };
 }
+
+/**
+ * The fake gateway sends a whole reply at once. Pace server → client live
+ * frames (8 every 10 ms) so a long reply streams in over seconds, frame after
+ * frame, like a real one.
+ */
+export async function paceLive(page: Page): Promise<void> {
+  await page.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer();
+    const queue: (string | Buffer)[] = [];
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const pump = () => {
+      for (let i = 0; i < 8 && queue.length > 0; i++) ws.send(queue.shift()!);
+      if (queue.length === 0) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    server.onMessage((m) => {
+      const live = typeof m === "string" && m.startsWith('{"t":"live"');
+      if (!live && queue.length === 0) {
+        ws.send(m);
+        return;
+      }
+      queue.push(m);
+      timer ??= setInterval(pump, 10);
+    });
+    ws.onMessage((m) => server.send(m));
+  });
+}

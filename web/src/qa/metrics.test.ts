@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { setViewportStaleForTest } from "../chat/viewport";
 import { startQA, type QAHandle } from "./metrics";
 
 interface Posted {
@@ -163,6 +164,48 @@ describe("startQA", () => {
     await vi.advanceTimersByTimeAsync(600);
     const jumps = posted().flatMap((p) => p.body.samples.filter((x) => x.k === "jump"));
     expect(jumps.length).toBeGreaterThan(0);
+    list.remove();
+  });
+
+  it("momentum stopped or turned by a finger catching it is not a jump (S18: the touchstart reaches the page a frame later)", async () => {
+    const list = document.createElement("main");
+    list.className = "list";
+    const content = document.createElement("div");
+    content.className = "list-content";
+    const row = document.createElement("div");
+    row.dataset.id = "m1";
+    content.appendChild(row);
+    list.appendChild(content);
+    document.body.appendChild(list);
+    Object.defineProperty(list, "scrollHeight", { value: 50000 });
+    Object.defineProperty(list, "clientHeight", { value: 500 });
+    Object.defineProperty(list, "scrollTop", { value: 20000 });
+    list.getBoundingClientRect = () => ({ top: 0, bottom: 500 }) as DOMRect;
+    let rowBottom = 520;
+    row.getBoundingClientRect = () => ({ top: rowBottom - 30000, bottom: rowBottom }) as DOMRect;
+    const frames = async (ds: number[]) => {
+      for (const d of ds) {
+        rowBottom += d;
+        document.dispatchEvent(new Event("scroll"));
+        await vi.advanceTimersByTimeAsync(17);
+      }
+    };
+
+    qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S18" });
+    await vi.advanceTimersByTimeAsync(50);
+    window.dispatchEvent(new Event("touchstart"));
+    window.dispatchEvent(new Event("touchmove"));
+    window.dispatchEvent(new Event("touchend"));
+    // A fast fling, caught dead by the next finger: the compositor stops the
+    // scroll at once, the touch events reach the page a frame later.
+    await frames([400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 0, 0, 0, 0]);
+    window.dispatchEvent(new Event("touchstart"));
+    window.dispatchEvent(new Event("touchmove"));
+    window.dispatchEvent(new Event("touchend"));
+    await frames([-150, -150, -150, -150, -140, -130, -120, -110, -100, -90, -80, -70, -60, -50, -40, -30]);
+    await vi.advanceTimersByTimeAsync(600);
+    const jumps = posted().flatMap((p) => p.body.samples.filter((x) => x.k === "jump"));
+    expect(jumps).toEqual([]);
     list.remove();
   });
 
@@ -548,6 +591,27 @@ describe("startQA", () => {
     const of = (k: string) => posted().flatMap((p) => p.body.samples.filter((x) => x.k === k).map((x) => x.v));
     expect(Math.max(0, ...of("gap").map(Math.abs))).toBe(0);
     expect(of("noroom")).toEqual([-32, 20]);
+  });
+
+  it("measures against the layout viewport while the app ignores a stale visualViewport (S7: iOS 27 standalone resume)", async () => {
+    const vv = Object.assign(new EventTarget(), { height: 392, offsetTop: 0, width: 402 });
+    vi.stubGlobal("visualViewport", vv);
+    Object.defineProperty(window, "innerHeight", { value: 812, configurable: true, writable: true });
+    const composer = document.createElement("div");
+    composer.dataset.composer = "";
+    document.body.appendChild(composer);
+    composer.getBoundingClientRect = () => ({ top: 753, bottom: 812, height: 59 }) as DOMRect;
+    setViewportStaleForTest(true);
+    try {
+      qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S7" });
+      await vi.advanceTimersByTimeAsync(100);
+      await qa.flush();
+      const gaps = posted().flatMap((p) => p.body.samples.filter((x) => x.k === "gap").map((x) => x.v));
+      expect(Math.max(0, ...gaps.map(Math.abs))).toBe(0);
+    } finally {
+      setViewportStaleForTest(false);
+      (window as { innerHeight: number }).innerHeight = 768;
+    }
   });
 
   it("a document pan landing mid-frame that the root follows next frame is not a scroll (S6: resume with the keyboard up)", async () => {

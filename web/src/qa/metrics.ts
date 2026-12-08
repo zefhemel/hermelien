@@ -38,6 +38,8 @@
 //   i2p       input-to-paint latency of a send (tap on the send button, or
 //             Enter in the composer): event time to the frame after it.
 
+import { visualViewportStale } from "../chat/viewport";
+
 export type SampleKind = "vv" | "gap" | "scrollY" | "jump" | "shift" | "longtask" | "frame" | "i2p" | "mv" | "dbg" | "pan" | "noroom";
 
 export interface Sample {
@@ -87,6 +89,12 @@ const MOMENTUM_WINDOW = 4;
 /** Still frames after which motion resuming is a new gesture, not momentum. */
 const REST_FRAMES = 2;
 const GAP_EPSILON_PX = 0.5;
+/**
+ * A finger touching down stops (or, flicking the other way, turns) momentum
+ * in the compositor at once, but its touchstart reaches the page up to a few
+ * frames later. A momentum verdict waits this long for such a touch.
+ */
+const CATCH_MS = 120;
 /** Input this recent (or a scroll chained to it, e.g. momentum) counts as the user scrolling. */
 const USER_INPUT_MS = 300;
 const NAV_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " ", "Enter"]);
@@ -257,8 +265,14 @@ export function startQA(opts: QAOptions): QAHandle {
   // A new touch starts a new gesture: a flick landing mid-fling (all its
   // touch events between two frames) speeds the fling up, legitimately.
   let newGesture = false;
+  /** Momentum verdicts waiting out CATCH_MS (see there). */
+  const pendingMomentum = new Set<ReturnType<typeof setTimeout>>();
+  const caught = () => {
+    for (const t of pendingMomentum) clearTimeout(t);
+    pendingMomentum.clear();
+  };
   on(window, "wheel", (() => { dragged = true; user(); }) as EventListener, { passive: true, capture: true });
-  on(window, "touchstart", (() => { touching = true; dragged = false; newGesture = true; user(); }) as EventListener, { passive: true, capture: true });
+  on(window, "touchstart", (() => { caught(); touching = true; dragged = false; newGesture = true; user(); }) as EventListener, { passive: true, capture: true });
   on(window, "touchmove", (() => { dragged = true; user(); }) as EventListener, { passive: true, capture: true });
   for (const type of ["touchend", "touchcancel"]) {
     on(window, type, (() => { touching = false; user(); }) as EventListener, { passive: true, capture: true });
@@ -360,8 +374,11 @@ export function startQA(opts: QAOptions): QAHandle {
   let wasAtBottom = false;
   let raf = 0;
 
+  // While the app ignores a stale keyboard-sized visualViewport (iOS 27
+  // standalone after a resume, S7), the visible area is the layout viewport.
+  const useVV = () => !!vv && !visualViewportStale();
   const visibleBottom = (): number => {
-    let bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+    let bottom = useVV() ? vv!.offsetTop + vv!.height : window.innerHeight;
     const vk = (navigator as Navigator & { virtualKeyboard?: VirtualKeyboardLike }).virtualKeyboard;
     if (vk?.overlaysContent && vk.boundingRect.height > 0) bottom = Math.min(bottom, vk.boundingRect.top);
     return bottom;
@@ -394,7 +411,7 @@ export function startQA(opts: QAOptions): QAHandle {
     // than the composer (iPhone landscape: visualViewport reports -32 or a
     // few px). Nothing can sit on the keyboard then; the app keeps typing
     // working blind and must recover when the room comes back (S12).
-    const room = vv ? vv.height : window.innerHeight;
+    const room = useVV() ? vv!.height : window.innerHeight;
     if (room < rect.height) {
       if (lastNoRoom !== round(room)) {
         lastNoRoom = round(room);
@@ -519,9 +536,22 @@ export function startQA(opts: QAOptions): QAHandle {
           const reversed = w * lastWindow < 0 && Math.abs(w) > 40;
           // A fling running into the top or bottom edge stops there.
           const atEdge = list.scrollTop <= 1 || list.scrollHeight - list.scrollTop - list.clientHeight <= 1;
-          const stopped = !atEdge && Math.abs(lastWindow) > 300 && Math.abs(w) < Math.abs(lastWindow) * 0.25;
-          if (faster || reversed || stopped) {
-            record("jump", round(w - lastWindow), { momentum: faster ? "skip" : reversed ? "reverse" : "stop" });
+          const halted = !atEdge && Math.abs(lastWindow) > 300 && Math.abs(w) < Math.abs(lastWindow) * 0.25;
+          if (faster || reversed || halted) {
+            const v = round(w - lastWindow);
+            const momentum = faster ? "skip" : reversed ? "reverse" : "stop";
+            // A slowdown or turn may be a finger catching the fling: unless a
+            // touch follows, it is a jump. Speeding up without a touch is one
+            // either way.
+            if (faster) {
+              record("jump", v, { momentum });
+            } else {
+              const timer = setTimeout(() => {
+                pendingMomentum.delete(timer);
+                if (!stopped) record("jump", v, { momentum });
+              }, CATCH_MS);
+              pendingMomentum.add(timer);
+            }
           }
         }
         lastWindow = w;
@@ -640,6 +670,7 @@ export function startQA(opts: QAOptions): QAHandle {
     flush,
     stop() {
       stopped = true;
+      caught();
       for (const c of cleanups.splice(0)) c();
       if (window.__qa === api) delete window.__qa;
     },

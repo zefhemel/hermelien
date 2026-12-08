@@ -286,7 +286,10 @@ function recordHeight(s: ListState, id: string, h: number): void {
     if (s.calib.observe(calibrationKey(m), rawEstimate(s, m), h)) s.v.estimatesChanged();
   }
   s.heights.set(id, h);
-  if (i !== undefined) s.v.setMeasured(i, h);
+  // A reply streaming in grows at its end: if the user has scrolled up into
+  // it, its top (what they are reading) stays put (S11).
+  const growing = !!m && (m.state === "streaming" || id.startsWith(TYPING_ID_PREFIX));
+  if (i !== undefined) s.v.setMeasured(i, h, { grewAtEnd: growing });
 }
 
 /** Horizontal and vertical padding of the scroller, which is outside the virtualizer's coordinates. */
@@ -416,10 +419,13 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
     c.style.transform = st.dev ? `translate3d(0, ${-st.dev}px, 0)` : "";
   }, []);
 
-  /** A touch drag or its momentum is in flight. */
+  /**
+   * A touch drag or its momentum is in flight: the user's scroll events are
+   * still arriving (lastScrollAt is only set for those, and at touchend).
+   */
   const touchScrolling = useCallback(() => {
     const st = stateRef.current;
-    return !!st && (st.touching || (st.dev !== 0 && now() - st.lastScrollAt < SCROLL_REST_MS));
+    return !!st && (st.touching || now() - st.lastScrollAt < SCROLL_REST_MS);
   }, []);
 
   const stopFollow = useCallback((snapToTarget: boolean) => {
@@ -451,7 +457,10 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
     const dt = f.last ? Math.min(64, t - f.last) : 1000 / 60;
     f.last = t;
     let next = cur + (target - cur) * (1 - Math.exp(-dt / FOLLOW_TAU_MS));
-    if (Math.abs(target - next) < 0.75) next = target;
+    // WebKit keeps scrollTop in whole px: a step under 1 px is truncated
+    // away and the ease never arrives (S5: it stalled 2-4 px short of the
+    // bottom). Land on the target instead.
+    if (Math.abs(target - next) < 0.75 || Math.abs(next - cur) < 1) next = target;
     el.scrollTop = next;
     if (next === target || Math.abs(el.scrollTop - target) < 0.75) {
       f.active = false;
@@ -477,6 +486,14 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
         return;
       }
       const f = follow.current;
+      // The user's finger (or its momentum, or a scrollbar drag) is moving
+      // the list while it is still pinned: following the bottom now would
+      // fight their scroll and swallow it (S11). Their scroll decides whether
+      // the list stays pinned; once it rests, the list catches up.
+      if (mode !== "snap" && st.v.stickToBottom && (touchScrolling() || st.pointerDown)) {
+        stopFollow(false);
+        return;
+      }
       const top = st.v.scrollTopToRestore();
       if (st.v.stickToBottom && st.dev === 0 && (mode === "smooth" || (mode === "auto" && f.active)) && !reducedMotion()) {
         const delta = top - el.scrollTop;
@@ -496,6 +513,8 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
         if (Math.abs(delta) >= 0.5) {
           st.dev += delta;
           applyDev();
+          // Fold it in once the scroll comes to rest.
+          (el as HTMLElement & { __settle?: () => void }).__settle?.();
         }
         return;
       }
@@ -683,7 +702,11 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
       // Re-wrapped rows can leave the anchor out of view (a rotation): anchor
       // on the row now at the bottom, which stays where it is.
       if (viewportChanged || rewrapping) st.v.keepAnchorInView();
-      restore(viewportChanged || rewrapping ? "snap" : lastGrew ? "smooth" : "auto");
+      // Mid-fling (the keyboard's late viewport resize after a flick closed
+      // it) a scrollTop write is overwritten by the momentum on the next
+      // frame: absorb the change as a deviation instead ("auto").
+      const snap = (viewportChanged || rewrapping) && !touchScrolling();
+      restore(snap ? "snap" : lastGrew ? "smooth" : "auto");
       persist();
     });
     observer.current = ro;
@@ -698,6 +721,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
       st0.restTimer = setTimeout(() => {
         if (st0.touching) return;
         if (st0.dev !== 0) restore("snap"); // fold the deviation into scrollTop
+        else if (st0.v.stickToBottom) restore("smooth"); // catch up with growth held back while scrolling
       }, SCROLL_REST_MS);
     };
     // Any user input takes over from the follow, and marks the scroll events
@@ -757,7 +781,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
       st0.measureTimer = undefined;
       stopFollow(false);
     };
-  }, [restore, stopFollow, onWidth, persist]);
+  }, [restore, stopFollow, onWidth, persist, touchScrolling]);
 
   // After every render: observe and measure new rows, unobserve gone ones,
   // then restore scroll before the browser paints.
@@ -800,8 +824,16 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
   // New content while scrolled away: flag it on the jump button.
   const lastId = base[base.length - 1]?.id;
   useLayoutEffect(() => {
-    if (away && lastId) setUnread(true);
+    if (away && lastId && !s.v.stickToBottom) setUnread(true);
   }, [lastId]);
+  // Pinned again without a user scroll (sending from scrolled up, S5): the
+  // list is on its way to the bottom, so "jump to latest" goes.
+  useLayoutEffect(() => {
+    if (s.v.stickToBottom && (away || unread)) {
+      setAway(false);
+      setUnread(false);
+    }
+  });
 
   const onScroll = () => {
     const el = scroller.current;
@@ -813,7 +845,16 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
     // rotation) and the browser clamped scrollTop before the ResizeObserver
     // ran: that is layout even with a finger down, and must not unpin.
     if (s.clientH !== 0 && el.clientHeight !== s.clientH) {
-      restore("snap");
+      if (touchScrolling()) {
+        // Mid-fling (the keyboard's late resize after a flick closed it):
+        // this is still the user's momentum, and its later events must stay
+        // theirs. A scrollTop write now would be overwritten by it.
+        s.userUntil = Math.max(s.userUntil, t + MOMENTUM_GAP_MS);
+        s.lastScrollAt = t;
+        restore("auto");
+      } else {
+        restore("snap");
+      }
       return;
     }
     if (!(s.touching || s.pointerDown || t < s.userUntil)) {
@@ -828,7 +869,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
     s.lastScrollAt = t;
     s.v.onScroll(el.scrollTop + s.dev);
     markPinned(el, s);
-    if (s.dev !== 0) (el as HTMLElement & { __settle?: () => void }).__settle?.();
+    if (s.dev !== 0 || s.v.stickToBottom) (el as HTMLElement & { __settle?: () => void }).__settle?.();
     if (!sameRange(s.v.range(), s.rendered)) rerender();
     const isAway = !s.v.isAtBottom(AWAY_PX);
     if (isAway !== away) {

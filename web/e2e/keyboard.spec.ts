@@ -3,8 +3,10 @@
 // (a stand-in for the software keyboard, which Playwright cannot show; the iOS
 // Simulator QA in qa/ios covers the real keyboard).
 
+import path from "node:path";
 import type { Page } from "@playwright/test";
-import { composer, expect, sendButton, test, waitOnline } from "./fixtures";
+import { composer, expect, paceLive, sendButton, test, waitOnline } from "./fixtures";
+import { FIXTURES } from "./server";
 
 async function composerGap(page: Page): Promise<number> {
   return page.evaluate(() => {
@@ -125,6 +127,67 @@ test.describe("keyboard close", () => {
     expect(off).toBeLessThanOrEqual(1);
     await expect(page.locator('[data-id="seed:199"]')).toBeInViewport();
     await expect(page.locator(".jump.is-visible")).toHaveCount(0);
+  });
+
+  // S20 (Safari): a flick dismisses the keyboard, and iOS resizes the visual
+  // viewport late, while the finger or its momentum is still scrolling. A
+  // scrollTop write then is overwritten by the scroll on the next frame, so
+  // the list shows one frame 300 px off. The resize must be absorbed as a
+  // deviation and folded into scrollTop once the scroll comes to rest.
+  // (Headless WebKit cannot hold momentum timing, so a finger stays down.)
+  test("a viewport resize while the user scrolls does not write scrollTop", async ({ page }) => {
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: size.width, height: size.height - 330 });
+    await page.goto("/?qa=1");
+    await waitOnline(page);
+    await expect(page.locator('[data-id="seed:199"]')).toBeInViewport({ timeout: 30_000 });
+    await page.evaluate(() => {
+      const list = document.querySelector<HTMLElement>("main.list")!;
+      list.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+      list.scrollTop = list.scrollHeight / 2;
+    });
+    await page.waitForTimeout(1500);
+    await page.evaluate(() => {
+      const list = document.querySelector<HTMLElement>("main.list")!;
+      const desc = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
+      const w = window as unknown as { __appWrites: number[]; __mine: boolean; __done: Promise<void> };
+      w.__appWrites = [];
+      w.__mine = false;
+      Object.defineProperty(list, "scrollTop", {
+        configurable: true,
+        get() {
+          return desc.get!.call(this);
+        },
+        set(v: number) {
+          if (!w.__mine) w.__appWrites.push(performance.now());
+          desc.set!.call(this, v);
+        },
+      });
+      list.dispatchEvent(new Event("touchstart"));
+      w.__done = (async () => {
+        for (let i = 0; i < 30; i++) {
+          w.__mine = true;
+          list.scrollTop = list.scrollTop - 12;
+          w.__mine = false;
+          await new Promise((r) => setTimeout(r, 16));
+        }
+      })();
+    });
+    await page.waitForTimeout(250);
+    await page.setViewportSize(size);
+    const res = await page.evaluate(async () => {
+      const w = window as unknown as { __appWrites: number[]; __done: Promise<void> };
+      await w.__done;
+      const during = w.__appWrites.length;
+      document.querySelector<HTMLElement>("main.list")!.dispatchEvent(new Event("touchend"));
+      await new Promise((r) => setTimeout(r, 800));
+      const content = document.querySelector<HTMLElement>("main.list .list-content");
+      return { during, after: w.__appWrites.length - during, transform: content?.style.transform ?? "" };
+    });
+    expect(res.during).toBe(0);
+    // At rest, the deviation is folded into scrollTop.
+    expect(res.after).toBeGreaterThan(0);
+    expect(res.transform).toBe("");
   });
 });
 
@@ -267,5 +330,100 @@ test.describe("rotation", () => {
     const gaps = writes.slice(1).map((t, i) => Math.round(t - writes[i]));
     expect(Math.min(...gaps)).toBeGreaterThanOrEqual(50);
     await page.setViewportSize(size);
+  });
+});
+
+test.describe("streaming", () => {
+  test.use({ serverOptions: { recordings: [path.join(FIXTURES, "long20k.jsonl")], seed: 200 } });
+
+  /** A finger drag on the list: touchstart, small scroll steps, touchend. */
+  async function drag(page: Page, dy: number) {
+    await page.evaluate(async (dy) => {
+      const list = document.querySelector<HTMLElement>("main.list")!;
+      list.dispatchEvent(new Event("touchstart"));
+      const steps = Math.ceil(Math.abs(dy) / 12);
+      for (let i = 0; i < steps; i++) {
+        list.dispatchEvent(new Event("touchmove"));
+        list.scrollTop += Math.sign(dy) * 12;
+        await new Promise((r) => setTimeout(r, 16));
+      }
+      list.dispatchEvent(new Event("touchend"));
+    }, dy);
+  }
+
+  // S11: the user scrolls up while a long reply streams in at the bottom.
+  // The rows they scrolled to stay where they are (the list neither follows
+  // the reply nor creeps toward newer text as it grows), and "jump to
+  // latest" shows.
+  test("scrolling up while a reply streams holds the view", async ({ page }) => {
+    await paceLive(page);
+    await page.goto("/?qa=1");
+    await waitOnline(page);
+    await expect(page.locator('[data-id="seed:199"]')).toBeInViewport({ timeout: 30_000 });
+    await page.waitForTimeout(500);
+    await composer(page).fill("Write about otters");
+    await sendButton(page).tap();
+    const reply = page.locator(".bubble-agent", { hasText: "Otters" });
+    await expect(reply).toHaveClass(/is-streaming/);
+    await page.waitForTimeout(800);
+    await drag(page, -360);
+    await page.waitForTimeout(400);
+    const top = () => reply.evaluate((el) => el.getBoundingClientRect().top);
+    const before = await top();
+    await page.waitForTimeout(1000);
+    await expect(reply).toHaveClass(/is-streaming/);
+    expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
+    await expect(page.locator(".jump.is-visible")).toHaveCount(1);
+  });
+
+  // S10: at the bottom, the list follows a streaming reply, also after a
+  // tap on the list (a touch without a scroll must not unpin it).
+  test("a reply streaming at the bottom is followed, also after a tap", async ({ page }) => {
+    await paceLive(page);
+    await page.goto("/?qa=1");
+    await waitOnline(page);
+    await expect(page.locator('[data-id="seed:199"]')).toBeInViewport({ timeout: 30_000 });
+    await page.waitForTimeout(500);
+    await composer(page).fill("Write about otters");
+    await sendButton(page).tap();
+    const reply = page.locator(".bubble-agent", { hasText: "Otters" });
+    await expect(reply).toHaveClass(/is-streaming/);
+    await drag(page, 0);
+    await page.waitForTimeout(500);
+    await expect(reply).toHaveClass(/is-streaming/);
+    await expect(page.locator("main.list")).toHaveAttribute("data-pinned", "1");
+    await expect(page.locator(".jump.is-visible")).toHaveCount(0);
+    await expect(reply).toHaveClass(/is-complete/, { timeout: 45_000 });
+    await page.waitForTimeout(800);
+    const off = await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>("main.list")!;
+      return Math.round(el.scrollHeight - el.clientHeight - el.scrollTop);
+    });
+    expect(off).toBeLessThanOrEqual(1);
+  });
+
+  // S5: sending from a scrolled-up position brings the list to the bottom,
+  // and "jump to latest" (with its unread dot) goes away.
+  test("sending while scrolled up hides jump to latest", async ({ page }) => {
+    await page.goto("/?qa=1");
+    await waitOnline(page);
+    await expect(page.locator('[data-id="seed:199"]')).toBeInViewport({ timeout: 30_000 });
+    await page.waitForTimeout(500);
+    await drag(page, -1200);
+    await expect(page.locator(".jump.is-visible")).toHaveCount(1);
+    await composer(page).fill("hello");
+    await sendButton(page).tap();
+    await expect(page.locator(".bubble-user", { hasText: /^hello$/ })).toHaveCount(1);
+    // Eases to the bottom (slowly when the machine is loaded and frames are long).
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const el = document.querySelector<HTMLElement>("main.list")!;
+          return Math.round(el.scrollHeight - el.clientHeight - el.scrollTop);
+        }),
+      )
+      .toBeLessThanOrEqual(1);
+    await expect(page.locator(".jump.is-visible")).toHaveCount(0);
+    await expect(page.locator(".jump.has-unread")).toHaveCount(0);
   });
 });

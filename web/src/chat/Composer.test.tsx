@@ -150,6 +150,46 @@ describe("Composer", () => {
     expect(submits).not.toHaveBeenCalled();
   });
 
+  describe("backgrounding (S6/S7: iOS 27 Safari restores the keyboard with a viewport 100 px too tall)", () => {
+    function setVisibility(state: "hidden" | "visible") {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    }
+
+    afterEach(() => {
+      delete (document as { visibilityState?: string }).visibilityState;
+    });
+
+    it("blurs the field when the page is hidden with the software keyboard open", () => {
+      mockPointer(true);
+      setKeyboardHeightForTest(300);
+      const ta = mount();
+      ta.focus();
+      setVisibility("hidden");
+      expect(document.activeElement).not.toBe(ta);
+      setVisibility("visible");
+      expect(document.activeElement).not.toBe(ta);
+    });
+
+    it("blurs on a touch device even if the keyboard height is not known yet", () => {
+      mockPointer(true);
+      const ta = mount();
+      ta.focus();
+      setVisibility("hidden");
+      expect(document.activeElement).not.toBe(ta);
+    });
+
+    it("keeps focus on desktop, where switching tabs should not lose the caret", () => {
+      mockPointer(false);
+      const ta = mount();
+      ta.focus();
+      setVisibility("hidden");
+      expect(document.activeElement).toBe(ta);
+    });
+  });
+
   it("send button is never disabled", () => {
     mount();
     expect(host.querySelector<HTMLButtonElement>("button.send")!.disabled).toBe(false);

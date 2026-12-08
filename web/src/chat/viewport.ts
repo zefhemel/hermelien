@@ -13,6 +13,13 @@
 /** Frames without a visualViewport change before the per-frame check stops. */
 const SETTLE_FRAMES = 30;
 
+/**
+ * Below this visible height the floating header would sit on the composer
+ * (iPhone landscape with the keyboard open, S12): the root is marked
+ * `data-cramped` and the header steps aside.
+ */
+export const CRAMPED_PX = 240;
+
 /** Below this height the "keyboard" is a toolbar or rounding noise. */
 export const KEYBOARD_MIN_PX = 40;
 
@@ -42,8 +49,25 @@ export function computeViewportVars(
 
 const round2 = (x: number) => Math.round(x * 100) / 100;
 
+function editableFocused(): boolean {
+  const el = document.activeElement as HTMLElement | null;
+  if (!el) return false;
+  return el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.isContentEditable;
+}
+
 let kbHeight = 0;
 let vkHeight = 0;
+let vvStale = false;
+
+/** Whether the app is ignoring a stale keyboard-sized visualViewport (see installViewport). */
+export function visualViewportStale(): boolean {
+  return vvStale;
+}
+
+/** Tests only. */
+export function setViewportStaleForTest(stale: boolean): void {
+  vvStale = stale;
+}
 
 /** Current software keyboard height in CSS px (0 when closed). */
 export function keyboardHeight(): number {
@@ -83,17 +107,30 @@ export function installViewport(root: HTMLElement): () => void {
 
   const layoutHeight = () => document.documentElement.clientHeight || window.innerHeight;
 
+  // iOS 27 standalone: when the keyboard closes while the app is in the
+  // background (the composer blurs on hide), visualViewport keeps reporting
+  // the keyboard-open height after resume (392 of 812) with no keyboard drawn
+  // and never corrects itself, so the composer sat mid-screen (S7). An iOS
+  // software keyboard only shows for a focused editable element, so until
+  // something is focused again after a resume, a short viewport is stale.
+  let resumed = false;
+
   const apply = () => {
     if (!active) return;
-    const v = vv
+    const stale = !!vv && resumed && !editableFocused() && ((vv as { scale?: number }).scale ?? 1) === 1;
+    vvStale = stale;
+    const v = vv && !stale
       ? computeViewportVars(vv, layoutHeight())
-      : { vvh: window.innerHeight, top: 0, keyboard: 0 };
+      : { vvh: vv ? layoutHeight() : window.innerHeight, top: 0, keyboard: 0 };
     kbHeight = v.keyboard;
     const s = root.style;
     const vvh = `${v.vvh}px`;
     const top = `${v.top}px`;
     if (s.getPropertyValue("--vvh") !== vvh) s.setProperty("--vvh", vvh);
     if (s.getPropertyValue("--vv-top") !== top) s.setProperty("--vv-top", top);
+    const cramped = v.vvh < CRAMPED_PX;
+    if (cramped && root.dataset.cramped !== "1") root.dataset.cramped = "1";
+    else if (!cramped && root.dataset.cramped !== undefined) delete root.dataset.cramped;
     const open = keyboardOpen();
     if (open && root.dataset.kb !== "open") root.dataset.kb = "open";
     else if (!open && root.dataset.kb !== undefined) delete root.dataset.kb;
@@ -126,6 +163,18 @@ export function installViewport(root: HTMLElement): () => void {
     if (!raf) raf = requestAnimationFrame(tick);
   };
 
+  const onFocusIn = () => {
+    resumed = false;
+    watch();
+  };
+
+  const onVisibility = () => {
+    if (document.visibilityState !== "visible") return;
+    resumed = true;
+    apply();
+    watch();
+  };
+
   const onResize = () => {
     apply();
     watch();
@@ -154,8 +203,9 @@ export function installViewport(root: HTMLElement): () => void {
   if (vv) {
     vv.addEventListener("resize", onResize);
     vv.addEventListener("scroll", onScroll);
-    document.addEventListener("focusin", watch);
+    document.addEventListener("focusin", onFocusIn);
     document.addEventListener("focusout", watch);
+    document.addEventListener("visibilitychange", onVisibility);
   } else {
     window.addEventListener("resize", apply);
   }
@@ -166,8 +216,9 @@ export function installViewport(root: HTMLElement): () => void {
     active = false;
     if (raf) cancelAnimationFrame(raf);
     vv?.removeEventListener("resize", onResize);
-    document.removeEventListener("focusin", watch);
+    document.removeEventListener("focusin", onFocusIn);
     document.removeEventListener("focusout", watch);
+    document.removeEventListener("visibilitychange", onVisibility);
     vv?.removeEventListener("scroll", onScroll);
     if (!vv) window.removeEventListener("resize", apply);
     window.removeEventListener("scroll", onScroll);

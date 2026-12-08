@@ -42,6 +42,25 @@ describe("installViewport", () => {
     vi.unstubAllGlobals();
   });
 
+  it("marks the root cramped when the visible area has no room for the header (S12: landscape with the keyboard)", () => {
+    const vv = new FakeVV();
+    vi.stubGlobal("visualViewport", vv);
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: 402 });
+    vv.height = 402;
+    const root = document.createElement("div");
+    const off = installViewport(root);
+    expect(root.dataset.cramped).toBeUndefined();
+    vv.height = 120;
+    vv.dispatchEvent(new Event("resize"));
+    expect(root.dataset.cramped).toBe("1");
+    vv.height = 402;
+    vv.dispatchEvent(new Event("resize"));
+    expect(root.dataset.cramped).toBeUndefined();
+    off();
+  });
+
   it("sets --vvh and --vv-top in the frame of the resize and tracks the keyboard", async () => {
     const vv = new FakeVV();
     vi.stubGlobal("visualViewport", vv);
@@ -111,5 +130,67 @@ describe("installViewport", () => {
     expect(frames.length).toBe(0);
     off();
     root.remove();
+  });
+  describe("resume (S7: iOS 27 standalone keeps the keyboard-open viewport after the keyboard closed in the background)", () => {
+    function setVisibility(state: "hidden" | "visible") {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+
+    afterEach(() => {
+      delete (document as { visibilityState?: string }).visibilityState;
+    });
+
+    function setup() {
+      const vv = new FakeVV();
+      vi.stubGlobal("visualViewport", vv);
+      vi.stubGlobal("requestAnimationFrame", () => 1);
+      vi.stubGlobal("cancelAnimationFrame", () => {});
+      Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: 812 });
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const field = document.createElement("textarea");
+      root.appendChild(field);
+      const off = installViewport(root);
+      return { vv, root, field, off };
+    }
+
+    it("ignores a keyboard-sized viewport on resume while nothing editable is focused", () => {
+      const { vv, root, field, off } = setup();
+      field.focus();
+      vv.height = 416;
+      vv.dispatchEvent(new Event("resize"));
+      expect(root.dataset.kb).toBe("open");
+
+      setVisibility("hidden");
+      field.blur(); // the keyboard is closed while the app is in the background
+      setVisibility("visible");
+      vv.height = 392; // stale: no keyboard is drawn
+      vv.dispatchEvent(new Event("resize"));
+      expect(root.style.getPropertyValue("--vvh")).toBe("812px");
+      expect(root.dataset.kb).toBeUndefined();
+      expect(keyboardHeight()).toBe(0);
+
+      // Tapping the composer brings the real keyboard back.
+      field.focus();
+      vv.height = 416;
+      vv.dispatchEvent(new Event("resize"));
+      expect(root.style.getPropertyValue("--vvh")).toBe("416px");
+      expect(root.dataset.kb).toBe("open");
+      off();
+      root.remove();
+    });
+
+    it("still follows the keyboard on resume when the field kept focus (desktop, hardware keyboard)", () => {
+      const { vv, root, field, off } = setup();
+      field.focus();
+      setVisibility("hidden");
+      setVisibility("visible");
+      vv.height = 416;
+      vv.dispatchEvent(new Event("resize"));
+      expect(root.style.getPropertyValue("--vvh")).toBe("416px");
+      off();
+      root.remove();
+    });
   });
 });
