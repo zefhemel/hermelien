@@ -23,8 +23,8 @@ import {
   type DB,
 } from "./store/db";
 import { offlineConn } from "./sync/actions";
-import { CACHED_MESSAGES, connect, type Connection } from "./sync/connection";
-import { consumeRestoredDraft, importWithRecovery, setUpdateHooks, startUpdates } from "./update";
+import { CACHED_MESSAGES, createConnection, type Connection } from "./sync/connection";
+import { checkForUpdates, consumeRestoredDraft, importWithRecovery, setUpdateHooks, startUpdates } from "./update";
 
 let qaStarted: Promise<void> | null = null;
 
@@ -195,7 +195,13 @@ async function boot(): Promise<void> {
   }
   // Without IndexedDB too: the connection then keeps its cursor and outbox in
   // memory. A socket that never opens: down, or 401 without a session? Ask.
-  conn = connect({ url: wsURL(), db, onRejected: () => void fetchSession() });
+  // Back after a drop: a deploy may have happened meanwhile.
+  conn = createConnection({
+    url: wsURL(),
+    db,
+    onRejected: () => void fetchSession(),
+    onReconnect: () => checkForUpdates("reconnect"),
+  });
 
   // The server wants a login: stop reconnecting (the login form reloads the app).
   effect(() => {

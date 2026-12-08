@@ -17,7 +17,7 @@ import {
 import { MAX_SEND_BYTES } from "../protocol";
 import { errorCopy } from "../chat/copy";
 import { answerPrompt, queueAction, taskAction } from "./actions";
-import { connect, type Connection } from "./connection";
+import { createConnection, type Connection } from "./connection";
 
 /** The copy the user would see for a failed request. */
 const copyOf = (r: Promise<unknown>) =>
@@ -94,7 +94,7 @@ afterEach(() => {
 });
 
 function start() {
-  conn = connect({
+  conn = createConnection({
     url: "ws://test/ws",
     db,
     WebSocket: MockSocket as unknown as typeof WebSocket,
@@ -302,7 +302,7 @@ describe("connection", () => {
 describe("connection rejections", () => {
   it("reports a socket that closes without opening (e.g. 401), not a dropped one", async () => {
     let rejected = 0;
-    conn = connect({
+    conn = createConnection({
       url: "ws://test/ws",
       db,
       WebSocket: MockSocket as unknown as typeof WebSocket,
@@ -316,6 +316,31 @@ describe("connection rejections", () => {
     last().serverOpen();
     last().serverDrop(); // an open socket dropping is just offline
     expect(rejected).toBe(1);
+  });
+
+  it("calls onReconnect when a socket opens again, not on the first open; phases follow", async () => {
+    let reconnects = 0;
+    const c = createConnection({
+      url: "ws://test/ws",
+      db,
+      WebSocket: MockSocket as unknown as typeof WebSocket,
+      minDelayMs: 1,
+      maxDelayMs: 4,
+      onReconnect: () => reconnects++,
+    });
+    conn = c;
+    expect(c.phase).toBe("connecting");
+    last().serverOpen();
+    expect(c.phase).toBe("open");
+    expect(reconnects).toBe(0);
+    last().serverDrop();
+    expect(c.phase).toBe("backoff");
+    await until(() => MockSocket.instances.length === 2, "retry");
+    expect(c.phase).toBe("connecting");
+    last().serverOpen();
+    expect(reconnects).toBe(1);
+    c.close();
+    expect(c.phase).toBe("closed");
   });
 });
 
@@ -581,7 +606,7 @@ describe("connection robustness", () => {
   });
 
   it("wake pings an open socket and replaces it when no answer comes", async () => {
-    conn = connect({
+    conn = createConnection({
       url: "ws://test/ws",
       db,
       WebSocket: MockSocket as unknown as typeof WebSocket,
@@ -609,7 +634,7 @@ describe("connection robustness", () => {
   });
 
   it("works without IndexedDB: connects, sends, applies acks and events in memory", async () => {
-    conn = connect({
+    conn = createConnection({
       url: "ws://test/ws",
       db: null,
       WebSocket: MockSocket as unknown as typeof WebSocket,
@@ -664,7 +689,7 @@ describe("IndexedDB and memory agree", () => {
     const at = () => new Date(clock).toISOString();
     try {
       step();
-      const c = connect({ url: "ws://test/ws", db: withDB ? db : null, WebSocket: MockSocket as unknown as typeof WebSocket, minDelayMs: 1, maxDelayMs: 4 });
+      const c = createConnection({ url: "ws://test/ws", db: withDB ? db : null, WebSocket: MockSocket as unknown as typeof WebSocket, minDelayMs: 1, maxDelayMs: 4 });
       conn = c;
       const m1 = c.send("default", "one");
       step();

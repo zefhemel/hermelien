@@ -7,19 +7,21 @@
 // arrival order. Without IndexedDB (some private modes) the cursor and the
 // outbox live in memory instead, for as long as the page is open.
 //
-// A socket can die without closing (a phone tab suspended in the background
-// keeps a dead one). On wake (visible again, back online) and every so often
-// while visible, an open socket is pinged; one that stays silent is replaced.
+// Each attempt gets its own SyncSocket (sync/socket.ts), which owns the
+// per-socket state. A socket can die without closing (a phone tab suspended in
+// the background keeps a dead one). On wake (visible again, back online) and
+// every so often while visible, an open socket is pinged; one that stays
+// silent is replaced.
 
 import type {
   AckFrame,
   AnswerFrame,
   AnswerResult,
-  ClientFrame,
   Event,
   Message,
   Prompt,
   QueueResult,
+  SendFrame,
   ServerFrame,
   Snapshot,
   Task,
@@ -60,8 +62,8 @@ import {
   upsertTask,
   type ConnectionState,
 } from "../store/chat";
-import { checkForUpdates } from "../update";
 import { newClientId, SyncError } from "./actions";
+import { SyncSocket } from "./socket";
 
 export interface ConnectOptions {
   url: string;
@@ -78,6 +80,8 @@ export interface ConnectOptions {
    * The app asks /api/session which one it was.
    */
   onRejected?: () => void;
+  /** The socket opened again after having been open before (the app checks for an update). */
+  onReconnect?: () => void;
   /** How long a pinged socket may stay silent before it is replaced. */
   pongTimeoutMs?: number;
   /** While visible, an open socket silent for this long is pinged. */
@@ -201,16 +205,24 @@ export interface Connection {
   /** Reconnects now if not connected (e.g. the app became visible). */
   wake(): void;
   close(): void;
+  /** What the user sees (online / connecting / offline). */
   readonly state: ConnectionState;
+  readonly phase: ConnectionPhase;
 }
 
-const OPEN = 1;
+/**
+ * Where the connection is: a socket opening, a socket open, waiting to retry
+ * with no socket, or closed for good.
+ */
+export type ConnectionPhase = "connecting" | "open" | "backoff" | "closed";
 
 /** How long an answer or task action may wait for its ack. */
 export const REQUEST_TIMEOUT_MS = 30_000;
 
+type RequestFrame = AnswerFrame | TaskActionFrame | QueueActionFrame;
+
 interface PendingRequest {
-  frame: AnswerFrame | TaskActionFrame | QueueActionFrame;
+  frame: RequestFrame;
   resolve: (result: AckFrame["result"]) => void;
   reject: (e: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -219,7 +231,14 @@ interface PendingRequest {
 /** How many cached messages a chat holds in memory (the IndexedDB purge keeps 2000). */
 export const CACHED_MESSAGES = 2000;
 
-export function connect(opts: ConnectOptions): Connection {
+const sendFrame = (o: { clientId: string; agentId: string; text: string }): SendFrame => ({
+  t: "send",
+  clientId: o.clientId,
+  agentId: o.agentId,
+  text: o.text,
+});
+
+export function createConnection(opts: ConnectOptions): Connection {
   const { url } = opts;
   const store = opts.db
     ? idbStore(opts.db)
@@ -230,19 +249,14 @@ export function connect(opts: ConnectOptions): Connection {
   const pongTimeout = opts.pongTimeoutMs ?? 5_000;
   const heartbeat = opts.heartbeatMs ?? 25_000;
 
-  let ws: WebSocket | null = null;
+  let phase: ConnectionPhase = "connecting";
+  /** The current socket; null while backing off (or closed). */
+  let socket: SyncSocket | null = null;
   let attempts = 0;
   let everOpened = false;
-  let closed = false;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
-  /** The socket the hello went out on: sends wait for it (the flush after it sends them otherwise). */
-  let helloed: WebSocket | null = null;
-  /** Set while a ping waits for its pong. */
-  let pongTimer: ReturnType<typeof setTimeout> | undefined;
   const now = () => Date.now();
   let lastHeard = now();
-  /** clientIds already sent on the current socket (send and flush never double up). */
-  let sentOnSocket = new Set<string>();
   /** Answers and task actions waiting for their ack, by clientId. */
   const pending = new Map<string, PendingRequest>();
   const settle = (clientId: string): PendingRequest | undefined => {
@@ -267,104 +281,77 @@ export function connect(opts: ConnectOptions): Connection {
     connectionState.value = s;
   };
 
-  const isOpen = (s: WebSocket | null): s is WebSocket => !!s && s.readyState === OPEN;
-
-  const sendFrame = (s: WebSocket, f: ClientFrame): boolean => {
-    try {
-      s.send(JSON.stringify(f));
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
   const open = () => {
-    if (closed) return;
+    if (phase === "closed") return;
     clearTimeout(retryTimer);
     retryTimer = undefined;
     if (!everOpened || attempts === 0) setState("connecting");
-    let s: WebSocket;
+    let s: SyncSocket;
     try {
-      s = new WS(url);
+      s = new SyncSocket(WS, url, {
+        onOpen: () => {
+          phase = "open";
+          const reconnected = everOpened;
+          attempts = 0;
+          everOpened = true;
+          setState("online");
+          if (reconnected) opts.onReconnect?.();
+          enqueue(async () => {
+            if (!s.open) return;
+            const cursor = await store.getCursor();
+            const outbox = await store.getOutbox();
+            // Then answers and stops the old socket may not have delivered
+            // (steers were given up when it closed). Ones already sent here are skipped.
+            s.hello(cursor, [...outbox.map(sendFrame), ...[...pending.values()].map((p) => p.frame)]);
+          });
+        },
+        onMessage: (data) => {
+          lastHeard = now();
+          receive(data);
+        },
+        onClose: (opened) => {
+          socket = null;
+          setState("offline");
+          giveUpSteers();
+          scheduleRetry();
+          if (!opened) opts.onRejected?.();
+        },
+        onSilent: () => {
+          setState("offline");
+          attempts = 0;
+          dropSocket();
+        },
+      });
     } catch {
       scheduleRetry();
       return;
     }
-    ws = s;
-    sentOnSocket = new Set();
-    const sent = sentOnSocket;
-    clearTimeout(pongTimer);
-    pongTimer = undefined;
+    socket = s;
+    phase = "connecting";
+  };
 
-    let opened = false;
-    s.onopen = () => {
-      if (ws !== s) return;
-      opened = true;
-      const reconnected = everOpened;
-      attempts = 0;
-      everOpened = true;
-      setState("online");
-      if (reconnected) checkForUpdates("reconnect");
-      enqueue(async () => {
-        if (ws !== s || !isOpen(s)) return;
-        sendFrame(s, { t: "hello", cursor: await store.getCursor() });
-        helloed = s;
-        for (const item of await store.getOutbox()) {
-          if (ws !== s || !isOpen(s)) return;
-          if (sent.has(item.clientId)) continue;
-          if (sendFrame(s, { t: "send", clientId: item.clientId, agentId: item.agentId, text: item.text })) {
-            sent.add(item.clientId);
-          }
-        }
-        // Answers and stops the old socket may not have delivered (steers
-        // were given up when it closed). Ones already sent here are skipped.
-        for (const p of pending.values()) {
-          if (ws !== s || !isOpen(s)) return;
-          if (sent.has(p.frame.clientId)) continue;
-          if (sendFrame(s, p.frame)) sent.add(p.frame.clientId);
-        }
-      });
-    };
-    s.onmessage = (ev: MessageEvent) => {
-      if (ws !== s) return;
-      // Anything heard means the socket is alive.
-      lastHeard = now();
-      clearTimeout(pongTimer);
-      pongTimer = undefined;
-      let raw: unknown;
-      try {
-        raw = JSON.parse(String(ev.data));
-      } catch {
-        return;
-      }
-      const f = parseServerFrame(raw);
-      if (!f) return;
-      if (f.t === "live") {
-        // Not journaled: apply straight away, no DB round trip per token.
-        applyLive(f);
-        opts.onFrame?.(f);
-        return;
-      }
-      enqueue(() => handle(f));
-    };
-    s.onerror = () => {
-      // onclose follows and schedules the retry.
-    };
-    s.onclose = () => {
-      if (ws !== s) return;
-      ws = null;
-      clearTimeout(pongTimer);
-      pongTimer = undefined;
-      if (closed) return;
-      setState("offline");
-      giveUpSteers();
-      scheduleRetry();
-      if (!opened) opts.onRejected?.();
-    };
+  const receive = (data: string) => {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(data);
+    } catch {
+      return;
+    }
+    const f = parseServerFrame(raw);
+    if (!f) return;
+    if (f.t === "live") {
+      // Not journaled: apply straight away, no DB round trip per token.
+      applyLive(f);
+      opts.onFrame?.(f);
+      return;
+    }
+    enqueue(() => handle(f));
   };
 
   const scheduleRetry = () => {
-    if (closed || retryTimer !== undefined) return;
+    if (phase === "closed") return;
+    phase = "backoff";
+    if (retryTimer !== undefined) return;
     const base = Math.min(maxDelay, minDelay * 2 ** attempts);
     attempts++;
     const delay = Math.min(maxDelay, base * (0.8 + Math.random() * 0.4));
@@ -435,36 +422,21 @@ export function connect(opts: ConnectOptions): Connection {
 
   /** Drops the current socket (it may hang rather than close) and retries. */
   const dropSocket = () => {
-    clearTimeout(pongTimer);
-    pongTimer = undefined;
-    if (!ws) return;
-    const s = ws;
-    ws = null;
-    try {
-      s.close();
-    } catch {
-      // ignore
-    }
+    if (!socket) return;
+    const s = socket;
+    socket = null;
+    s.close();
     giveUpSteers();
     scheduleRetry();
   };
 
   /** Pings an open socket; if nothing comes back in time, it is dead: replace it. */
   const probe = () => {
-    const s = ws;
-    if (closed || !isOpen(s) || pongTimer !== undefined) return;
-    if (!sendFrame(s, { t: "ping" })) {
+    if (phase === "closed" || !socket) return;
+    if (!socket.ping(pongTimeout)) {
       dropSocket();
       setState("offline");
-      return;
     }
-    pongTimer = setTimeout(() => {
-      pongTimer = undefined;
-      if (ws !== s) return;
-      setState("offline");
-      attempts = 0;
-      dropSocket();
-    }, pongTimeout);
   };
 
   const onOnline = () => wake();
@@ -477,8 +449,8 @@ export function connect(opts: ConnectOptions): Connection {
   };
 
   function wake() {
-    if (closed) return;
-    if (ws) {
+    if (phase === "closed") return;
+    if (socket) {
       // It may have died silently while the page was away.
       probe();
       return;
@@ -489,13 +461,16 @@ export function connect(opts: ConnectOptions): Connection {
     open();
   }
 
-  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-    window.addEventListener("online", onOnline);
-    window.addEventListener("offline", onOffline);
-  }
-  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-    document.addEventListener("visibilitychange", onVisible);
-  }
+  /** Adds (or removes) the listeners that wake or drop the socket. */
+  const listen = (add: boolean) => {
+    const m = add ? "addEventListener" : "removeEventListener";
+    if (typeof window !== "undefined") {
+      window[m]?.("online", onOnline);
+      window[m]?.("offline", onOffline);
+    }
+    if (typeof document !== "undefined") document[m]?.("visibilitychange", onVisible);
+  };
+  listen(true);
 
   const visible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
   const heartbeatTimer = setInterval(() => {
@@ -519,10 +494,9 @@ export function connect(opts: ConnectOptions): Connection {
   function request(f: AnswerFrame): Promise<AnswerResult>;
   function request(f: QueueActionFrame): Promise<QueueResult>;
   function request(f: TaskActionFrame): Promise<void>;
-  function request(frame: AnswerFrame | TaskActionFrame | QueueActionFrame): Promise<AnswerResult | QueueResult | void> {
-    const s = ws;
-    if (closed || !isOpen(s)) return Promise.reject(new SyncError("offline"));
-    const sent = sentOnSocket;
+  function request(frame: RequestFrame): Promise<AnswerResult | QueueResult | void> {
+    const s = socket;
+    if (phase === "closed" || !s?.open) return Promise.reject(new SyncError("offline"));
     return new Promise<AnswerResult | QueueResult | void>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (settle(frame.clientId)) reject(new SyncError("timeout"));
@@ -535,13 +509,11 @@ export function connect(opts: ConnectOptions): Connection {
             ? QUEUE_RESULTS.find((x) => x === r) ?? "done"
             : undefined;
       pending.set(frame.clientId, { frame, resolve: (r) => resolve(result(r)), reject, timer });
-      if (!sendFrame(s, frame)) {
+      // Sent now, so the flush after the hello skips it on this socket.
+      if (!s.trySend(frame)) {
         settle(frame.clientId);
         reject(new SyncError("offline"));
-        return;
       }
-      // The flush on open must not send it again on this socket.
-      sent.add(frame.clientId);
     });
   }
 
@@ -569,10 +541,7 @@ export function connect(opts: ConnectOptions): Connection {
       markAwaiting(agentId);
       enqueue(async () => {
         await store.putOutbox(msg);
-        const s = ws;
-        if (isOpen(s) && s === helloed && !sentOnSocket.has(clientId)) {
-          if (sendFrame(s, { t: "send", clientId, agentId, text })) sentOnSocket.add(clientId);
-        }
+        socket?.sendOnce(sendFrame({ clientId, agentId, text }));
       });
       return msg;
     },
@@ -583,34 +552,26 @@ export function connect(opts: ConnectOptions): Connection {
       upsert(next);
       enqueue(async () => {
         await store.putOutbox(next);
-        const s = ws;
         // It was sent before, possibly on this very socket: send it again.
-        sentOnSocket.delete(clientId);
-        if (isOpen(s) && s === helloed && sendFrame(s, { t: "send", clientId, agentId: msg.agentId, text: msg.text })) {
-          sentOnSocket.add(clientId);
-        }
+        socket?.resend(sendFrame({ clientId, agentId: msg.agentId, text: msg.text }));
       });
     },
     wake,
     close() {
-      closed = true;
+      phase = "closed";
       clearTimeout(retryTimer);
-      clearTimeout(pongTimer);
       clearInterval(heartbeatTimer);
       for (const id of [...pending.keys()]) settle(id)?.reject(new SyncError("offline"));
-      if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
-        window.removeEventListener("online", onOnline);
-        window.removeEventListener("offline", onOffline);
-      }
-      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
-        document.removeEventListener("visibilitychange", onVisible);
-      }
-      const s = ws;
-      ws = null;
+      listen(false);
+      const s = socket;
+      socket = null;
       s?.close();
     },
     get state() {
       return connectionState.value;
+    },
+    get phase() {
+      return phase;
     },
   };
 }
