@@ -466,6 +466,46 @@ describe("startQA", () => {
     expect(of("noroom")).toEqual([-32, 20]);
   });
 
+  it("a document pan landing mid-frame that the root follows next frame is not a scroll (S6: resume with the keyboard up)", async () => {
+    const vv = Object.assign(new EventTarget(), { height: 384, offsetTop: 0, width: 402 });
+    vi.stubGlobal("visualViewport", vv);
+    const app = document.createElement("div");
+    app.id = "app";
+    document.body.appendChild(app);
+    let y = 0;
+    const own = Object.getOwnPropertyDescriptor(window, "scrollY");
+    Object.defineProperty(window, "scrollY", { configurable: true, get: () => y });
+
+    qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S6" });
+    await vi.advanceTimersByTimeAsync(50);
+    // iOS reveals the focused field after this frame's callbacks ran; the
+    // viewport events (and the root following them) come next frame, when
+    // the app also scrolls the document back.
+    requestAnimationFrame(() => {
+      y = 263;
+      requestAnimationFrame(() => {
+        vv.offsetTop = 263;
+        app.style.setProperty("--vv-top", "263px");
+        y = 0;
+      });
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    await qa.flush();
+    const of = (k: string) => posted().flatMap((p) => p.body.samples.filter((x) => x.k === k).map((x) => x.v));
+    expect(of("pan")).toContain(263);
+    expect(Math.max(0, ...of("scrollY").map(Math.abs))).toBe(0);
+
+    // A document scroll that stays (no visual viewport pan) is caught.
+    vv.offsetTop = 0;
+    app.style.setProperty("--vv-top", "0px");
+    y = 50;
+    await vi.advanceTimersByTimeAsync(100);
+    await qa.flush();
+    expect(of("scrollY")).toContain(50);
+    if (own) Object.defineProperty(window, "scrollY", own);
+    else delete (window as { scrollY?: number }).scrollY;
+  });
+
   it("labels samples with the scenario current when recorded", async () => {
     qa = startQA({ endpoint: "/debug/metrics", scenario: () => "default" });
     qa.record("gap", 1);

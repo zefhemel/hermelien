@@ -510,7 +510,12 @@ export function startQA(opts: QAOptions): QAHandle {
     const followed =
       pan !== 0 && frameTop !== null && frameTop >= GAP_EPSILON_PX && Math.abs(rootTop - frameTop) < GAP_EPSILON_PX;
     const y = followed ? 0 : pan;
-    if (y !== lastScrollY) {
+    // The pan landed after this frame's callbacks (iOS scrolls
+    // asynchronously; on resume it reveals the focused field between
+    // frames): the app sees it in the next frame's viewport events, so
+    // check what the next frame paints.
+    const midFrame = frameScrollY !== null && pan !== frameScrollY;
+    if (!midFrame && y !== lastScrollY) {
       lastScrollY = y;
       record("scrollY", y);
     }
