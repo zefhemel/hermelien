@@ -11,6 +11,8 @@ export interface Look {
   color: string;
   /** Picture URL, or "" to draw the face. */
   avatar: string;
+  /** Face shape, or "" for the default. */
+  shape: string;
 }
 
 /** Must match the inline script in index.html. */
@@ -22,6 +24,7 @@ export function lookOf(agent: Agent | undefined): Look {
     title: agent?.title || agent?.name || "Hermes",
     color: agent?.color ?? "",
     avatar: agent?.avatar ?? "",
+    shape: agent?.shape ?? "",
   };
 }
 
@@ -29,7 +32,7 @@ export function readLook(): Look | null {
   try {
     const v = JSON.parse(localStorage.getItem(LOOK_KEY) ?? "null") as Partial<Look> | null;
     if (!v || typeof v.title !== "string") return null;
-    return { title: v.title, color: typeof v.color === "string" ? v.color : "", avatar: typeof v.avatar === "string" ? v.avatar : "" };
+    return { title: v.title, color: typeof v.color === "string" ? v.color : "", avatar: typeof v.avatar === "string" ? v.avatar : "", shape: typeof v.shape === "string" ? v.shape : "" };
   } catch {
     return null;
   }

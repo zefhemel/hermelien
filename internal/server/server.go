@@ -50,6 +50,8 @@ type Config struct {
 	AgentInfo map[string]protocol.Agent
 	// AgentAvatars are the agents' pictures by id, served at Avatar.URL.
 	AgentAvatars map[string]Avatar
+	// Bots edits the agents' bot settings; nil disables the settings API.
+	Bots BotEditor
 	// OriginPatterns are extra hosts allowed to open /ws cross-origin (see
 	// websocket.AcceptOptions); same-origin is always allowed.
 	OriginPatterns []string
@@ -82,6 +84,8 @@ type Server struct {
 
 	initSnap protocol.Snapshot
 
+	lookMu sync.RWMutex // guards cfg.AgentInfo and cfg.AgentAvatars after startup
+
 	metricsMu sync.Mutex
 	metrics   []metricsBatch // oldest first
 	metricsN  int            // samples in metrics
@@ -108,6 +112,10 @@ func New(cfg Config, agents map[string]AgentPort, j *journal.Journal) *Server {
 	s.mux.HandleFunc("GET /ws", s.serveWS)
 	s.mux.HandleFunc("GET /api/history", s.serveHistory)
 	s.mux.HandleFunc("GET /api/agents/{id}/avatar", s.serveAvatar)
+	s.mux.HandleFunc("GET /api/agents/{id}/settings", s.getBotSettings)
+	s.mux.HandleFunc("PATCH /api/agents/{id}/settings", s.patchBotSettings)
+	s.mux.HandleFunc("PUT /api/agents/{id}/picture", s.putBotPicture)
+	s.mux.HandleFunc("DELETE /api/agents/{id}/picture", s.putBotPicture)
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found."})
 	})
@@ -153,6 +161,10 @@ func (s *Server) Run(ctx context.Context) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); s.pump(s.ctx, id, port) }()
 	}
+	if s.cfg.Bots != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); s.lookLoop(s.ctx, ids) }()
+	}
 	<-s.ctx.Done()
 	wg.Wait()
 	return ctx.Err()
@@ -181,7 +193,7 @@ func (s *Server) startup() error {
 		}
 		want.Status, want.Unread = "", 0
 		got, ok := have[id]
-		if !ok || got.Name != want.Name || got.Title != want.Title || got.Avatar != want.Avatar || got.Color != want.Color {
+		if !ok || got.Name != want.Name || got.Title != want.Title || got.Avatar != want.Avatar || got.Color != want.Color || got.Shape != want.Shape {
 			events = append(events, protocol.AgentUpserted(want))
 		} else if got.Status != "" {
 			events = append(events, protocol.AgentStatus(id, ""))

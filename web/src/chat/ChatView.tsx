@@ -2,9 +2,10 @@
 // only scroller) and the composer, laid out as a column inside the
 // viewport-sized app root (see viewport.ts and index.html).
 
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { Message } from "../protocol";
 import { agents, connection, status } from "../store/chat";
+import { BotSheet } from "./BotSheet";
 import { Composer } from "./Composer";
 import { Header } from "./Header";
 import { applyTint, lookOf, readLook, saveLook } from "./look";
@@ -33,11 +34,12 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
   // Before the agent is known (first launch, no cache), the look saved last time.
   const look = agent ? lookOf(agent) : (readLook() ?? lookOf(undefined));
   const header = useRef<HTMLElement>(null);
+  const [editing, setEditing] = useState(false);
 
   useEffect(() => {
     applyTint(look.color);
     if (agent) saveLook(look);
-  }, [agent, look.title, look.color, look.avatar]);
+  }, [agent, look.title, look.color, look.avatar, look.shape]);
 
   // Swipe down on the list to dismiss the keyboard. Taps don't blur, so text
   // in messages can still be selected.
@@ -88,9 +90,18 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
         look={look}
         status={status.value.get(agentId) ?? ""}
         connection={connection.value}
+        onOpen={() => setEditing(true)}
       />
       <MessageList agentId={agentId} loadHistory={loadHistory} onRetry={onRetry} />
       <Composer onSend={onSend} initialText={initialDraft} onDraft={onDraft} />
+      {editing && (
+        <BotSheet
+          agentId={agentId}
+          look={look}
+          online={connection.value === "online"}
+          onClose={() => setEditing(false)}
+        />
+      )}
     </>
   );
 }

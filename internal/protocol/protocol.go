@@ -41,7 +41,9 @@ type Agent struct {
 	// Avatar is the URL of the agent's picture, or "" to draw its face.
 	Avatar string `json:"avatar"`
 	// Color is the agent's tint (a CSS color: #hex, rgb() or hsl()), or "".
-	Color  string `json:"color"`
+	Color string `json:"color"`
+	// Shape is the face's shape (e.g. "squircle", "cloud"), or "" for the default.
+	Shape  string `json:"shape"`
 	Status string `json:"status"`
 	Unread int    `json:"unread"`
 }

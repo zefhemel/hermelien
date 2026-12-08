@@ -8,6 +8,8 @@ export interface Agent {
   avatar: string;
   /** Tint, a CSS color; "" (or absent, in caches from before it existed) for the default. */
   color?: string;
+  /** Face shape ("squircle", "cloud", …); "" or absent for the default. */
+  shape?: string;
   status: string;
   unread: number;
 }
@@ -169,6 +171,7 @@ export function isAgent(v: unknown): v is Agent {
     isStr(v.title) &&
     isStr(v.avatar) &&
     optStr(v.color) &&
+    optStr(v.shape) &&
     isStr(v.status) &&
     isNum(v.unread)
   );

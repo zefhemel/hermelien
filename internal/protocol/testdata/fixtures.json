@@ -15,7 +15,7 @@
           "seq": 1,
           "type": "agent.upserted",
           "agentId": "default",
-          "data": { "id": "default", "name": "default", "title": "Hermes", "avatar": "/api/agents/default/avatar?v=3f2a9c1b04de", "color": "hsl(270 68% 58%)", "status": "", "unread": 0 }
+          "data": { "id": "default", "name": "default", "title": "Hermes", "avatar": "/api/agents/default/avatar?v=3f2a9c1b04de", "color": "hsl(270 68% 58%)", "shape": "cloud", "status": "", "unread": 0 }
         },
         {
           "seq": 2,
@@ -42,7 +42,7 @@
       "t": "snapshot",
       "cursor": 120,
       "agents": [
-        { "id": "default", "name": "default", "title": "Hermes", "avatar": "", "color": "", "status": "Thinking…", "unread": 2 }
+        { "id": "default", "name": "default", "title": "Hermes", "avatar": "", "color": "", "shape": "", "status": "Thinking…", "unread": 2 }
       ],
       "messages": [
         {
