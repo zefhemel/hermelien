@@ -315,6 +315,87 @@ describe("startQA", () => {
     (window as { innerHeight: number }).innerHeight = 768;
   });
 
+  it("a document pan the root follows is a pan, not a visible scroll (S8: iOS animates a reveal on the emoji keyboard)", async () => {
+    const vv = Object.assign(new EventTarget(), { height: 324, offsetTop: 0, width: 402 });
+    vi.stubGlobal("visualViewport", vv);
+    const app = document.createElement("div");
+    app.id = "app";
+    document.body.appendChild(app);
+    let y = 0;
+    const own = Object.getOwnPropertyDescriptor(window, "scrollY");
+    Object.defineProperty(window, "scrollY", { configurable: true, get: () => y });
+
+    qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S8" });
+    await vi.advanceTimersByTimeAsync(50);
+    // iOS pans the visual viewport 15 px; the root follows it (--vv-top),
+    // so nothing on screen moves.
+    y = 19;
+    vv.offsetTop = 14.66;
+    app.style.setProperty("--vv-top", "14.66px");
+    await vi.advanceTimersByTimeAsync(50);
+    y = 0;
+    vv.offsetTop = 0;
+    app.style.setProperty("--vv-top", "0px");
+    await vi.advanceTimersByTimeAsync(50);
+    await qa.flush();
+    const of = (k: string) => posted().flatMap((p) => p.body.samples.filter((x) => x.k === k).map((x) => x.v));
+    expect(of("pan")).toContain(19); // the raw pan stays on record
+    expect(Math.max(0, ...of("scrollY").map(Math.abs))).toBe(0);
+
+    // A pan the root does not follow slides the whole app: a scroll.
+    y = 30;
+    vv.offsetTop = 30;
+    await vi.advanceTimersByTimeAsync(50);
+    await qa.flush();
+    expect(of("scrollY")).toContain(30);
+
+    // So does the document scrolling with the visual viewport (no pan).
+    y = 0;
+    await vi.advanceTimersByTimeAsync(50);
+    y = 40;
+    vv.offsetTop = 0;
+    await vi.advanceTimersByTimeAsync(50);
+    await qa.flush();
+    expect(of("scrollY")).toContain(40);
+    if (own) Object.defineProperty(window, "scrollY", own);
+    else delete (window as { scrollY?: number }).scrollY;
+  });
+
+  it("a document pan landing mid-frame is checked next frame, not counted as a painted gap (S8)", async () => {
+    const vv = Object.assign(new EventTarget(), { height: 324, offsetTop: 0, width: 402 });
+    vi.stubGlobal("visualViewport", vv);
+    const composer = document.createElement("div");
+    composer.dataset.composer = "";
+    document.body.appendChild(composer);
+    let y = 0;
+    let rootTop = 0;
+    const own = Object.getOwnPropertyDescriptor(window, "scrollY");
+    Object.defineProperty(window, "scrollY", { configurable: true, get: () => y });
+    // Fixed, but iOS reports its rect relative to the scrolled document.
+    composer.getBoundingClientRect = () => ({ top: rootTop + 264 - y, bottom: rootTop + 324 - y }) as DOMRect;
+
+    qa = startQA({ endpoint: "/debug/metrics", scenario: () => "S8" });
+    vv.offsetTop = 1;
+    rootTop = 1;
+    await vi.advanceTimersByTimeAsync(50);
+    // iOS scrolls 1 px (and pans 0.33 further) after this frame's callbacks;
+    // the app follows in the next frame's viewport events.
+    requestAnimationFrame(() => {
+      y = 1;
+      vv.offsetTop = 1.33;
+      requestAnimationFrame(() => {
+        y = 0;
+        rootTop = 1.33;
+      });
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    await qa.flush();
+    const gaps = posted().flatMap((p) => p.body.samples.filter((x) => x.k === "gap").map((x) => x.v));
+    expect(Math.max(0, ...gaps.map(Math.abs))).toBe(0);
+    if (own) Object.defineProperty(window, "scrollY", own);
+    else delete (window as { scrollY?: number }).scrollY;
+  });
+
   it("labels samples with the scenario current when recorded", async () => {
     qa = startQA({ endpoint: "/debug/metrics", scenario: () => "default" });
     qa.record("gap", 1);

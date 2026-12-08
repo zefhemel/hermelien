@@ -12,7 +12,13 @@
 //   vv        visualViewport changed: v = height, top = offsetTop
 //   gap       composer bottom vs. visible viewport bottom (px, must be 0 ± 1):
 //             v = visibleBottom - composerBottom (> 0: a gap, < 0: overlap)
-//   scrollY   window.scrollY changed (must stay 0)
+//   scrollY   the document scrolled under the user (must stay 0): window.scrollY
+//             when it changed, unless the app root followed the pan
+//             (viewport.ts shifts it by --vv-top), which leaves the screen
+//             unchanged; then 0. iOS animates a reveal pan the app can't cancel
+//             (switching to the taller emoji keyboard, S8): the root follows
+//             it every frame and the app scrolls back to 0.
+//   pan       raw window.scrollY when it changed (diagnostic, not summarized)
 //   jump      the message list moved by more than 2 px without user input
 //             (v = px). Measured on screen, like the virtualizer's anchor:
 //             the row crossing the list's bottom edge keeps its offset from
@@ -27,7 +33,7 @@
 //   i2p       input-to-paint latency of a send (tap on the send button, or
 //             Enter in the composer): event time to the frame after it.
 
-export type SampleKind = "vv" | "gap" | "scrollY" | "jump" | "shift" | "longtask" | "frame" | "i2p" | "mv" | "dbg";
+export type SampleKind = "vv" | "gap" | "scrollY" | "jump" | "shift" | "longtask" | "frame" | "i2p" | "mv" | "dbg" | "pan";
 
 export interface Sample {
   k: SampleKind;
@@ -331,6 +337,7 @@ export function startQA(opts: QAOptions): QAHandle {
   // ---- per-frame checks: frame gaps, scrollY, composer gap, list jumps ------
   let lastFrame = 0;
   let lastScrollY = 0;
+  let lastPan = 0;
   let lastGap: number | null = null;
   let anchor: { el: Element; off: number } | null = null;
   let wasAtBottom = false;
@@ -345,6 +352,10 @@ export function startQA(opts: QAOptions): QAHandle {
 
   /** The visible bottom as the frame's callbacks saw it. */
   let frameBottom: number | null = null;
+  /** visualViewport.offsetTop as the frame's callbacks saw it. */
+  let frameTop: number | null = null;
+  /** window.scrollY as the frame's callbacks saw it. */
+  let frameScrollY: number | null = null;
   const checkGap = () => {
     const composer = document.querySelector("[data-composer]");
     if (!composer) return;
@@ -352,6 +363,9 @@ export function startQA(opts: QAOptions): QAHandle {
     // visualViewport asynchronously): nobody could follow it in this frame,
     // so check what the next frame paints.
     if (frameBottom !== null && Math.abs(visibleBottom() - frameBottom) >= GAP_EPSILON_PX) return;
+    // Likewise a document pan: iOS reports a fixed element's rect relative to
+    // the scrolled document, so it moves the composer's rect with it.
+    if (frameScrollY !== null && window.scrollY !== frameScrollY) return;
     const gap = round(visibleBottom() - composer.getBoundingClientRect().bottom);
     if (lastGap === null || Math.abs(gap - lastGap) >= GAP_EPSILON_PX) {
       lastGap = gap;
@@ -442,7 +456,20 @@ export function startQA(opts: QAOptions): QAHandle {
 
   const afterPaint = () => {
     if (stopped || document.visibilityState !== "visible") return;
-    const y = window.scrollY;
+    const pan = window.scrollY;
+    if (pan !== lastPan) {
+      lastPan = pan;
+      record("pan", pan);
+    }
+    // What moved on screen. A pan of the visual viewport (offsetTop > 0,
+    // as this frame's callbacks saw it: iOS scrolls asynchronously, so by
+    // now it may be a frame further) that the root followed (--vv-top)
+    // moved nothing. The document scrolling with no such pan moves it all.
+    const app = document.getElementById("app");
+    const rootTop = app ? Number.parseFloat(app.style.getPropertyValue("--vv-top")) : Number.NaN;
+    const followed =
+      pan !== 0 && frameTop !== null && frameTop >= GAP_EPSILON_PX && Math.abs(rootTop - frameTop) < GAP_EPSILON_PX;
+    const y = followed ? 0 : pan;
     if (y !== lastScrollY) {
       lastScrollY = y;
       record("scrollY", y);
@@ -457,6 +484,8 @@ export function startQA(opts: QAOptions): QAHandle {
       if (lastFrame > 0 && ts - lastFrame > FRAME_GAP_MS) record("frame", ts - lastFrame);
       lastFrame = ts;
       frameBottom = visibleBottom();
+      frameTop = vv ? vv.offsetTop : null;
+      frameScrollY = window.scrollY;
       // Check what was painted: after this frame's ResizeObserver callbacks
       // and layout effects (which restore the list's scroll position), not
       // the half-done state an rAF callback sees mid-frame.
@@ -500,6 +529,7 @@ export function startQA(opts: QAOptions): QAHandle {
     // Start the scenario with fresh baselines so its summary has them.
     lastGap = null;
     lastScrollY = Number.NaN;
+    lastPan = Number.NaN;
     lastVV = { h: -1, top: -1 };
     onVV();
   };
