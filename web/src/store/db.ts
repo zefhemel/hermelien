@@ -167,6 +167,7 @@ export async function applyEvents(db: DB, events: Event[], cursor: number): Prom
   for (const m of out.messages) await putServerMessage(tx as RWTx<StoreName[]>, m);
   for (const p of out.prompts) await tx.objectStore("prompts").put(p);
   for (const t of out.tasks) await tx.objectStore("tasks").put(t);
+  // Agents from the raw events: a status change merges into the stored row.
   const agents = tx.objectStore("agents");
   for (const e of events) {
     if (e.type !== "agent.upserted" && e.type !== "agent.status") continue;

@@ -120,16 +120,16 @@ function idbStore(db: DB): SyncStore {
     putOutbox: (m) => putOutbox(db, m),
     failOutbox: (id) => failOutbox(db, id),
     applyEvents: (e, c) => applyEvents(db, e, c),
-    applySnapshot: async (s) => {
-      await applySnapshot(db, s);
-      return cache;
-    },
+    applySnapshot: (s) => applySnapshot(db, s).then(() => cache),
     ackOutbox: (c, m) => ackOutbox(db, c, m),
   };
 }
 
-/** No IndexedDB: only the cursor and the outbox, in memory; the chat itself is the in-memory store. */
-function memoryStore(): SyncStore {
+/**
+ * No IndexedDB: only the cursor and the outbox, in memory; the chat itself is
+ * the in-memory store, and `shown` reads a message from it.
+ */
+function memoryStore(shown: (agentId: string, id: string) => Message | undefined): SyncStore {
   let cursor = 0;
   let n = 0;
   const outbox = new Map<string, OutboxItem & { msg: Message }>();
@@ -169,7 +169,9 @@ function memoryStore(): SyncStore {
     },
     ackOutbox: async (clientId, messageId) => {
       const item = take(clientId);
-      return item ? applyAck(item.msg, messageId) : null;
+      // As in IndexedDB: the server's copy (journaled before the ack, maybe
+      // queued or failed) when there is one, else the optimistic copy.
+      return item ? applyAck({ ...(shown(item.agentId, messageId) ?? item.msg), clientId }, messageId) : null;
     },
   };
 }
@@ -227,7 +229,9 @@ export const CACHED_MESSAGES = 2000;
 
 export function connect(opts: ConnectOptions): Connection {
   const { url } = opts;
-  const store = opts.db ? idbStore(opts.db) : memoryStore();
+  const store = opts.db
+    ? idbStore(opts.db)
+    : memoryStore((agentId, id) => messages.value.get(agentId)?.find((m) => m.id === id));
   const WS = opts.WebSocket ?? WebSocket;
   const minDelay = opts.minDelayMs ?? 500;
   const maxDelay = opts.maxDelayMs ?? 15_000;

@@ -15,6 +15,7 @@ import {
   setStatus,
   taskAction,
   tasks,
+  upNext,
 } from "../store/chat";
 import { MAX_SEND_BYTES } from "../protocol";
 import { connect, type Connection } from "./connection";
@@ -700,6 +701,26 @@ describe("IndexedDB and memory agree", () => {
       s.serverSend({ t: "events", cursor: 5, events: [{ seq: 5, agentId: "default", type: "message.upserted", data: user(m3, "u3", "failed") }] });
       s.serverSend({ t: "ack", clientId: m3.clientId!, messageId: "u3" });
       await until(() => messages.value.get("default")?.some((m) => m.id === "u3") ?? false, "retry acked");
+      // A send the server journals queued (the agent turned busy) stays waiting after its ack.
+      step();
+      const m4 = c.send("default", "busy");
+      await until(() => sends(s).length === 5, "send 4");
+      s.serverSend({ t: "events", cursor: 6, events: [{ seq: 6, agentId: "default", type: "message.upserted", data: user(m4, "u4", "queued") }] });
+      s.serverSend({ t: "ack", clientId: m4.clientId!, messageId: "u4" });
+      // A send to no agent: journaled failed, acked, then refused.
+      step();
+      const m5 = c.send("nobody", "lost");
+      await until(() => sends(s).length === 6, "send 5");
+      s.serverSend({ t: "events", cursor: 7, events: [{ seq: 7, agentId: "nobody", type: "message.upserted", data: { ...user(m5, "u5", "failed"), agentId: "nobody" } }] });
+      s.serverSend({ t: "ack", clientId: m5.clientId!, messageId: "u5" });
+      s.serverSend({ t: "error", clientId: m5.clientId, message: "No agent to send to." });
+      await until(() => messages.value.get("nobody")?.[0]?.id === "u5", "no-agent ack");
+      await tick(10);
+      const beforeSnapshot = {
+        busy: messages.value.get("default")?.find((m) => m.id === "u4"),
+        upNext: upNext("default").value.map((m) => m.id),
+        nobody: messages.value.get("nobody"),
+      };
       step();
       s.serverDrop();
       step();
@@ -722,7 +743,7 @@ describe("IndexedDB and memory agree", () => {
       const cached = withDB ? await loadRecent(db, "default") : undefined;
       c.close();
       conn = undefined;
-      return { memory, cached, status: status.value.get("default") };
+      return { memory, cached, status: status.value.get("default"), beforeSnapshot };
     } finally {
       vi.useRealTimers();
       vi.restoreAllMocks();
@@ -739,6 +760,10 @@ describe("IndexedDB and memory agree", () => {
       ["refused", "complete"],
       ["waiting", "sending"],
     ]);
+    expect(viaDB.beforeSnapshot.busy?.state).toBe("queued");
+    expect(viaDB.beforeSnapshot.upNext).toEqual(["u4"]);
+    expect(viaDB.beforeSnapshot.nobody?.map((m) => [m.id, m.state])).toEqual([["u5", "failed"]]);
+    expect(inMemory.beforeSnapshot).toEqual(viaDB.beforeSnapshot);
     expect(inMemory.memory).toEqual(viaDB.memory);
     expect(viaDB.cached).toEqual(viaDB.memory);
     expect(inMemory.status).toBe(viaDB.status);
