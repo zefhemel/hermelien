@@ -71,3 +71,49 @@ test.describe("keyboard", () => {
     expect(s?.unexpectedJumps).toBe(0);
   });
 });
+
+test.describe("rotation", () => {
+  test.use({ serverOptions: { seed: 200 } });
+
+  // S21: rotating mid-chat re-wraps every row. The row at the bottom of the
+  // list stays put through the resize, with no frame painted at estimated
+  // heights (rows measured at the new width, then thrown away).
+  test("rotating mid-chat keeps the bottom row in place", async ({ page, server }) => {
+    await page.goto("/?qa=1");
+    await waitOnline(page);
+    await expect(page.locator('[data-id="seed:199"]')).toBeVisible({ timeout: 30_000 });
+    await page.waitForFunction(() => !!window.__qa);
+    await page.waitForTimeout(500);
+    // Scroll to the middle as the user would (a wheel marks the input).
+    await page.evaluate(() => {
+      const list = document.querySelector<HTMLElement>("main.list")!;
+      list.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+      list.scrollTop = list.scrollHeight / 2;
+    });
+    await page.waitForTimeout(1500);
+    const bottomRow = () =>
+      page.evaluate(() => {
+        const list = document.querySelector<HTMLElement>("main.list")!;
+        const bottom = list.getBoundingClientRect().bottom;
+        const rows = [...list.querySelectorAll<HTMLElement>(":scope > .list-content > [data-id]")];
+        const row = rows.reverse().find((r) => r.getBoundingClientRect().top < bottom)!;
+        return { id: row.dataset.id!, off: Math.round(row.getBoundingClientRect().bottom - bottom) };
+      });
+    const before = await bottomRow();
+    await page.evaluate(() => window.__qa!.setScenario("rotate"));
+
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: size.height, height: size.width });
+    await page.waitForTimeout(800);
+    expect((await bottomRow()).id).toBe(before.id);
+    await page.setViewportSize(size);
+    await page.waitForTimeout(800);
+    const after = await bottomRow();
+    expect(after.id).toBe(before.id);
+    expect(Math.abs(after.off - before.off)).toBeLessThanOrEqual(1);
+
+    await page.evaluate(() => window.__qa!.flush());
+    const s = await server.summary("rotate");
+    expect(s?.unexpectedJumps).toBe(0);
+  });
+});

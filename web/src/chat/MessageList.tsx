@@ -492,9 +492,9 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
     [restore, persist],
   );
 
-  /** Width changed (rotation, resize, first layout): re-key heights and reload the cache. */
+  /** Width changed (rotation, resize, first layout): re-key heights and reload the cache. Restores the scroll position unless `restoreAfter` is false. */
   const onWidth = useCallback(
-    (el: HTMLElement) => {
+    (el: HTMLElement, restoreAfter = true) => {
       const st = stateRef.current;
       if (!st) return;
       const pad = paddings(el);
@@ -520,7 +520,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
         }
         st.v.estimatesChanged();
       });
-      restore("snap");
+      if (restoreAfter) restore("snap");
       void loadHeights(agent, cacheWidth).then((cached) => {
         if (stateRef.current !== st || st.cacheWidth !== cacheWidth || cached.size === 0) return;
         st.v.batch(() => {
@@ -573,13 +573,18 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
       let lastGrew = false;
       const lastId = st.synced[st.synced.length - 1]?.id;
       st.v.batch(() => {
+        // A new width first: it drops the heights measured at the old width,
+        // so the rows measured below (at the new width, in this same
+        // callback) must come after it. The other way round, a rotation
+        // painted every row at its estimate until the height cache loaded.
+        if (entries.some((e) => e.target === el)) {
+          viewportChanged = true;
+          st.v.setViewport(el.clientHeight - paddings(el).y);
+          onWidth(el, false);
+        }
         for (const e of entries) {
           const box = e.borderBoxSize?.[0];
-          if (e.target === el) {
-            viewportChanged = true;
-            st.v.setViewport(el.clientHeight - paddings(el).y);
-            continue;
-          }
+          if (e.target === el) continue;
           const id = observed.current.get(e.target);
           if (id === undefined) continue;
           const h = box ? box.blockSize : (e.target as HTMLElement).getBoundingClientRect().height;
@@ -587,7 +592,6 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry }: Me
           recordHeight(st, id, h);
         }
       });
-      if (viewportChanged) onWidth(el);
       // Ease only for a growing last message (a reply streaming in). The
       // keyboard opening, a resize re-wrapping rows, or rows above changing
       // snap: easing those reads as the content bobbing.
