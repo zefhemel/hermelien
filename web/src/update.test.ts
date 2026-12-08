@@ -137,6 +137,50 @@ describe("update machinery", () => {
     u.dispose();
   });
 
+  it("applies an update whose launch check finishes after 3 s, before any interaction, keeping the draft (U-ios-3)", async () => {
+    composer = { focused: false, text: "draft from last time" };
+    const w = new FakeWorker();
+    w.state = "installing";
+    container.reg.update.mockImplementation(async () => {
+      container.reg.installing = w;
+      container.reg.dispatchEvent(new Event("updatefound"));
+    });
+    const u = createUpdater(deps());
+    await u.start();
+    // A cold launch: the new worker takes a while to install.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(skipWaitingPosts(w)).toBe(0);
+    w.state = "installed";
+    container.reg.installing = null;
+    container.reg.waiting = w;
+    w.dispatchEvent(new Event("statechange"));
+    await flush();
+    expect(skipWaitingPosts(w)).toBe(1);
+    expect(storage.getItem(DRAFT_KEY)).toBe("draft from last time");
+    u.dispose();
+  });
+
+  it("a slow launch check does not apply once the user interacted", async () => {
+    composer = { focused: false, text: "draft from last time" };
+    const w = new FakeWorker();
+    w.state = "installing";
+    container.reg.update.mockImplementation(async () => {
+      container.reg.installing = w;
+      container.reg.dispatchEvent(new Event("updatefound"));
+    });
+    const u = createUpdater(deps());
+    await u.start();
+    await vi.advanceTimersByTimeAsync(4_000);
+    win.dispatchEvent(new Event("touchstart"));
+    w.state = "installed";
+    container.reg.installing = null;
+    container.reg.waiting = w;
+    w.dispatchEvent(new Event("statechange"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(skipWaitingPosts(w)).toBe(0);
+    u.dispose();
+  });
+
   it("does not apply on launch when the user already typed or scrolled", async () => {
     const u = createUpdater(deps());
     await u.start();

@@ -16,6 +16,12 @@ export const CHUNK_RELOAD_KEY = "hermelien:chunk-reload:";
 export const LOAD_ERROR_MESSAGE = "Something went wrong loading Hermelien. Pull to refresh.";
 
 const FRESH_LAUNCH_MS = 3_000;
+/**
+ * The launch (or resume) check keeps the window open until it and the
+ * install it started finish, up to this long: on a cold launch the new
+ * worker can take several seconds to install (U-ios-3).
+ */
+const FRESH_CHECK_MAX_MS = 15_000;
 const IDLE_MS = 2_000;
 const VISIBLE_CHECK_THROTTLE_MS = 5_000;
 const PERIODIC_CHECK_MS = 30 * 60_000;
@@ -186,6 +192,10 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
   let told: WorkerLike | null = null;
   let reloaded = false;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
+  /** The check started at launch or resume (or the install it started) is still running, since this time. */
+  let freshCheckSince = -Infinity;
+  let freshCheck = false;
+  const freshCheckRunning = () => freshCheck && d.now() - freshCheckSince < FRESH_CHECK_MAX_MS;
 
   const doReload = () => {
     if (reloaded) return;
@@ -200,12 +210,13 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
     const busyFocus = c.focused && !finePointer();
     return !busyFocus && c.text.trim() === "" && !d.streaming() && d.now() - lastActivity >= IDLE_MS;
   };
-  const isFreshLaunch = () => !interacted && d.now() < FRESH_LAUNCH_MS;
+  const isFreshLaunch = () => !interacted && (d.now() < FRESH_LAUNCH_MS || freshCheckRunning());
   // Just back from the background, before the user has done anything: like a
   // fresh launch (U-ios-1: rebuilt while in the background, the resume lands
   // on the new build). iOS refocuses the composer on resume, so focus and a
   // draft don't block it; the draft is saved and restored.
-  const isFreshResume = () => lastActivity < resumedAt && d.now() - resumedAt < FRESH_LAUNCH_MS;
+  const isFreshResume = () =>
+    lastActivity < resumedAt && (d.now() - resumedAt < FRESH_LAUNCH_MS || freshCheckRunning());
 
   const stopPoll = () => {
     if (pollTimer !== undefined) clearInterval(pollTimer);
@@ -269,6 +280,7 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
     if (!w) return;
     const onState = () => {
       if (w.state === "installed") noteWaiting();
+      if (w.state === "installed" || w.state === "redundant") freshCheck = false;
     };
     listen(w, "statechange", onState);
   };
@@ -278,9 +290,23 @@ export function createUpdater(overrides: Partial<UpdateDeps> = {}): Updater {
     const now = d.now();
     if (reason === "visible" && now - lastCheck < VISIBLE_CHECK_THROTTLE_MS) return;
     lastCheck = now;
-    reg.update().then(noteWaiting, () => {
-      // Offline or server down: try again on the next trigger.
-    });
+    const fresh = reason === "launch" || reason === "visible";
+    if (fresh) {
+      freshCheck = true;
+      freshCheckSince = now;
+    }
+    reg.update().then(
+      () => {
+        noteWaiting();
+        // No install started: the check is over. Otherwise it ends when the
+        // installing worker is installed (watchInstalling).
+        if (fresh && !reg?.installing) freshCheck = false;
+      },
+      () => {
+        // Offline or server down: try again on the next trigger.
+        if (fresh) freshCheck = false;
+      },
+    );
   };
 
   const onChunkError = () => {
