@@ -32,72 +32,72 @@ type policyCase struct {
 var policyCases = []policyCase{
 	{name: "Submit", method: "prompt.submit", pol: "retryNewConn", result: `{"admission_id":"adm-1","status":"queued"}`,
 		call: func(ctx context.Context, a *hermes.Agent) (bool, error) {
-			_, err := a.Submit(ctx, "hi", "k1")
+			_, err := a.Submit(ctx, "", "hi", "k1")
 			return false, err
 		}},
 	{name: "CancelQueued", method: "prompt.cancel", pol: "retryNewConn", result: `{"status":"cancelled"}`,
 		call: func(ctx context.Context, a *hermes.Agent) (bool, error) {
-			res, err := a.CancelQueued(ctx, "adm-1")
+			res, err := a.CancelQueued(ctx, "", "adm-1")
 			return res != hermes.QueueDone, err
 		}},
 	{name: "SteerQueued", method: "prompt.steer_queued", pol: "waitConn",
 		call: func(ctx context.Context, a *hermes.Agent) (bool, error) {
-			res, err := a.SteerQueued(ctx, "adm-1")
+			res, err := a.SteerQueued(ctx, "", "adm-1")
 			return res != hermes.QueueDone, err
 		}},
 	{name: "History", method: "session.transcript", pol: "waitConn",
 		call: func(ctx context.Context, a *hermes.Agent) (bool, error) {
-			_, err := a.History(ctx, "", 10)
+			_, err := a.History(ctx, "", "", 10)
 			return false, err
 		}},
 	{name: "Answer/approval", method: "approval.respond", pol: "noWait",
 		call: func(ctx context.Context, a *hermes.Agent) (bool, error) {
-			_, err := a.Answer(ctx, hermes.Answer{PromptID: "p1", Kind: hermes.PromptApproval, Generation: 1, Choice: "deny"})
+			_, err := a.Answer(ctx, "", hermes.Answer{PromptID: "p1", Kind: hermes.PromptApproval, Generation: 1, Choice: "deny"})
 			return false, err
 		}},
 	{name: "Answer/clarify", method: "clarify.respond", pol: "noWait",
 		call: func(ctx context.Context, a *hermes.Agent) (bool, error) {
-			_, err := a.Answer(ctx, hermes.Answer{PromptID: "p1", Kind: hermes.PromptClarify, Generation: 1,
+			_, err := a.Answer(ctx, "", hermes.Answer{PromptID: "p1", Kind: hermes.PromptClarify, Generation: 1,
 				Answers: []hermes.ClarifyAnswer{{Other: "x"}}})
 			return false, err
 		}},
 	{name: "Answer/batch", method: "clarify.lock", pol: "noWait",
 		call: func(ctx context.Context, a *hermes.Agent) (bool, error) {
-			_, err := a.Answer(ctx, hermes.Answer{PromptID: "p1", Kind: hermes.PromptClarifyBatch, Generation: 1,
+			_, err := a.Answer(ctx, "", hermes.Answer{PromptID: "p1", Kind: hermes.PromptClarifyBatch, Generation: 1,
 				Answers: []hermes.ClarifyAnswer{{QID: "q1", Other: "x"}}})
 			return false, err
 		}},
 	{name: "Subagents", method: "subagent.list", pol: "noWait",
 		call: func(ctx context.Context, a *hermes.Agent) (bool, error) {
-			_, err := a.Subagents(ctx)
+			_, err := a.Subagents(ctx, "")
 			return false, err
 		}},
 	{name: "SubagentTail", method: "subagent.tail", pol: "noWait",
 		call: func(ctx context.Context, a *hermes.Agent) (bool, error) {
-			_, err := a.SubagentTail(ctx, "sa-1")
+			_, err := a.SubagentTail(ctx, "", "sa-1")
 			return false, err
 		}},
 	{name: "StopSubagent", method: "subagent.interrupt", pol: "noWait",
 		call: func(ctx context.Context, a *hermes.Agent) (bool, error) {
-			return false, a.StopSubagent(ctx, "sa-1")
+			return false, a.StopSubagent(ctx, "", "sa-1")
 		}},
 	{name: "SteerSubagent", method: "subagent.steer", pol: "noWait",
 		call: func(ctx context.Context, a *hermes.Agent) (bool, error) {
-			_, err := a.SteerSubagent(ctx, "sa-1", "faster")
+			_, err := a.SteerSubagent(ctx, "", "sa-1", "faster")
 			return false, err
 		}},
 	{name: "Processes", method: "process.list", pol: "noWait",
 		call: func(ctx context.Context, a *hermes.Agent) (bool, error) {
-			_, err := a.Processes(ctx)
+			_, err := a.Processes(ctx, "")
 			return false, err
 		}},
 	{name: "StopProcess", method: "process.kill", pol: "noWait",
 		call: func(ctx context.Context, a *hermes.Agent) (bool, error) {
-			return false, a.StopProcess(ctx, "proc_1")
+			return false, a.StopProcess(ctx, "", "proc_1")
 		}},
 	{name: "StopTurn", method: "session.interrupt", pol: "noWait",
 		call: func(ctx context.Context, a *hermes.Agent) (bool, error) {
-			return false, a.StopTurn(ctx, 7)
+			return false, a.StopTurn(ctx, "", 7)
 		}},
 }
 

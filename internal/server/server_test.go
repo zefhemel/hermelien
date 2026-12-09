@@ -479,7 +479,7 @@ func newStubPort(n int, base time.Time) *stubPort {
 	return p
 }
 
-func (p *stubPort) Submit(ctx context.Context, _ string, key string) (hermes.SubmitResult, error) {
+func (p *stubPort) Submit(ctx context.Context, _, _, key string) (hermes.SubmitResult, error) {
 	p.submits.Add(1)
 	if p.hang {
 		<-ctx.Done()
@@ -492,25 +492,25 @@ func (p *stubPort) Submit(ctx context.Context, _ string, key string) (hermes.Sub
 	return res, nil
 }
 func (p *stubPort) Events() <-chan hermes.Event { return p.events }
-func (p *stubPort) Answer(context.Context, hermes.Answer) (hermes.AnswerResult, error) {
+func (p *stubPort) Answer(context.Context, string, hermes.Answer) (hermes.AnswerResult, error) {
 	return "", hermes.ErrNotConnected
 }
-func (p *stubPort) Subagents(context.Context) ([]hermes.Subagent, error) {
+func (p *stubPort) Subagents(context.Context, string) ([]hermes.Subagent, error) {
 	return nil, hermes.ErrNotConnected
 }
-func (p *stubPort) StopSubagent(context.Context, string) error { return hermes.ErrNotConnected }
-func (p *stubPort) SteerSubagent(context.Context, string, string) (bool, error) {
+func (p *stubPort) StopSubagent(context.Context, string, string) error { return hermes.ErrNotConnected }
+func (p *stubPort) SteerSubagent(context.Context, string, string, string) (bool, error) {
 	return false, hermes.ErrNotConnected
 }
-func (p *stubPort) Processes(context.Context) ([]hermes.Process, error) {
+func (p *stubPort) Processes(context.Context, string) ([]hermes.Process, error) {
 	return nil, hermes.ErrNotConnected
 }
-func (p *stubPort) StopProcess(context.Context, string) error { return hermes.ErrNotConnected }
-func (p *stubPort) StopTurn(context.Context, int64) error     { return hermes.ErrNotConnected }
-func (p *stubPort) CancelQueued(context.Context, string) (hermes.QueueResult, error) {
+func (p *stubPort) StopProcess(context.Context, string, string) error { return hermes.ErrNotConnected }
+func (p *stubPort) StopTurn(context.Context, string, int64) error     { return hermes.ErrNotConnected }
+func (p *stubPort) CancelQueued(context.Context, string, string) (hermes.QueueResult, error) {
 	return "", hermes.ErrNotConnected
 }
-func (p *stubPort) SteerQueued(context.Context, string) (hermes.QueueResult, error) {
+func (p *stubPort) SteerQueued(context.Context, string, string) (hermes.QueueResult, error) {
 	return "", hermes.ErrNotConnected
 }
 func (p *stubPort) BotChatID() string { return "stub" }
@@ -521,7 +521,7 @@ func (p *stubPort) SessionTitle(_ context.Context, id string) (string, error) {
 	}
 	return p.titles[id], nil
 }
-func (p *stubPort) History(_ context.Context, before string, limit int) ([]hermes.RawMessage, error) {
+func (p *stubPort) History(_ context.Context, _, before string, limit int) ([]hermes.RawMessage, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	end := len(p.rows)

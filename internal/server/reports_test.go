@@ -23,9 +23,9 @@ type countingPort struct {
 	histories atomic.Int32
 }
 
-func (p *countingPort) History(ctx context.Context, before string, limit int) ([]hermes.RawMessage, error) {
+func (p *countingPort) History(ctx context.Context, chat, before string, limit int) ([]hermes.RawMessage, error) {
 	p.histories.Add(1)
-	return p.stubPort.History(ctx, before, limit)
+	return p.stubPort.History(ctx, chat, before, limit)
 }
 
 // reportEnv runs a server over a known chat (so nothing is backfilled) whose

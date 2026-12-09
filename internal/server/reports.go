@@ -34,7 +34,7 @@ func (s *Server) fetchReportsLater(a *agent) {
 // row nor a live copy of it, see filterHistory).
 func (s *Server) fetchReports(a *agent) {
 	ctx, cancel := context.WithTimeout(s.ctx, reportTimeout)
-	raw, err := a.port.History(ctx, "", reportRows)
+	raw, err := a.port.History(ctx, "", "", reportRows)
 	cancel()
 	if err != nil {
 		if s.ctx.Err() == nil {

@@ -10,7 +10,8 @@ import (
 // link supervises the connection to the gateway: it dials, reconnects with
 // backoff, keeps the connection alive with pings and hands the ready
 // connection (and the Bot Chat's id) to callers. What runs on a connection
-// is the Agent's.
+// is the Agent's; the set of open chats lives here, under mu, because
+// callers read it with the connection (chats.go).
 type link struct {
 	dial DialFunc
 	log  *slog.Logger
@@ -25,8 +26,10 @@ type link struct {
 
 	mu         sync.Mutex
 	botChat    string
-	cur        *Conn         // ready connection, nil while (re)connecting
-	curChanged chan struct{} // closed and replaced whenever cur changes
+	open       map[string]*openChat           // open chats by session id
+	held       *boundedMap[string, *openChat] // closed chats, for a reopen's events.since (own lock)
+	cur        *Conn                          // ready connection, nil while (re)connecting
+	curChanged chan struct{}                  // closed and replaced whenever cur changes
 	recovers   []time.Time
 }
 
@@ -41,6 +44,8 @@ func newLink(dial DialFunc, log *slog.Logger) *link {
 		pingTimeout:      45 * time.Second,
 		setupTimeout:     30 * time.Second,
 		ready:            make(chan struct{}),
+		open:             map[string]*openChat{},
+		held:             newBoundedMap[string, *openChat](heldChats),
 		curChanged:       make(chan struct{}),
 	}
 }

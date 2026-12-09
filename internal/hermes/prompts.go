@@ -134,12 +134,12 @@ func EncodeClarifyAnswer(a ClarifyAnswer, multi bool) string {
 	return ""
 }
 
-// Answer sends the owner's answer to an open prompt on the current
-// connection. It does not wait for a connection: while disconnected it
+// Answer sends the owner's answer to an open prompt of chat ("" is the Bot
+// Chat; another chat must be open) on the current connection. It does not wait for a connection: while disconnected it
 // returns ErrNotConnected. A prompt settled elsewhere is not an error
 // (AnswerAlreadyResolved); one whose turn or wait ended is AnswerExpired.
 // On-computer prompts are never answered from Hermelien.
-func (a *Agent) Answer(ctx context.Context, ans Answer) (AnswerResult, error) {
+func (a *Agent) Answer(ctx context.Context, chat string, ans Answer) (AnswerResult, error) {
 	if ans.PromptID == "" {
 		return "", errors.New("hermes answer: prompt id required")
 	}
@@ -169,14 +169,15 @@ func (a *Agent) Answer(ctx context.Context, ans Answer) (AnswerResult, error) {
 		return "", fmt.Errorf("hermes answer: unknown prompt kind %q", ans.Kind)
 	}
 
-	c, sid, err := a.link.conn(ctx, noWait, nil)
+	c, sid, err := a.chatConn(ctx, chat, noWait, nil)
+	asked := a.asked(chat)
 	switch ans.Kind {
 	case PromptApproval, PromptClarify:
 		p := OpenPrompt{ID: ans.PromptID, Kind: ans.Kind, Generation: ans.Generation}
 		value, method := ans.Choice, "approval.respond"
 		if ans.Kind == PromptClarify {
 			qa := ans.Answers[0]
-			value, method = EncodeClarifyAnswer(qa, a.asked.isMulti(ans.PromptID, qa)), "clarify.respond"
+			value, method = EncodeClarifyAnswer(qa, asked.isMulti(ans.PromptID, qa)), "clarify.respond"
 		}
 		if err != nil {
 			return "", fmt.Errorf("%s: %w", method, err)
@@ -189,7 +190,7 @@ func (a *Agent) Answer(ctx context.Context, ans Answer) (AnswerResult, error) {
 		}
 		s := sessionOn(c, sid)
 		for _, qa := range ans.Answers {
-			res, err := s.Lock(ctx, ans.PromptID, qa.QID, EncodeClarifyAnswer(qa, a.asked.isMulti(batchKey(ans.PromptID, qa.QID), qa)))
+			res, err := s.Lock(ctx, ans.PromptID, qa.QID, EncodeClarifyAnswer(qa, asked.isMulti(batchKey(ans.PromptID, qa.QID), qa)))
 			if err != nil || res == AnswerExpired {
 				return res, err
 			}
@@ -338,20 +339,22 @@ func (r sessionResumeResult) openPrompts(botChat string) []OpenPrompt {
 	return out
 }
 
-// serverRequest handles one drained server→client request: it never
-// answers, and reports only the requests the translator shows.
+// serverRequest handles one drained server→client request of the Bot Chat
+// or an open chat: it never answers, and reports only the requests the
+// translator shows (window bridges are dropped, whatever the chat).
 func (a *Agent) serverRequest(ctx context.Context, f Frame) {
-	if sessionIDOf(f.Params) != a.BotChatID() {
+	ch := a.chat(sessionIDOf(f.Params))
+	if ch == nil {
 		return
 	}
 	var id string
-	if json.Unmarshal(f.ID, &id) != nil || a.asked.wasCancelled(id) {
+	if json.Unmarshal(f.ID, &id) != nil || ch.asked.wasCancelled(id) {
 		return
 	}
 	p, ok := promptFromRequest(id, f.Method, f.Params)
 	if !ok {
 		return
 	}
-	a.asked.remember(p)
-	a.emit(ctx, Event{AgentID: a.id, Body: PromptOpened{Prompt: p}})
+	ch.asked.remember(p)
+	a.emit(ctx, Event{AgentID: a.id, SessionID: ch.sid, Body: PromptOpened{Prompt: p}})
 }

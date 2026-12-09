@@ -41,18 +41,20 @@ const (
 	QueueUnavailable QueueResult = "unavailable"
 )
 
-// CancelQueued removes a waiting message. It is idempotent, so like Submit it
+// CancelQueued removes a waiting message of chat ("" is the Bot Chat;
+// another chat must be open). It is idempotent, so like Submit it
 // retries on a new connection when the current one drops.
-func (a *Agent) CancelQueued(ctx context.Context, admissionID string) (QueueResult, error) {
-	_, err := sessionCall[noResult](ctx, a, retryNewConn, "prompt.cancel", queueControl(admissionID))
+func (a *Agent) CancelQueued(ctx context.Context, chat, admissionID string) (QueueResult, error) {
+	_, err := sessionCall[noResult](ctx, a, chat, retryNewConn, "prompt.cancel", queueControl(admissionID))
 	return queueOutcome(err)
 }
 
-// SteerQueued hands a waiting message to the running turn. It is sent once: a
+// SteerQueued hands a waiting message of chat to its running turn. It is
+// sent once: a
 // steer whose answer was lost with the connection may or may not have landed,
 // so it reports QueueUnavailable rather than risk a second send.
-func (a *Agent) SteerQueued(ctx context.Context, admissionID string) (QueueResult, error) {
-	_, err := sessionCall[noResult](ctx, a, waitConn, "prompt.steer_queued", queueControl(admissionID))
+func (a *Agent) SteerQueued(ctx context.Context, chat, admissionID string) (QueueResult, error) {
+	_, err := sessionCall[noResult](ctx, a, chat, waitConn, "prompt.steer_queued", queueControl(admissionID))
 	if errors.Is(err, ErrClosed) {
 		return QueueUnavailable, nil
 	}

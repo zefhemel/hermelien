@@ -52,7 +52,7 @@ func (s *Server) reconcile(ctx context.Context, a *agent, g gap) {
 		return // an empty chat is backfilled instead
 	}
 	hctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	raw, err := a.port.History(hctx, "", reconcileMessages)
+	raw, err := a.port.History(hctx, "", "", reconcileMessages)
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {

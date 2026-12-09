@@ -273,7 +273,7 @@ func TestAgentSubmitStreamsEvents(t *testing.T) {
 	s := fakegw.New(rectest.Path(t, recDir+"chat.jsonl"))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	if _, err := a.Submit(ctx, "Reply with exactly: pong", "client-1"); err != nil {
+	if _, err := a.Submit(ctx, "", "Reply with exactly: pong", "client-1"); err != nil {
 		t.Fatal(err)
 	}
 	got := collect(t, ctx, a, is[hermes.MessageComplete])
@@ -296,7 +296,8 @@ func TestAgentSubmitStreamsEvents(t *testing.T) {
 		if e.AgentID != "default" {
 			t.Errorf("event %d AgentID = %q", i, e.AgentID)
 		}
-		if e.Cursor == "" && !is[hermes.ResumeSnapshot](e) {
+		// The global sessions.changed is synthetic: it names no session.
+		if e.Cursor == "" && !is[hermes.ResumeSnapshot](e) && !is[hermes.SessionsChanged](e) {
 			t.Errorf("event %d (%s) has no cursor", i, kind(e))
 		}
 	}
@@ -326,7 +327,7 @@ func TestAgentSubmitRequiresIdempotencyKey(t *testing.T) {
 	s := fakegw.New(rectest.Path(t, recDir+"chat.jsonl"))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	if _, err := a.Submit(ctx, "hi", ""); err == nil {
+	if _, err := a.Submit(ctx, "", "hi", ""); err == nil {
 		t.Fatal("Submit without a key succeeded")
 	}
 	if n := len(requests(s, "prompt.submit")); n != 0 {
@@ -345,7 +346,7 @@ func TestAgentReconnectReplaysWithoutDuplicates(t *testing.T) {
 	s.Speed = 0.1 // seq 44 → 45 is a ~380 ms gap: time to drop mid-stream
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	if _, err := a.Submit(ctx, "Reply with exactly: replay", "4633d30b5215493c4b67aeeb3731ead6"); err != nil {
+	if _, err := a.Submit(ctx, "", "Reply with exactly: replay", "4633d30b5215493c4b67aeeb3731ead6"); err != nil {
 		t.Fatal(err)
 	}
 	cursor := func(seq int) string { return fmt.Sprintf("%s:%d", replayEpoch, seq) }
@@ -438,7 +439,7 @@ func TestAgentHistoryPagesLatestFirst(t *testing.T) {
 	defer s.Close()
 	a, ctx := startAgent(t, s)
 
-	page1, err := a.History(ctx, "", 10)
+	page1, err := a.History(ctx, "", "", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,7 +459,7 @@ func TestAgentHistoryPagesLatestFirst(t *testing.T) {
 		t.Errorf("CreatedAt = %v, %v", page1[0].CreatedAt, page1[1].CreatedAt)
 	}
 
-	page2, err := a.History(ctx, page1[0].ID, 3)
+	page2, err := a.History(ctx, "", page1[0].ID, 3)
 	if err != nil {
 		t.Fatal(err)
 	}

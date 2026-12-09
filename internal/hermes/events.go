@@ -13,8 +13,8 @@ import (
 
 // EventBody is what an Event says: one of MessageStart, WakeUp, MessageDelta,
 // MessageComplete, ThinkingDelta, ToolCall, BackgroundStarted, SessionInfo,
-// SubagentEvent, TodoList, PromptOpened, PromptClosed, ResumeSnapshot, Resync
-// or Unknown.
+// SubagentEvent, TodoList, PromptOpened, PromptClosed, ResumeSnapshot, Resync,
+// ChatClosed, SessionsChanged or Unknown.
 type EventBody interface{ isEvent() }
 
 // MessageStart: a turn starts (message.start).
@@ -298,6 +298,16 @@ type ResumeSnapshot struct {
 // missing; consumers should reconcile with History. A Resync has no Cursor.
 type Resync struct{}
 
+// ChatClosed is a synthetic event: the Agent closed an open chat that its
+// caller did not close (CloseChat and ArchiveSession report nothing).
+// Reason is "unreachable" (its resume failed on a reconnect) or "archived"
+// (it was archived elsewhere).
+type ChatClosed struct{ Reason string }
+
+// SessionsChanged: the agent's list of sessions changed (the global
+// sessions.changed, which names no session; it fires several times a turn).
+type SessionsChanged struct{}
+
 // Unknown is an event Hermelien does not use (agent.step, session.usage, …),
 // or a malformed one of a kind it does use.
 type Unknown struct{ Kind string }
@@ -316,6 +326,8 @@ func (PromptOpened) isEvent()      {}
 func (PromptClosed) isEvent()      {}
 func (ResumeSnapshot) isEvent()    {}
 func (Resync) isEvent()            {}
+func (ChatClosed) isEvent()        {}
+func (SessionsChanged) isEvent()   {}
 func (Unknown) isEvent()           {}
 
 // DecodeEvent decodes one session event: the params of an "event"

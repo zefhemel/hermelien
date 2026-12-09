@@ -75,7 +75,7 @@ func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) history(ctx context.Context, agentID string, port AgentPort, before string, limit int) ([]protocol.Message, error) {
-	raw, err := port.History(ctx, before, limit)
+	raw, err := port.History(ctx, "", before, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +88,7 @@ func (s *Server) historyBefore(ctx context.Context, agentID string, port AgentPo
 	var out []protocol.Message // oldest first
 	before := ""
 	for i := 0; i < historySeekPages && len(out) < limit; i++ {
-		raw, err := port.History(ctx, before, limit)
+		raw, err := port.History(ctx, "", before, limit)
 		if err != nil {
 			return nil, err
 		}

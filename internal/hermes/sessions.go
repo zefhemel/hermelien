@@ -82,6 +82,8 @@ func IsLocalSource(source string) bool {
 // from live only and puts the Bot Chat on top; later pages continue the
 // stored scope. With a Query, stored sessions are Hermes's answer to it and
 // live ones are filtered here by title or id. Hidden sessions are left out.
+// A chat Hermelien holds open is Open, and its Running and Revision come
+// from its own events.
 func (a *Agent) Sessions(ctx context.Context, q SessionQuery) (SessionPage, error) {
 	limit := q.Limit
 	if limit <= 0 {
@@ -124,6 +126,7 @@ func (a *Agent) Sessions(ctx context.Context, q SessionQuery) (SessionPage, erro
 	for _, r := range stored.Sessions {
 		add(r, false)
 	}
+	a.link.markOpen(rows)
 	slices.SortStableFunc(rows, func(x, y SessionSummary) int { return y.activeAt().Compare(x.activeAt()) })
 	if q.Cursor == "" && home != "" && (q.Query == "" || matchesQuery(q.Query, botChatTitle, home)) {
 		page.Sessions = append(page.Sessions, SessionSummary{ID: home, RootID: home, Title: botChatTitle, Home: true, Open: true})
@@ -223,9 +226,12 @@ func (a *Agent) SessionTranscript(ctx context.Context, sid, before string, limit
 
 // ArchiveSession archives (or, with archived false, unarchives) session
 // sid. requestID is the mutation's idempotency key ("" makes one). The
-// first try expects revision 0; revisions rise with every turn, so a
-// revision_conflict is expected, and it is retried once with the revision
-// the conflict names. The Bot Chat is refused (ErrHomeChat).
+// first try expects the open chat's last known revision, else 0; revisions
+// rise with every turn, so a revision_conflict is expected, and it is
+// retried once with the revision the conflict names. The Bot Chat is
+// refused (ErrHomeChat), and so is an open chat whose turn runs
+// (ErrChatRunning); another open chat is closed first (CloseChat, which
+// reports nothing).
 func (a *Agent) ArchiveSession(ctx context.Context, sid string, archived bool, requestID string) error {
 	if sid == "" {
 		return ErrHomeChat
@@ -239,11 +245,20 @@ func (a *Agent) ArchiveSession(ctx context.Context, sid string, archived bool, r
 	if sid == home {
 		return ErrHomeChat
 	}
+	revision, running, open := a.link.openState(sid)
+	if running {
+		return ErrChatRunning
+	}
+	if open {
+		if err := a.CloseChat(ctx, sid); err != nil {
+			return fmt.Errorf("hermes archive: %w", err)
+		}
+	}
 	if requestID == "" {
 		requestID = newRequestID()
 	}
 	p := sessionMutateParams{
-		SessionID: sid, RequestID: requestID, ExpectedRevision: 0,
+		SessionID: sid, RequestID: requestID, ExpectedRevision: revision,
 		Operation: "archive", Payload: map[string]bool{"archived": archived},
 	}
 	err = c.Call(ctx, "session.mutate", p, nil)

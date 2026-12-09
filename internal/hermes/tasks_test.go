@@ -19,10 +19,10 @@ func TestSubagentsFromRecording(t *testing.T) {
 	s := fakegw.New(rectest.Path(t, recDir+"subagent.jsonl"))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	if _, err := a.Submit(ctx, "probe", "778c98abc031ecf111150a5c61ea9cc6"); err != nil {
+	if _, err := a.Submit(ctx, "", "probe", "778c98abc031ecf111150a5c61ea9cc6"); err != nil {
 		t.Fatal(err)
 	}
-	subs, err := a.Subagents(ctx)
+	subs, err := a.Subagents(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestSubagentsFromRecording(t *testing.T) {
 	collect(t, ctx, a, func(e hermes.Event) bool {
 		return is[hermes.MessageComplete](e) && e.AdmissionID == "25abdc2132254d88b1c4a62102c83e42"
 	})
-	subs, err = a.Subagents(ctx)
+	subs, err = a.Subagents(ctx, "")
 	if err != nil || len(subs) != 0 {
 		t.Errorf("Subagents after completion = %+v, %v; want none", subs, err)
 	}
@@ -55,11 +55,11 @@ func TestProcessesFromRecording(t *testing.T) {
 	s := fakegw.New(rectest.Path(t, recDir+"process.jsonl"))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	if _, err := a.Submit(ctx, "probe", "e454a5b57dd55e9ef225ee860ed2f4b0"); err != nil {
+	if _, err := a.Submit(ctx, "", "probe", "e454a5b57dd55e9ef225ee860ed2f4b0"); err != nil {
 		t.Fatal(err)
 	}
 	collect(t, ctx, a, is[hermes.MessageComplete])
-	procs, err := a.Processes(ctx)
+	procs, err := a.Processes(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestProcessesFromRecording(t *testing.T) {
 	}
 
 	collect(t, ctx, a, is[hermes.MessageComplete])
-	procs, err = a.Processes(ctx)
+	procs, err = a.Processes(ctx, "")
 	if err != nil || len(procs) != 1 {
 		t.Fatalf("Processes after exit = %+v, %v", procs, err)
 	}
@@ -96,13 +96,13 @@ func TestStopProcessParams(t *testing.T) {
 	))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	if err := a.StopProcess(ctx, "proc_1"); err != nil {
+	if err := a.StopProcess(ctx, "", "proc_1"); err != nil {
 		t.Errorf("StopProcess: %v", err)
 	}
-	if err := a.StopProcess(ctx, "proc_1"); err != nil {
+	if err := a.StopProcess(ctx, "", "proc_1"); err != nil {
 		t.Errorf("StopProcess of an exited process: %v", err)
 	}
-	if err := a.StopProcess(ctx, "proc_1"); err == nil {
+	if err := a.StopProcess(ctx, "", "proc_1"); err == nil {
 		t.Error("StopProcess with status error succeeded")
 	}
 	kill := requests(s, "process.kill")
@@ -123,10 +123,10 @@ func TestSteerRejected(t *testing.T) {
 	))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	if queued, err := a.SteerSubagent(ctx, "sa-1", "faster"); err != nil || !queued {
+	if queued, err := a.SteerSubagent(ctx, "", "sa-1", "faster"); err != nil || !queued {
 		t.Errorf("first steer = %v, %v; want queued", queued, err)
 	}
-	if queued, err := a.SteerSubagent(ctx, "sa-1", "faster"); err != nil || queued {
+	if queued, err := a.SteerSubagent(ctx, "", "sa-1", "faster"); err != nil || queued {
 		t.Errorf("second steer = %v, %v; want rejected", queued, err)
 	}
 	st := requests(s, "subagent.steer")
@@ -154,12 +154,12 @@ func TestSubagentsNoLiveTurn(t *testing.T) {
 	defer s.Close()
 	a, ctx := startAgent(t, s)
 	for i := 0; i < 3; i++ {
-		subs, err := a.Subagents(ctx)
+		subs, err := a.Subagents(ctx, "")
 		if err != nil || len(subs) != 0 {
 			t.Errorf("call %d: Subagents = %+v, %v; want none, no error", i+1, subs, err)
 		}
 	}
-	if _, err := a.Subagents(ctx); err == nil {
+	if _, err := a.Subagents(ctx, ""); err == nil {
 		t.Error("an internal error was swallowed")
 	}
 }
@@ -180,19 +180,19 @@ func TestTaskControlParams(t *testing.T) {
 	defer s.Close()
 	a, ctx := startAgent(t, s)
 
-	if text, err := a.SubagentTail(ctx, "sa-1"); err != nil || text != "step 3 of 5" {
+	if text, err := a.SubagentTail(ctx, "", "sa-1"); err != nil || text != "step 3 of 5" {
 		t.Errorf("SubagentTail = %q, %v", text, err)
 	}
-	if err := a.StopSubagent(ctx, "sa-1"); err != nil {
+	if err := a.StopSubagent(ctx, "", "sa-1"); err != nil {
 		t.Errorf("StopSubagent: %v", err)
 	}
-	if err := a.StopSubagent(ctx, "sa-1"); err != nil {
+	if err := a.StopSubagent(ctx, "", "sa-1"); err != nil {
 		t.Errorf("StopSubagent of a finished subagent: %v", err)
 	}
-	if err := a.StopTurn(ctx, 42); err != nil {
+	if err := a.StopTurn(ctx, "", 42); err != nil {
 		t.Errorf("StopTurn: %v", err)
 	}
-	if err := a.StopTurn(ctx, 42); err != nil {
+	if err := a.StopTurn(ctx, "", 42); err != nil {
 		t.Errorf("StopTurn of an ended turn: %v", err)
 	}
 
@@ -224,13 +224,13 @@ func TestStopProcessGone(t *testing.T) {
 	))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	if err := a.StopProcess(ctx, "proc_1"); err != nil {
+	if err := a.StopProcess(ctx, "", "proc_1"); err != nil {
 		t.Errorf("StopProcess of a process that is gone: %v", err)
 	}
-	if err := a.StopProcess(ctx, "proc_1"); err != nil {
+	if err := a.StopProcess(ctx, "", "proc_1"); err != nil {
 		t.Errorf("StopProcess of an unknown process (legacy path): %v", err)
 	}
-	if err := a.StopProcess(ctx, "proc_1"); err == nil {
+	if err := a.StopProcess(ctx, "", "proc_1"); err == nil {
 		t.Error("StopProcess swallowed permission_denied")
 	}
 }

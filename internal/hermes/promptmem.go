@@ -5,7 +5,7 @@ const (
 	maxRememberedCancels   = 256
 )
 
-// promptMemory is what the Agent remembers of Hermes's questions, for
+// promptMemory is what the Agent remembers of one chat's questions, for
 // answering them and for dropping settled ones. It is safe for concurrent use.
 type promptMemory struct {
 	multi     *boundedMap[string, bool]     // question (prompt id or batchKey) → multi-select

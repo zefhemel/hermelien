@@ -97,7 +97,7 @@ func (s *Server) backfill(ctx context.Context, a *agent) {
 	delay := time.Second
 	for attempt := 1; ; attempt++ {
 		hctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		raw, err := a.port.History(hctx, "", backfillMessages)
+		raw, err := a.port.History(hctx, "", "", backfillMessages)
 		cancel()
 		if err == nil {
 			added := a.commit(s, func(*translate.Translator) []protocol.Event {

@@ -75,14 +75,14 @@ func TestContractDefaultAgent(t *testing.T) {
 		t.Fatal("no Bot Chat id")
 	}
 
-	hist, err := a.History(ctx, "", 5)
+	hist, err := a.History(ctx, "", "", 5)
 	if err != nil {
 		t.Fatalf("History: %v", err)
 	}
 	if len(hist) == 0 {
 		t.Fatal("History returned no messages for an existing Bot Chat")
 	}
-	older, err := a.History(ctx, hist[0].ID, 5)
+	older, err := a.History(ctx, "", hist[0].ID, 5)
 	if err != nil {
 		t.Fatalf("History page 2: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestContractDefaultAgent(t *testing.T) {
 
 	pctx, pcancel := context.WithTimeout(ctx, 120*time.Second)
 	defer pcancel()
-	if _, err := a.Submit(pctx, "Reply with exactly: pong", newKey()); err != nil {
+	if _, err := a.Submit(pctx, "", "Reply with exactly: pong", newKey()); err != nil {
 		t.Fatalf("Submit: %v", err)
 	}
 	e := waitComplete(t, pctx, a, "pong")

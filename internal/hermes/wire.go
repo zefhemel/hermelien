@@ -109,6 +109,7 @@ type sessionResumeResult struct {
 	StoredSessionID string             `json:"stored_session_id"`
 	LastSequence    int64              `json:"last_sequence"`
 	ReplayEpoch     string             `json:"replay_epoch"`
+	Revision        jsonInt            `json:"revision"`
 	Running         bool               `json:"running"`
 	Pending         []PendingAdmission `json:"pending"`
 
@@ -116,6 +117,12 @@ type sessionResumeResult struct {
 	Prompts             []json.RawMessage `json:"prompts"`       // open controls, shaped like their events' payloads
 	OpenRequests        []openRequest     `json:"open_requests"` // open server requests
 	PendingConnection   json.RawMessage   `json:"pending_connection"`
+}
+
+// sessionDetachParams are session.detach's: without end_reason it is a
+// viewer leaving, not the session ending.
+type sessionDetachParams struct {
+	SessionID string `json:"session_id"`
 }
 
 type eventsSinceParams struct {

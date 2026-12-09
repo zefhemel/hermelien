@@ -37,7 +37,7 @@ func newFakeAgent() *fakeAgent {
 	return &fakeAgent{stubPort: newStubPort(0, time.Unix(1_800_000_000, 0)), steerOK: true}
 }
 
-func (f *fakeAgent) Answer(ctx context.Context, a hermes.Answer) (hermes.AnswerResult, error) {
+func (f *fakeAgent) Answer(ctx context.Context, _ string, a hermes.Answer) (hermes.AnswerResult, error) {
 	f.mu.Lock()
 	f.answers = append(f.answers, a)
 	gate, answer := f.gate, f.answer
@@ -61,7 +61,7 @@ func (f *fakeAgent) record(call string) {
 	f.mu.Unlock()
 }
 
-func (f *fakeAgent) Subagents(context.Context) ([]hermes.Subagent, error) {
+func (f *fakeAgent) Subagents(context.Context, string) ([]hermes.Subagent, error) {
 	f.record("list subagents")
 	f.mu.Lock()
 	fn := f.subagents
@@ -72,7 +72,7 @@ func (f *fakeAgent) Subagents(context.Context) ([]hermes.Subagent, error) {
 	return fn()
 }
 
-func (f *fakeAgent) Processes(context.Context) ([]hermes.Process, error) {
+func (f *fakeAgent) Processes(context.Context, string) ([]hermes.Process, error) {
 	f.record("list processes")
 	f.mu.Lock()
 	fn := f.processes
@@ -83,36 +83,36 @@ func (f *fakeAgent) Processes(context.Context) ([]hermes.Process, error) {
 	return fn()
 }
 
-func (f *fakeAgent) StopSubagent(_ context.Context, id string) error {
+func (f *fakeAgent) StopSubagent(_ context.Context, _, id string) error {
 	f.record("stop subagent " + id)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.stopErr
 }
 
-func (f *fakeAgent) SteerSubagent(_ context.Context, id, text string) (bool, error) {
+func (f *fakeAgent) SteerSubagent(_ context.Context, _, id, text string) (bool, error) {
 	f.record("steer subagent " + id + ": " + text)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.steerOK, nil
 }
 
-func (f *fakeAgent) StopProcess(_ context.Context, id string) error {
+func (f *fakeAgent) StopProcess(_ context.Context, _, id string) error {
 	f.record("stop process " + id)
 	return nil
 }
 
-func (f *fakeAgent) StopTurn(_ context.Context, gen int64) error {
+func (f *fakeAgent) StopTurn(_ context.Context, _ string, gen int64) error {
 	f.record(fmt.Sprintf("stop turn %d", gen))
 	return nil
 }
 
-func (f *fakeAgent) CancelQueued(_ context.Context, admissionID string) (hermes.QueueResult, error) {
+func (f *fakeAgent) CancelQueued(_ context.Context, _, admissionID string) (hermes.QueueResult, error) {
 	f.record("cancel " + admissionID)
 	return f.queueResult(), nil
 }
 
-func (f *fakeAgent) SteerQueued(_ context.Context, admissionID string) (hermes.QueueResult, error) {
+func (f *fakeAgent) SteerQueued(_ context.Context, _, admissionID string) (hermes.QueueResult, error) {
 	f.record("steer " + admissionID)
 	return f.queueResult(), nil
 }

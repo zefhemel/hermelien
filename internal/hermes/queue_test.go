@@ -36,7 +36,7 @@ func TestSubmitQueuedReturnsAdmission(t *testing.T) {
 	a, ctx := startAgent(t, s)
 	want := []string{queuedAdmission, "91807af24cb940cc9ba1b7aa05610685", cancelledAdmision}
 	for i, key := range []string{"k1", "k2", "k3"} {
-		res, err := a.Submit(ctx, "text "+key, key)
+		res, err := a.Submit(ctx, "", "text "+key, key)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -64,11 +64,11 @@ func TestCancelQueued(t *testing.T) {
 	defer s.Close()
 	a, ctx := startAgent(t, s)
 	for _, key := range []string{"k1", "k2", "k3"} {
-		if _, err := a.Submit(ctx, "x", key); err != nil {
+		if _, err := a.Submit(ctx, "", "x", key); err != nil {
 			t.Fatal(err)
 		}
 	}
-	res, err := a.CancelQueued(ctx, cancelledAdmision)
+	res, err := a.CancelQueued(ctx, "", cancelledAdmision)
 	if err != nil || res != hermes.QueueDone {
 		t.Fatalf("CancelQueued = %q, %v", res, err)
 	}
@@ -87,11 +87,11 @@ func TestSteerQueued(t *testing.T) {
 	defer s.Close()
 	a, ctx := startAgent(t, s)
 	for _, key := range []string{"k1", "k2"} {
-		if _, err := a.Submit(ctx, "x", key); err != nil {
+		if _, err := a.Submit(ctx, "", "x", key); err != nil {
 			t.Fatal(err)
 		}
 	}
-	res, err := a.SteerQueued(ctx, steeredAdmission)
+	res, err := a.SteerQueued(ctx, "", steeredAdmission)
 	if err != nil || res != hermes.QueueDone {
 		t.Fatalf("SteerQueued = %q, %v", res, err)
 	}
@@ -182,16 +182,16 @@ func TestQueueRefusals(t *testing.T) {
 				defer s.Close()
 				a, ctx := startAgent(t, s)
 				for _, key := range []string{"k1", "k2", "k3"}[:keys] {
-					if _, err := a.Submit(ctx, "x", key); err != nil {
+					if _, err := a.Submit(ctx, "", "x", key); err != nil {
 						t.Fatal(err)
 					}
 				}
 				var res hermes.QueueResult
 				var err error
 				if steer {
-					res, err = a.SteerQueued(ctx, steeredAdmission)
+					res, err = a.SteerQueued(ctx, "", steeredAdmission)
 				} else {
-					res, err = a.CancelQueued(ctx, cancelledAdmision)
+					res, err = a.CancelQueued(ctx, "", cancelledAdmision)
 				}
 				if tc.want == "" {
 					if err == nil {

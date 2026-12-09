@@ -6,13 +6,14 @@ import (
 	"time"
 )
 
-// Background work of the Bot Chat: delegated subagents, background
-// processes and the running turn (docs/hermes-protocol-notes.md,
-// "Background work"). Every method uses the current connection and returns
-// ErrNotConnected while there is none; params carry exactly the documented
-// keys.
+// Background work of a chat (the Bot Chat, "", or an open chat): delegated
+// subagents, background processes and the running turn
+// (docs/hermes-protocol-notes.md, "Background work"). Every method uses the
+// current connection and returns ErrNotConnected while there is none, and
+// ErrChatNotOpen for a chat that isn't open (so polling a closed chat sends
+// nothing); params carry exactly the documented keys.
 
-// Subagent is one live delegated child of the Bot Chat. Finished subagents
+// Subagent is one live delegated child of a chat. Finished subagents
 // leave subagent.list.
 type Subagent struct {
 	ID, ParentID, Goal, LastTool string
@@ -22,7 +23,7 @@ type Subagent struct {
 	AcceptingSteer               bool
 }
 
-// Process is one background process started by the Bot Chat.
+// Process is one background process started by a chat.
 type Process struct {
 	ID, Command, Status string // Status: running | exited
 	ExitCode            *int
@@ -94,10 +95,10 @@ type processListResult struct {
 	} `json:"processes"`
 }
 
-// Subagents lists the Bot Chat's live subagents (subagent.list). With no
+// Subagents lists chat's live subagents (subagent.list). With no
 // live turn the list is empty, not an error.
-func (a *Agent) Subagents(ctx context.Context) ([]Subagent, error) {
-	res, err := sessionCall[subagentListResult](ctx, a, noWait, "subagent.list", sessionOnly)
+func (a *Agent) Subagents(ctx context.Context, chat string) ([]Subagent, error) {
+	res, err := sessionCall[subagentListResult](ctx, a, chat, noWait, "subagent.list", sessionOnly)
 	if noLiveTurn(err) {
 		return []Subagent{}, nil
 	}
@@ -116,15 +117,15 @@ func (a *Agent) Subagents(ctx context.Context) ([]Subagent, error) {
 
 // SubagentTail returns the end of a subagent's live transcript (≤16 KB);
 // "" when it is not available (yet, or any more).
-func (a *Agent) SubagentTail(ctx context.Context, id string) (string, error) {
-	res, err := sessionCall[subagentTailResult](ctx, a, noWait, "subagent.tail", subagent(id))
+func (a *Agent) SubagentTail(ctx context.Context, chat, id string) (string, error) {
+	res, err := sessionCall[subagentTailResult](ctx, a, chat, noWait, "subagent.tail", subagent(id))
 	return res.Text, err
 }
 
 // StopSubagent interrupts a subagent (subagent.interrupt). A subagent that
 // is already gone is not an error.
-func (a *Agent) StopSubagent(ctx context.Context, id string) error {
-	_, err := sessionCall[noResult](ctx, a, noWait, "subagent.interrupt", subagent(id))
+func (a *Agent) StopSubagent(ctx context.Context, chat, id string) error {
+	_, err := sessionCall[noResult](ctx, a, chat, noWait, "subagent.interrupt", subagent(id))
 	if noLiveTurn(err) {
 		return nil
 	}
@@ -133,8 +134,8 @@ func (a *Agent) StopSubagent(ctx context.Context, id string) error {
 
 // SteerSubagent queues text for a live subagent (subagent.steer). queued is
 // false when Hermes rejected it (the subagent no longer accepts steering).
-func (a *Agent) SteerSubagent(ctx context.Context, id, text string) (queued bool, err error) {
-	res, err := sessionCall[statusResult](ctx, a, noWait, "subagent.steer", func(sid string) subagentSteerParams {
+func (a *Agent) SteerSubagent(ctx context.Context, chat, id, text string) (queued bool, err error) {
+	res, err := sessionCall[statusResult](ctx, a, chat, noWait, "subagent.steer", func(sid string) subagentSteerParams {
 		return subagentSteerParams{SessionID: sid, SubagentID: id, Text: text}
 	})
 	if err != nil {
@@ -149,10 +150,10 @@ func (a *Agent) SteerSubagent(ctx context.Context, id, text string) (queued bool
 	return false, fmt.Errorf("subagent.steer: unexpected status %q", res.Status)
 }
 
-// Processes lists the Bot Chat's background processes (process.list),
+// Processes lists chat's background processes (process.list),
 // running and recently exited.
-func (a *Agent) Processes(ctx context.Context) ([]Process, error) {
-	res, err := sessionCall[processListResult](ctx, a, noWait, "process.list", sessionOnly)
+func (a *Agent) Processes(ctx context.Context, chat string) ([]Process, error) {
+	res, err := sessionCall[processListResult](ctx, a, chat, noWait, "process.list", sessionOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -168,8 +169,8 @@ func (a *Agent) Processes(ctx context.Context) ([]Process, error) {
 
 // StopProcess kills a background process (process.kill). A process that
 // has already exited or is unknown is not an error.
-func (a *Agent) StopProcess(ctx context.Context, id string) error {
-	res, err := sessionCall[processKillResult](ctx, a, noWait, "process.kill", func(sid string) processKillParams {
+func (a *Agent) StopProcess(ctx context.Context, chat, id string) error {
+	res, err := sessionCall[processKillResult](ctx, a, chat, noWait, "process.kill", func(sid string) processKillParams {
 		return processKillParams{SessionID: sid, ProcessID: id}
 	})
 	if processGone(err) {
@@ -185,10 +186,10 @@ func (a *Agent) StopProcess(ctx context.Context, id string) error {
 	return fmt.Errorf("process.kill: status %q: %s", res.Status, res.Error)
 }
 
-// StopTurn interrupts the Bot Chat's running turn of the given generation
+// StopTurn interrupts chat's running turn of the given generation
 // (session.interrupt). A turn that has already ended is not an error.
-func (a *Agent) StopTurn(ctx context.Context, generation int64) error {
-	_, err := sessionCall[noResult](ctx, a, noWait, "session.interrupt", func(sid string) sessionInterruptParams {
+func (a *Agent) StopTurn(ctx context.Context, chat string, generation int64) error {
+	_, err := sessionCall[noResult](ctx, a, chat, noWait, "session.interrupt", func(sid string) sessionInterruptParams {
 		return sessionInterruptParams{SessionID: sid, ExecutionGeneration: generation}
 	})
 	if asRPCError(err).HasReason("stale_generation") {

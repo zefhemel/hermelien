@@ -5,7 +5,8 @@ import (
 	"time"
 )
 
-// cursor is the Bot Chat's stream position: the replay epoch and the last
+// cursor is one chat's stream position (the Bot Chat's, or an open chat's:
+// replay epochs differ per session): the replay epoch and the last
 // delivered sequence number. It decides which events are new, when the
 // stream lost continuity (resync) and when a hole is worth filling from the
 // replay ring. It does no I/O; the Agent acts on its answers.

@@ -28,6 +28,9 @@ type Session struct {
 	Epoch      string
 	LastSeq    int64
 	Generation int64
+	// Revision is the session's revision at the last Resume (it rises with
+	// every turn and mutation).
+	Revision int64
 	// CapabilitiesRefused is the gateway's refusal of client.capabilities
 	// (nil when it accepted); the session works without it.
 	CapabilitiesRefused error
@@ -146,6 +149,7 @@ func (s *Session) Resume(ctx context.Context) (ResumeSnapshot, error) {
 		return ResumeSnapshot{}, fmt.Errorf("session.resume: %w", err)
 	}
 	s.Epoch, s.LastSeq, s.Generation = res.ReplayEpoch, res.LastSequence, int64(res.ExecutionGeneration)
+	s.Revision = int64(res.Revision)
 	var pending []PendingAdmission
 	for _, p := range res.Pending {
 		if p.AdmissionID != "" {

@@ -95,7 +95,7 @@ func (s *Server) handleAnswer(sess *session, f protocol.AnswerFrame) {
 	}
 
 	s.goHermes(answerTimeout, "answer", func(ctx context.Context) error {
-		res, err := a.port.Answer(ctx, ans)
+		res, err := a.port.Answer(ctx, "", ans)
 		if err != nil {
 			a.commit(s, func(tr *translate.Translator) []protocol.Event { return tr.AbortAnswer(f.PromptID) })
 			s.claims.fail(f.ClientID, errCopyAnswer)
@@ -168,14 +168,14 @@ func (s *Server) handleTaskAction(sess *session, f protocol.TaskActionFrame) {
 		switch {
 		case f.Action == protocol.TaskActionSteer:
 			var queued bool
-			queued, err = a.port.SteerSubagent(ctx, target.HermesID, text)
+			queued, err = a.port.SteerSubagent(ctx, "", target.HermesID, text)
 			rejected = err == nil && !queued
 		case target.Kind == protocol.TaskSubagent:
-			err = a.port.StopSubagent(ctx, target.HermesID)
+			err = a.port.StopSubagent(ctx, "", target.HermesID)
 		case target.Kind == protocol.TaskProcess:
-			err = a.port.StopProcess(ctx, target.HermesID)
+			err = a.port.StopProcess(ctx, "", target.HermesID)
 		case target.Kind == protocol.TaskTurn:
-			err = a.port.StopTurn(ctx, target.Generation)
+			err = a.port.StopTurn(ctx, "", target.Generation)
 		default:
 			err = errors.New("unknown task kind " + string(target.Kind))
 		}
@@ -232,9 +232,9 @@ func (s *Server) handleQueueAction(sess *session, f protocol.QueueActionFrame) {
 		state := protocol.StateCancelled
 		if f.Action == protocol.QueueActionSteer {
 			state = protocol.StateSteering
-			res, err = a.port.SteerQueued(ctx, admission)
+			res, err = a.port.SteerQueued(ctx, "", admission)
 		} else {
-			res, err = a.port.CancelQueued(ctx, admission)
+			res, err = a.port.CancelQueued(ctx, "", admission)
 		}
 		switch {
 		case err != nil:
@@ -299,7 +299,7 @@ func (s *Server) refreshTasks(ctx context.Context, a *agent) {
 		subs, procs := a.tr.RunningWork()
 		if subs {
 			cctx, cancel := context.WithTimeout(ctx, taskTimeout)
-			list, err := a.port.Subagents(cctx)
+			list, err := a.port.Subagents(cctx, "")
 			cancel()
 			if err == nil {
 				a.commit(s, func(tr *translate.Translator) []protocol.Event { return tr.ReconcileSubagents(list) })
@@ -309,7 +309,7 @@ func (s *Server) refreshTasks(ctx context.Context, a *agent) {
 		}
 		if procs {
 			cctx, cancel := context.WithTimeout(ctx, taskTimeout)
-			list, err := a.port.Processes(cctx)
+			list, err := a.port.Processes(cctx, "")
 			cancel()
 			if err == nil {
 				a.commit(s, func(tr *translate.Translator) []protocol.Event { return tr.ReconcileProcesses(list) })

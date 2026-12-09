@@ -171,7 +171,7 @@ func TestApprovalAnswerSendsExactParams(t *testing.T) {
 	a, ctx := startAgent(t, s)
 	ans := hermes.Answer{PromptID: "p1", Kind: hermes.PromptApproval, Generation: 89, Choice: "once"}
 	for i, want := range []hermes.AnswerResult{hermes.AnswerResolved, hermes.AnswerAlreadyResolved, hermes.AnswerExpired} {
-		got, err := a.Answer(ctx, ans)
+		got, err := a.Answer(ctx, "", ans)
 		if err != nil || got != want {
 			t.Errorf("answer %d = %q, %v; want %q", i+1, got, err, want)
 		}
@@ -195,7 +195,7 @@ func TestApprovalAnswerSendsExactParams(t *testing.T) {
 		{PromptID: "p1", Kind: hermes.PromptApproval, Generation: 89, Choice: ""},
 		{PromptID: "srq-1", Kind: hermes.PromptOnComputer},
 	} {
-		if _, err := a.Answer(ctx, bad); err == nil {
+		if _, err := a.Answer(ctx, "", bad); err == nil {
 			t.Errorf("Answer(%+v) succeeded", bad)
 		}
 	}
@@ -206,7 +206,7 @@ func TestApprovalAnswerSendsExactParams(t *testing.T) {
 
 func TestAnswerNeedsConnection(t *testing.T) {
 	a := hermes.NewAgent("default", nil)
-	_, err := a.Answer(context.Background(), hermes.Answer{PromptID: "p1", Kind: hermes.PromptApproval, Generation: 1, Choice: "deny"})
+	_, err := a.Answer(context.Background(), "", hermes.Answer{PromptID: "p1", Kind: hermes.PromptApproval, Generation: 1, Choice: "deny"})
 	if !errors.Is(err, hermes.ErrNotConnected) {
 		t.Errorf("err = %v, want ErrNotConnected", err)
 	}
@@ -256,7 +256,7 @@ func TestClarifyAnswerSendsEncodedString(t *testing.T) {
 	defer s.Close()
 	a, ctx := startAgent(t, s)
 	collect(t, ctx, a, is[hermes.PromptOpened])
-	res, err := a.Answer(ctx, hermes.Answer{PromptID: "q-multi", Kind: hermes.PromptClarify, Generation: 7,
+	res, err := a.Answer(ctx, "", hermes.Answer{PromptID: "q-multi", Kind: hermes.PromptClarify, Generation: 7,
 		Answers: []hermes.ClarifyAnswer{{Choices: []string{"plum"}}}})
 	if err != nil || res != hermes.AnswerResolved {
 		t.Fatalf("Answer = %q, %v", res, err)
@@ -297,7 +297,7 @@ func TestClarifyBatchAnswerUsesLock(t *testing.T) {
 		t.Errorf("Request =\n%+v\nwant\n%+v", req, wantReq)
 	}
 
-	res, err := a.Answer(ctx, hermes.Answer{PromptID: "srq-3bdb3447ebd4", Kind: hermes.PromptClarifyBatch, Answers: []hermes.ClarifyAnswer{
+	res, err := a.Answer(ctx, "", hermes.Answer{PromptID: "srq-3bdb3447ebd4", Kind: hermes.PromptClarifyBatch, Answers: []hermes.ClarifyAnswer{
 		{QID: "q0", Choices: []string{"red (Recommended)"}},
 		{QID: "q1", Choices: []string{"apple (Recommended)", "plum"}},
 	}})
@@ -317,7 +317,7 @@ func TestClarifyBatchAnswerUsesLock(t *testing.T) {
 		}
 	}
 
-	res, err = a.Answer(ctx, hermes.Answer{PromptID: "srq-3bdb3447ebd4", Kind: hermes.PromptClarifyBatch,
+	res, err = a.Answer(ctx, "", hermes.Answer{PromptID: "srq-3bdb3447ebd4", Kind: hermes.PromptClarifyBatch,
 		Answers: []hermes.ClarifyAnswer{{QID: "q0", Skipped: true}}})
 	if err != nil || res != hermes.AnswerExpired {
 		t.Errorf("late answer = %q, %v; want expired", res, err)
@@ -469,7 +469,7 @@ func TestApprovalRecordingRoundTrip(t *testing.T) {
 	s := fakegw.New(rectest.Path(t, recDir+"approval.jsonl"))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	if _, err := a.Submit(ctx, "probe", "99be1797481b835067d3f86ab8c3336a"); err != nil {
+	if _, err := a.Submit(ctx, "", "probe", "99be1797481b835067d3f86ab8c3336a"); err != nil {
 		t.Fatal(err)
 	}
 	got := collect(t, ctx, a, is[hermes.PromptOpened])
@@ -478,7 +478,7 @@ func TestApprovalRecordingRoundTrip(t *testing.T) {
 	if ev.Generation == 0 || pl.ID == "" || pl.Kind != hermes.PromptApproval {
 		t.Fatalf("approval.request = %+v", ev)
 	}
-	res, err := a.Answer(ctx, hermes.Answer{PromptID: pl.ID, Kind: hermes.PromptApproval, Generation: ev.Generation, Choice: "once"})
+	res, err := a.Answer(ctx, "", hermes.Answer{PromptID: pl.ID, Kind: hermes.PromptApproval, Generation: ev.Generation, Choice: "once"})
 	if err != nil || res != hermes.AnswerResolved {
 		t.Fatalf("Answer = %q, %v", res, err)
 	}
@@ -487,7 +487,7 @@ func TestApprovalRecordingRoundTrip(t *testing.T) {
 		t.Errorf("no approval.settled before completion: %v", kinds(got))
 	}
 	// A late tap after the turn ended.
-	res, err = a.Answer(ctx, hermes.Answer{PromptID: pl.ID, Kind: hermes.PromptApproval, Generation: ev.Generation, Choice: "once"})
+	res, err = a.Answer(ctx, "", hermes.Answer{PromptID: pl.ID, Kind: hermes.PromptApproval, Generation: ev.Generation, Choice: "once"})
 	if err != nil || res != hermes.AnswerExpired {
 		t.Errorf("late Answer = %q, %v; want expired", res, err)
 	}
@@ -497,7 +497,7 @@ func TestClarifyBatchRecordingRoundTrip(t *testing.T) {
 	s := fakegw.New(rectest.Path(t, recDir+"clarify-batch.jsonl"))
 	defer s.Close()
 	a, ctx := startAgent(t, s)
-	if _, err := a.Submit(ctx, "probe", "d9fdf308d7c536a9a35ad2af7b4712a1"); err != nil {
+	if _, err := a.Submit(ctx, "", "probe", "d9fdf308d7c536a9a35ad2af7b4712a1"); err != nil {
 		t.Fatal(err)
 	}
 	got := collect(t, ctx, a, isServerRequest)
@@ -505,7 +505,7 @@ func TestClarifyBatchRecordingRoundTrip(t *testing.T) {
 	if req.Kind != hermes.PromptClarifyBatch || len(req.Questions) != 2 || !req.Questions[1].MultiSelect {
 		t.Fatalf("Request = %+v", req)
 	}
-	res, err := a.Answer(ctx, hermes.Answer{PromptID: req.ID, Kind: hermes.PromptClarifyBatch, Answers: []hermes.ClarifyAnswer{
+	res, err := a.Answer(ctx, "", hermes.Answer{PromptID: req.ID, Kind: hermes.PromptClarifyBatch, Answers: []hermes.ClarifyAnswer{
 		{QID: req.Questions[0].QID, Choices: []string{req.Questions[0].Choices[0]}},
 		{QID: req.Questions[1].QID, Choices: []string{req.Questions[1].Choices[0], req.Questions[1].Choices[2]}},
 	}})

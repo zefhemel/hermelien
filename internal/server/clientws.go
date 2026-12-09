@@ -266,7 +266,7 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 
 	queued := msg.State == protocol.StateQueued
 	s.goHermes(submitTimeout, "submit", func(ctx context.Context) error {
-		res, err := a.port.Submit(ctx, f.Text, f.ClientID)
+		res, err := a.port.Submit(ctx, "", f.Text, f.ClientID)
 		if err == nil {
 			if queued && !res.Queued {
 				s.leaveQueue(a, msgID, protocol.StateComplete)

@@ -24,23 +24,24 @@ import (
 // AgentPort is what the server needs from an agent connection
 // (*hermes.Agent implements it).
 type AgentPort interface {
-	Submit(ctx context.Context, text, key string) (hermes.SubmitResult, error)
-	History(ctx context.Context, before string, limit int) ([]hermes.RawMessage, error)
+	// Every chat action takes the chat first: "" is the Bot Chat.
+	Submit(ctx context.Context, chat, text, key string) (hermes.SubmitResult, error)
+	History(ctx context.Context, chat, before string, limit int) ([]hermes.RawMessage, error)
 	Events() <-chan hermes.Event
 	BotChatID() string
 
 	// Prompts and background work (actions.go).
-	Answer(ctx context.Context, ans hermes.Answer) (hermes.AnswerResult, error)
-	Subagents(ctx context.Context) ([]hermes.Subagent, error)
-	StopSubagent(ctx context.Context, id string) error
-	SteerSubagent(ctx context.Context, id, text string) (queued bool, err error)
-	Processes(ctx context.Context) ([]hermes.Process, error)
-	StopProcess(ctx context.Context, id string) error
-	StopTurn(ctx context.Context, generation int64) error
+	Answer(ctx context.Context, chat string, ans hermes.Answer) (hermes.AnswerResult, error)
+	Subagents(ctx context.Context, chat string) ([]hermes.Subagent, error)
+	StopSubagent(ctx context.Context, chat, id string) error
+	SteerSubagent(ctx context.Context, chat, id, text string) (queued bool, err error)
+	Processes(ctx context.Context, chat string) ([]hermes.Process, error)
+	StopProcess(ctx context.Context, chat, id string) error
+	StopTurn(ctx context.Context, chat string, generation int64) error
 
 	// Waiting messages in Hermes's queue (actions.go).
-	CancelQueued(ctx context.Context, admissionID string) (hermes.QueueResult, error)
-	SteerQueued(ctx context.Context, admissionID string) (hermes.QueueResult, error)
+	CancelQueued(ctx context.Context, chat, admissionID string) (hermes.QueueResult, error)
+	SteerQueued(ctx context.Context, chat, admissionID string) (hermes.QueueResult, error)
 
 	// SessionTitle is a stored session's title ("" when unknown), for
 	// @session refs (titles.go).
