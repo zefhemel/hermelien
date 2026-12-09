@@ -22,4 +22,23 @@ describe("toast", () => {
     expect(region.textContent).toBe("");
     expect(region.isConnected).toBe(true);
   });
+
+  it("with an action: its button runs it and clears the note, which otherwise stays ms", () => {
+    vi.useFakeTimers();
+    const undo = vi.fn();
+    toast("Archived", 6000, undo);
+    const region = document.querySelector(".chat-toast")!;
+    expect(region.textContent).toBe("Archived · Undo");
+    vi.advanceTimersByTime(5999);
+    expect(region.textContent).toBe("Archived · Undo");
+    vi.advanceTimersByTime(1);
+    expect(region.textContent).toBe("");
+    toast("Archived", 6000, undo);
+    region.querySelector("button")!.click();
+    expect(undo).toHaveBeenCalledTimes(1);
+    expect(region.textContent).toBe("");
+    // A plain note after it has no button.
+    toast("Link copied");
+    expect(region.querySelector("button")).toBeNull();
+  });
 });

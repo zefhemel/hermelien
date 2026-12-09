@@ -1,4 +1,4 @@
-// A short note at the bottom of the screen ("Chat archived", "Link copied").
+// A short note at the bottom of the screen ("Link copied", "Archived · Undo").
 // Put straight into the page, not rendered by ChatView: it outlives the
 // banner that shows it (a closed chat's banner goes at once), and ChatView,
 // on the first screen, gets no slot for it. One live region, made once and
@@ -12,7 +12,8 @@ export const TOAST_MS = 3000;
 let region: HTMLElement | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-export function toast(text: string, ms = TOAST_MS): void {
+/** Shows text for ms; with undo, followed by an "Undo" button that runs it and clears the note. */
+export function toast(text: string, ms = TOAST_MS, undo?: () => void): void {
   if (!region) {
     region = document.createElement("div");
     region.className = "chat-toast";
@@ -22,6 +23,16 @@ export function toast(text: string, ms = TOAST_MS): void {
   if (!region.isConnected) document.body.append(region);
   const el = region;
   el.textContent = text;
+  if (undo) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = "Undo";
+    b.onclick = () => {
+      el.textContent = "";
+      undo();
+    };
+    el.append(" · ", b);
+  }
   clearTimeout(timer);
   timer = setTimeout(() => (el.textContent = ""), ms);
 }

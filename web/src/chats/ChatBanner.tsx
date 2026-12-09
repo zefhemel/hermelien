@@ -4,8 +4,9 @@
 // screen, not two (its JS budget):
 //
 // - ChatBanner: "‹ Bot Chat" goes home, the title opens the menu, "⋯"
-//   offers Archive (not for a running chat) and Copy link. Laid out under
-//   the header (chats.css), though it comes after the list in the page.
+//   offers Archive (not for a running chat; "Archived · Undo" after, as in
+//   the menu) and Copy link. Laid out under the header (chats.css), though
+//   it comes after the list in the page.
 // - the composer, its placeholder naming the chat; for a messaging-lane
 //   chat (read-only) a one-line note instead.
 //
@@ -16,9 +17,9 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { Composer, type ComposerProps } from "../chat/Composer";
 import { connection, currentAgent, menuOpen, visibleChat } from "../store/chat";
 import { archiveSession } from "./api";
-import { failure, sourceWords } from "./ChatsSection";
+import { failure, sourceWords, UNDO_MS } from "./ChatsSection";
 import { infoOf } from "./info";
-import { closeChat, switchChat } from "./switch";
+import { goHome, switchChat } from "./switch";
 import { toast } from "./toast";
 
 /** The chat shown: its agent, and its session ("" for the Bot Chat). */
@@ -62,10 +63,21 @@ export function ChatBanner() {
     setMore(false);
     try {
       await archiveSession(agentId, sessionId, true);
-      closeChat(agentId, sessionId, "archived");
     } catch (e) {
       toast(failure(e, "Couldn't archive"));
+      return;
     }
+    // Home first: the server's chatClosed then finds it gone, and adds no toast.
+    goHome(agentId);
+    // As the menu's Archive: Undo for a few seconds, which also comes back here.
+    toast("Archived", UNDO_MS, async () => {
+      try {
+        await archiveSession(agentId, sessionId, false);
+        switchChat(agentId, sessionId);
+      } catch (e) {
+        toast(failure(e, "Couldn't restore"));
+      }
+    });
   };
   const copy = async () => {
     setMore(false);

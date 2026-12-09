@@ -341,10 +341,26 @@ describe("the banner's ⋯", () => {
     expect(post.body).toMatchObject({ archived: true });
     expect(visibleChat.value.get("a")).toBeUndefined();
     expect(bannerEl()).toBeNull();
-    expect(toasts()).toEqual(["Chat archived"]);
+    expect(toasts()).toEqual(["Archived · Undo"]);
     // The server's chatClosed for it comes after: no second toast.
     act(() => void (chatsFrame.value = { t: "chatClosed", agentId: "a", sessionId: "s2", reason: "archived" }));
-    expect(toasts()).toEqual(["Chat archived"]);
+    expect(toasts()).toEqual(["Archived · Undo"]);
+  });
+
+  it("Undo in its toast restores the chat and goes back to it", async () => {
+    show();
+    await go("a", "s2");
+    act(() => button("More for this chat")!.click());
+    act(() => button("Archive")!.click());
+    await flush();
+    act(() => button("Undo", document.querySelector(".chat-toast")!)!.click());
+    await flush();
+    await flush();
+    const posts = calls.filter((c) => c.method === "POST");
+    expect(posts.map((c) => c.body)).toMatchObject([{ archived: true }, { archived: false }]);
+    expect(visibleChat.value.get("a")).toBe("s2");
+    expect(bannerEl()).not.toBeNull();
+    expect(toasts()).toEqual([]);
   });
 
   it("a failed archive says so and stays", async () => {

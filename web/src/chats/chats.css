@@ -464,6 +464,17 @@
 .chat-toast:empty {
   display: none;
 }
+.chat-toast button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 650;
+  text-decoration: underline;
+  cursor: pointer;
+  pointer-events: auto;
+}
 @keyframes nav-fade-in {
   from {
     opacity: 0;
