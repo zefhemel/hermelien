@@ -4,7 +4,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { LOOK_KEY } from "./chat/look";
 import { logOut } from "./logout";
 import { openDB, setMeta } from "./store/db";
-import type { Connection } from "./sync/connection";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -17,10 +16,10 @@ it("logs out, even offline, then forgets this device's copy and reloads", async 
     const db = await openDB();
     await setMeta(db, "lastAgent", "a");
     localStorage.setItem(LOOK_KEY, "{}");
-    const conn = { close: vi.fn() } as unknown as Connection;
-    await logOut(conn, db);
+    const close = vi.fn(() => db.close());
+    await logOut(close);
     expect(fetch).toHaveBeenCalledWith("/api/logout", { method: "POST" });
-    expect(conn.close).toHaveBeenCalled();
+    expect(close).toHaveBeenCalled();
     expect(localStorage.getItem(LOOK_KEY)).toBeNull();
     expect(reload).toHaveBeenCalled();
     const fresh = await openDB();

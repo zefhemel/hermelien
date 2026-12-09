@@ -37,7 +37,7 @@ export interface ChatViewProps {
   onDraft?: (text: string) => void;
   loadHistory?: FetchHistory;
   onRetry?: (msg: Message) => void;
-  /** Logs out (offered in the bot sheet); unset when the server has no login. */
+  /** Closes the connection and cache as the bot sheet's Log out forgets them; unset when the server has no login. */
   onLogout?: () => void;
   /** For tests. */
   updateApi?: UpdateApi;

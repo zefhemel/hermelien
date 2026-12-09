@@ -5,6 +5,7 @@
 // notifications switch, then Log out.
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { logOut } from "../logout";
 import { NotificationsRow } from "../push/NotificationsRow";
 import { BotFace, SHAPES } from "./Header";
 import {
@@ -38,7 +39,10 @@ export interface BotSheetProps {
   look: Look;
   online: boolean;
   onClose: () => void;
-  /** Logs out of Hermelien; the button only shows when set (the server has a login). */
+  /**
+   * Closes the app's connection and cache (main.tsx) as Log out forgets
+   * them (logout.ts); the button only shows when set (the server has a login).
+   */
   onLogout?: () => void;
   /** For tests. */
   api?: {
@@ -276,7 +280,7 @@ export function BotSheet({ agentId, look, online, onClose, onLogout, api = DEFAU
 
       {onLogout && (
         <div class="sheet-foot">
-          <button type="button" class="sheet-btn is-quiet is-danger" onClick={onLogout}>
+          <button type="button" class="sheet-btn is-quiet is-danger" onClick={() => void logOut(onLogout)}>
             Log out
           </button>
         </div>

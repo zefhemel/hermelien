@@ -170,9 +170,18 @@ describe("BotSheet logout", () => {
     act(() =>
       render(<BotSheet agentId="default" look={look} online onClose={() => {}} onLogout={onLogout} api={api} />, host),
     );
+    // Logging out is in this chunk: nothing to load when it's tapped.
+    const fetch = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetch);
+    const reload = vi.fn();
+    vi.stubGlobal("location", { reload });
     const btn = [...host.querySelectorAll("button")].find((b) => b.textContent === "Log out")!;
     act(() => btn.click());
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(fetch).toHaveBeenCalledWith("/api/logout", { method: "POST" });
+    // It closed the connection and the cache (main.tsx) before forgetting them.
     expect(onLogout).toHaveBeenCalledOnce();
+    vi.unstubAllGlobals();
   });
 });
 

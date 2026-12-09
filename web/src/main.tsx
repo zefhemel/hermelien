@@ -125,8 +125,11 @@ async function boot(): Promise<void> {
     request: ((f) => (conn ?? offlineConn).request(f as never)) as Connection["request"],
   };
 
-  // Its own chunk: most servers have no login.
-  const onLogout = () => void importWithRecovery(() => import("./logout")).then((m) => m.logOut(conn, db));
+  // Log out (the bot sheet's, logout.ts) closes these before forgetting them.
+  const onLogout = () => {
+    conn?.close();
+    db?.close();
+  };
 
   root.textContent = "";
   render(
