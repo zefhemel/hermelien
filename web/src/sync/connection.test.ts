@@ -9,8 +9,10 @@ import {
   messages,
   prompts,
   resetChat,
-  sessionsChanged,
+  chatsFrame,
+  currentAgent,
   status,
+  visibleChat,
   setStatus,
   tasks,
   upNext,
@@ -34,7 +36,7 @@ class MockSocket {
   static readonly CLOSING = 2;
   static readonly CLOSED = 3;
   readyState = MockSocket.CONNECTING;
-  /** Frames sent, visibility frames left out (see wire). */
+  /** Frames sent, visibility and view frames left out (see wire). */
   sent: ClientFrame[] = [];
   /** Every frame sent, in order. */
   wire: ClientFrame[] = [];
@@ -51,7 +53,7 @@ class MockSocket {
     if (this.readyState !== MockSocket.OPEN) throw new Error("not open");
     const f = JSON.parse(data) as ClientFrame;
     this.wire.push(f);
-    if (f.t !== "visibility") this.sent.push(f);
+    if (f.t !== "visibility" && f.t !== "view") this.sent.push(f);
   }
   close() {
     if (this.readyState === MockSocket.CLOSED) return;
@@ -89,6 +91,7 @@ let conn: Connection | undefined;
 beforeEach(async () => {
   MockSocket.instances = [];
   resetChat();
+  currentAgent.value = "default";
   dbName = `hermelien-conn-${++n}`;
   db = await openDB(dbName);
 });
@@ -129,7 +132,7 @@ describe("connection", () => {
     const s = last();
     s.serverOpen();
     await until(() => sends(s).length === 2, "flush");
-    expect(s.sent[0]).toEqual({ t: "hello", cursor: 0 });
+    expect(s.sent[0]).toEqual({ t: "hello", cursor: 0, features: ["chats"] });
     expect(sends(s).map((f) => f.t === "send" && f.text)).toEqual(["first", "second"]);
     expect(connection.value).toBe("online");
 
@@ -188,7 +191,7 @@ describe("connection", () => {
     const s1 = last();
     s1.serverOpen();
     await until(() => s1.sent.length === 1, "hello");
-    expect(s1.sent[0]).toEqual({ t: "hello", cursor: 0 });
+    expect(s1.sent[0]).toEqual({ t: "hello", cursor: 0, features: ["chats"] });
     s1.serverSend({
       t: "events",
       cursor: 42,
@@ -216,7 +219,7 @@ describe("connection", () => {
     const s2 = last();
     s2.serverOpen();
     await until(() => s2.sent.length === 1, "hello 2");
-    expect(s2.sent[0]).toEqual({ t: "hello", cursor: 42 });
+    expect(s2.sent[0]).toEqual({ t: "hello", cursor: 42, features: ["chats"] });
     expect(messages.value.get("default")?.map((x) => x.text)).toEqual(["pong"]);
   });
 
@@ -662,8 +665,9 @@ describe("connection robustness", () => {
       s.serverOpen();
       await until(() => s.sent.length === 1, "hello");
       expect(s.wire).toEqual([
-        { t: "hello", cursor: 0 },
+        { t: "hello", cursor: 0, features: ["chats"] },
         { t: "visibility", visible: true },
+        { t: "view", agentId: "default" },
       ]);
       doc.visibilityState = "hidden";
       doc.dispatchEvent(new Event("visibilitychange"));
@@ -686,8 +690,9 @@ describe("connection robustness", () => {
       s.serverOpen();
       await until(() => s.sent.length === 1, "hello");
       expect(s.wire).toEqual([
-        { t: "hello", cursor: 0 },
+        { t: "hello", cursor: 0, features: ["chats"] },
         { t: "visibility", visible: false },
+        { t: "view", agentId: "default" },
       ]);
     } finally {
       conn?.close();
@@ -708,7 +713,7 @@ describe("connection robustness", () => {
     const s = last();
     s.serverOpen();
     await until(() => sends(s).length === 1, "flush");
-    expect(s.sent[0]).toEqual({ t: "hello", cursor: 0 });
+    expect(s.sent[0]).toEqual({ t: "hello", cursor: 0, features: ["chats"] });
     s.serverSend({ t: "ack", clientId: m.clientId!, messageId: "u-1" });
     await until(() => messages.value.get("default")?.[0]?.id === "u-1", "acked");
     expect(messages.value.get("default")?.[0]?.state).toBe("complete");
@@ -730,7 +735,7 @@ describe("connection robustness", () => {
     const s2 = last();
     s2.serverOpen();
     await until(() => s2.sent.length >= 1, "hello 2");
-    expect(s2.sent[0]).toEqual({ t: "hello", cursor: 7 });
+    expect(s2.sent[0]).toEqual({ t: "hello", cursor: 7, features: ["chats"] });
   });
 });
 
@@ -769,20 +774,96 @@ describe("chats", () => {
   }
 });
 
-describe("sessionsChanged", () => {
-  it("is passed on to the menu, which refetches that agent's chats", async () => {
-    sessionsChanged.value = null;
+describe("sessionsChanged and chatClosed", () => {
+  it("are passed on to the chats chunk: the menu refetches, a closed visible chat goes home", async () => {
+    chatsFrame.value = null;
     start();
     const s = last();
     s.serverOpen();
     await until(() => s.sent.length === 1, "hello");
     s.serverSend({ t: "sessionsChanged", agentId: "default" });
-    await until(() => sessionsChanged.value !== null, "frame");
-    const first = sessionsChanged.value;
+    await until(() => chatsFrame.value !== null, "frame");
+    const first = chatsFrame.value;
     expect(first).toEqual({ t: "sessionsChanged", agentId: "default" });
     // Each frame is a new value, so the same agent twice still refetches twice.
     s.serverSend({ t: "sessionsChanged", agentId: "default" });
-    await until(() => sessionsChanged.value !== first, "second frame");
+    await until(() => chatsFrame.value !== first, "second frame");
+    s.serverSend({ t: "chatClosed", agentId: "default", sessionId: "s2", reason: "limit" });
+    await until(() => chatsFrame.value?.t === "chatClosed", "chatClosed");
+    expect(chatsFrame.value).toEqual({ t: "chatClosed", agentId: "default", sessionId: "s2", reason: "limit" });
+  });
+});
+
+describe("chats", () => {
+  const views = (s: MockSocket) => s.wire.filter((f) => f.t === "view");
+
+  it("the hello says the client speaks chats, and the chat shown follows it", async () => {
+    currentAgent.value = "a";
+    visibleChat.value = new Map([["a", "s2"]]);
+    start();
+    const s = last();
+    s.serverOpen();
+    await until(() => s.sent.length === 1, "hello");
+    expect(s.wire.map((f) => f.t)).toEqual(["hello", "visibility", "view"]);
+    expect(s.wire[0]).toEqual({ t: "hello", cursor: 0, features: ["chats"] });
+    expect(views(s)).toEqual([{ t: "view", agentId: "a", sessionId: "s2" }]);
+  });
+
+  it("sends view on every switch, of chat or of agent, once helloed", async () => {
+    currentAgent.value = "a";
+    start();
+    const s = last();
+    // Not before the hello.
+    visibleChat.value = new Map([["a", "s1"]]);
+    s.serverOpen();
+    await until(() => s.sent.length === 1, "hello");
+    expect(views(s)).toEqual([{ t: "view", agentId: "a", sessionId: "s1" }]);
+    visibleChat.value = new Map([["a", "s2"]]);
+    currentAgent.value = "b";
+    visibleChat.value = new Map([["a", "s2"], ["b", "s9"]]);
+    visibleChat.value = new Map([["b", "s9"]]);
+    currentAgent.value = "a";
+    expect(views(s).slice(1)).toEqual([
+      { t: "view", agentId: "a", sessionId: "s2" },
+      { t: "view", agentId: "b" },
+      { t: "view", agentId: "b", sessionId: "s9" },
+      { t: "view", agentId: "a" },
+    ]);
+    // A reconnect says it again.
+    s.serverDrop();
+    await until(() => MockSocket.instances.length === 2, "reconnect");
+    const s2 = last();
+    s2.serverOpen();
+    await until(() => s2.sent.length === 1, "hello 2");
+    expect(views(s2)).toEqual([{ t: "view", agentId: "a" }]);
+  });
+
+  it("a send in another chat carries its sessionId, and its bubble shows only there", async () => {
+    const c = start();
+    const m = c.send("a/s2", "hi there");
+    expect(m).toMatchObject({ agentId: "a", sessionId: "s2", text: "hi there" });
+    expect(messages.value.get("a/s2")?.map((x) => x.text)).toEqual(["hi there"]);
+    expect(messages.value.get("a")).toBeUndefined();
+    await until(async () => (await getOutbox(db)).length === 1, "outbox");
+    expect((await getOutbox(db))[0]).toMatchObject({ agentId: "a", sessionId: "s2" });
+    expect((await loadRecent(db, "a/s2")).map((x) => x.text)).toEqual(["hi there"]);
+    const s = last();
+    s.serverOpen();
+    await until(() => sends(s).length === 1, "flush");
+    expect(sends(s)[0]).toEqual({ t: "send", clientId: m.clientId, agentId: "a", sessionId: "s2", text: "hi there" });
+    // A send made while that chat is busy waits (its own status, not the Bot Chat's).
+    setStatus("a/s2", "Typing…");
+    expect(c.send("a/s2", "more").state).toBe("queued");
+    expect(c.send("a", "home").state).toBe("sending");
+  });
+
+  it("a send in another chat without IndexedDB carries its sessionId too", async () => {
+    conn = createConnection({ url: "ws://test/ws", db: null, WebSocket: MockSocket as unknown as typeof WebSocket, minDelayMs: 1, maxDelayMs: 4 });
+    const m = conn.send("a/s2", "hi");
+    const s = last();
+    s.serverOpen();
+    await until(() => sends(s).length === 1, "flush");
+    expect(sends(s)[0]).toEqual({ t: "send", clientId: m.clientId, agentId: "a", sessionId: "s2", text: "hi" });
   });
 });
 

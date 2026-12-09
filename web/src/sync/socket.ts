@@ -5,7 +5,7 @@
 // late events from the WebSocket are dropped, its probe stops, and nothing
 // more is sent on it. The connection makes a new one for every attempt.
 
-import type { ClientFrame } from "../protocol";
+import type { ClientFrame, ViewFrame } from "../protocol";
 
 const OPEN = 1;
 
@@ -21,6 +21,9 @@ export interface SocketHandlers {
 
 /** Frames the server handles once per clientId; a socket sends each at most once. */
 export type TrackedFrame = Extract<ClientFrame, { clientId: string }>;
+
+/** What goes out once helloed: a tracked frame, or the chat shown (which has no clientId). */
+type AfterHello = TrackedFrame | ViewFrame;
 
 export class SyncSocket {
   private readonly ws: WebSocket;
@@ -74,9 +77,13 @@ export class SyncSocket {
     return true;
   }
 
-  /** Sends the hello, the page's visibility, then the frames waiting for it that are not on the wire yet. */
-  hello(cursor: number, waiting: Iterable<TrackedFrame>, visible: boolean): void {
-    this.trySend({ t: "hello", cursor });
+  /**
+   * Sends the hello (this client speaks chats: the server sends it every
+   * chat's entities), the page's visibility, then the frames waiting for it
+   * that are not on the wire yet.
+   */
+  hello(cursor: number, waiting: Iterable<AfterHello>, visible: boolean): void {
+    this.trySend({ t: "hello", cursor, features: ["chats"] });
     this.helloed = true;
     this.visibility(visible);
     for (const f of waiting) this.sendOnce(f);
@@ -87,9 +94,9 @@ export class SyncSocket {
     if (this.helloed) this.trySend({ t: "visibility", visible });
   }
 
-  /** Sends a frame after the hello, unless it already went out on this socket. */
-  sendOnce(f: TrackedFrame): void {
-    if (this.helloed && !this.sent.has(f.clientId)) this.trySend(f);
+  /** Sends a frame after the hello, unless it already went out on this socket (a view always goes). */
+  sendOnce(f: AfterHello): void {
+    if (this.helloed && !this.sent.has((f as TrackedFrame).clientId)) this.trySend(f);
   }
 
   /** Sends a frame again, even if it already went out on this socket. */

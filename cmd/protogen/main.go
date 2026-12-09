@@ -11,7 +11,9 @@
 //   - the EventType constants, whose "// Data: X" comments name their data,
 //     become the Event union;
 //   - a type whose doc has a line "protogen:root" is generated even though no
-//     frame reaches it (REST bodies, e.g. SessionPage), and counts as received;
+//     frame reaches it (REST bodies, e.g. SessionPage), as a type only: no
+//     runtime spec, since nothing validates a REST body and the first
+//     screen's JS budget would pay for one;
 //   - the types a client receives get runtime field specs (SCHEMAS) for the
 //     generic validator in web/src/protocol.ts.
 //
@@ -371,12 +373,7 @@ func generate(dir string) ([]byte, error) {
 			return nil, err
 		}
 	}
-	for _, r := range p.roots {
-		roots = append(roots, r)
-		if err := p.reach(r, received, true); err != nil {
-			return nil, err
-		}
-	}
+	roots = append(roots, p.roots...)
 	for _, r := range roots {
 		if err := p.reach(r, all, false); err != nil {
 			return nil, err

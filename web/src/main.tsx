@@ -12,11 +12,12 @@ import { setHeightStore } from "./chat/heightCache";
 import { installViewport } from "./chat/viewport";
 import {
   currentAgent,
+  currentChatKey,
   hydrate,
   hydratePrompts,
   hydrateTasks,
   menuOpen,
-  prependHistory,
+  mergeMessages,
   replaceAgents,
 } from "./store/chat";
 import { fetchSession, logout, needsLogin, session } from "./server";
@@ -41,7 +42,8 @@ import { checkForUpdates, consumeRestoredDraft, importWithRecovery, startUpdates
 window.__hermelien = { build: __BUILD_ID__ };
 
 const DEFAULT_AGENT = "default";
-const draftKey = (agentId: string) => `draft:${agentId}` as const;
+/** A chat's draft (by chat key: the Bot Chat's is `draft:<agentId>`). */
+const draftKey = (chat: string) => `draft:${chat}` as const;
 
 function wsURL(): string {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -65,7 +67,6 @@ function App(props: Omit<ChatViewProps, "agentId">) {
     <ChatView
       {...props}
       agentId={a}
-      initialDraft={drafts.get(a)}
       onLogout={session.value?.auth ? props.onLogout : undefined}
     />
   );
@@ -125,9 +126,9 @@ async function boot(): Promise<void> {
   const onDraft = draftSaver(saveDraft);
   const onSend = (text: string) => {
     // The composer then empties, which saves "" again a moment later.
-    const a = currentAgent.peek();
-    void saveDraft(a, "");
-    const m = conn?.send(a, text);
+    const chat = currentChatKey(currentAgent.peek());
+    void saveDraft(chat, "");
+    const m = conn?.send(chat, text);
     if (m) freshIds.add(m.id);
   };
 
@@ -172,7 +173,7 @@ async function boot(): Promise<void> {
     });
     // First paint used the newest few; now bring in the rest of the cache so
     // scrolling back (and the scrollbar) doesn't depend on network paging.
-    void loadRecent(cache, agentId, CACHED_MESSAGES).then((all) => prependHistory(agentId, all));
+    void loadRecent(cache, agentId, CACHED_MESSAGES).then((all) => mergeMessages(agentId, all));
     void requestPersist();
     schedulePurge(db);
   }

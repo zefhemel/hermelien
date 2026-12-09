@@ -25,6 +25,8 @@ export interface ComposerProps {
   onDraft?: (text: string) => void;
   /** Set to the text field (the chat blurs it on a swipe down). */
   fieldRef?: MutableRef<HTMLTextAreaElement | null>;
+  /** Names the chat ("Reply in …", src/chats/ChatBanner.tsx). */
+  placeholder?: string;
 }
 
 /** The composer has focus (read by the update machinery: no reload while typing). */
@@ -89,7 +91,7 @@ export function prefersAutofocus(): boolean {
   return typeof matchMedia === "function" && matchMedia("(hover: hover) and (pointer: fine)").matches;
 }
 
-export function Composer({ onSend, initialText = "", onDraft, fieldRef }: ComposerProps) {
+export function Composer({ onSend, initialText = "", onDraft, fieldRef, placeholder = "Message" }: ComposerProps) {
   const [text, setText] = useState(initialText);
   const own = useRef<HTMLTextAreaElement>(null);
   const ta = fieldRef ?? own;
@@ -176,7 +178,7 @@ export function Composer({ onSend, initialText = "", onDraft, fieldRef }: Compos
       <textarea
         ref={ta}
         rows={1}
-        placeholder="Message"
+        placeholder={placeholder}
         aria-label="Message"
         enterkeyhint="send"
         autocomplete="off"

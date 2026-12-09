@@ -24,7 +24,8 @@ export const sameRange = (a: Range, b: Range) =>
   a.start === b.start && a.end === b.end && a.padTop === b.padTop && a.padBottom === b.padBottom;
 
 export class ListModel {
-  readonly agentId: string;
+  /** The chat shown (its key): the height cache and a restored scroll position are per chat. */
+  readonly chat: string;
   readonly v: Virtualizer;
   /** The rows the virtualizer's items were last synced to. */
   items: Item[] = NO_ITEMS;
@@ -42,9 +43,9 @@ export class ListModel {
   /** A saved scroll position to restore once its message is in the list. */
   #pendingAnchor: SavedAnchor | null;
 
-  constructor(agentId: string) {
-    this.agentId = agentId;
-    this.#pendingAnchor = takeRestoredAnchor(agentId);
+  constructor(chat: string) {
+    this.chat = chat;
+    this.#pendingAnchor = takeRestoredAnchor(chat);
     this.v = new Virtualizer({ estimate: (i) => this.#estimate(i), overscanPx: OVERSCAN_PX });
   }
 
@@ -121,7 +122,7 @@ export class ListModel {
   /** Loads the height cache for the current width; resolves true if it added heights. */
   async loadCached(): Promise<boolean> {
     const width = this.cacheWidth;
-    const cached = await loadHeights(this.agentId, width);
+    const cached = await loadHeights(this.chat, width);
     if (this.cacheWidth !== width || cached.size === 0) return false;
     this.v.batch(() => {
       const known = this.v.heights();
@@ -131,6 +132,6 @@ export class ListModel {
   }
 
   persist(): void {
-    saveHeights(this.agentId, this.cacheWidth, this.items, this.v.heights());
+    saveHeights(this.chat, this.cacheWidth, this.items, this.v.heights());
   }
 }

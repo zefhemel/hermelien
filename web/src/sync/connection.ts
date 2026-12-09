@@ -12,7 +12,12 @@
 // the background keeps a dead one). On wake (visible again, back online) and
 // every so often while visible, an open socket is pinged; one that stays
 // silent is replaced.
+//
+// The hello says this client speaks chats, and a view frame says which chat
+// it shows: after the hello, and again on every switch (store/chat.ts
+// currentAgent and visibleChat).
 
+import { computed, effect } from "@preact/signals";
 import type {
   AckFrame,
   AnswerFrame,
@@ -27,6 +32,7 @@ import type {
   Task,
   QueueActionFrame,
   TaskActionFrame,
+  ViewFrame,
 } from "../protocol";
 import { keyOf } from "../model";
 import { ANSWER_RESULTS, MAX_SEND_BYTES, parseServerFrame, QUEUE_RESULTS } from "../protocol";
@@ -47,6 +53,9 @@ import {
 } from "../store/db";
 import {
   applyLive,
+  chatsFrame,
+  currentAgent,
+  currentChatKey,
   markAwaiting,
   connection as connectionState,
   hydrate,
@@ -55,7 +64,6 @@ import {
   messages,
   promptChats,
   replaceAgents,
-  sessionsChanged,
   setStatus,
   status,
   upsert,
@@ -148,7 +156,7 @@ function memoryStore(shown: (chat: string, id: string) => Message | undefined): 
     getOutbox: async () => [...outbox.values()].sort((a, b) => a.n - b.n),
     putOutbox: async (m) => {
       const clientId = m.clientId!;
-      outbox.set(clientId, { clientId, agentId: m.agentId, text: m.text, createdAt: m.createdAt, n: ++n, msg: m });
+      outbox.set(clientId, { ...m, clientId, n: ++n, msg: m });
     },
     failOutbox: async (clientId) => {
       const item = take(clientId);
@@ -189,8 +197,8 @@ function tooLong(text: string): boolean {
 }
 
 export interface Connection {
-  /** Sends a message optimistically; it is queued in the outbox until acked. */
-  send(agentId: string, text: string): Message;
+  /** Sends a message to a chat (by chat key) optimistically; it is queued in the outbox until acked. */
+  send(chat: string, text: string): Message;
   /**
    * Resends a failed user message under its original clientId; the server
    * retries a failed send once per clientId. Other messages are ignored.
@@ -234,12 +242,20 @@ interface PendingRequest {
 /** How many cached messages a chat holds in memory (the IndexedDB purge keeps 2000). */
 export const CACHED_MESSAGES = 2000;
 
-const sendFrame = (o: { clientId: string; agentId: string; text: string }): SendFrame => ({
+/** The send frame of an outbox item, or of the message itself (which has its clientId). */
+const sendFrame = (o: Pick<Message, "clientId" | "agentId" | "sessionId" | "text">): SendFrame => ({
   t: "send",
-  clientId: o.clientId,
+  clientId: o.clientId!,
   agentId: o.agentId,
+  sessionId: o.sessionId,
   text: o.text,
 });
+
+/** The view frame for a chat key. */
+const viewFrame = (chat: string): ViewFrame => {
+  const [agentId, sessionId] = chat.split("/");
+  return { t: "view", agentId, sessionId };
+};
 
 export function createConnection(opts: ConnectOptions): Connection {
   const { url } = opts;
@@ -305,7 +321,7 @@ export function createConnection(opts: ConnectOptions): Connection {
             const outbox = await store.getOutbox();
             // Then answers and stops the old socket may not have delivered
             // (steers were given up when it closed). Ones already sent here are skipped.
-            s.hello(cursor, [...outbox.map(sendFrame), ...[...pending.values()].map((p) => p.frame)], visible());
+            s.hello(cursor, [viewFrame(shown.peek()), ...outbox.map(sendFrame), ...[...pending.values()].map((p) => p.frame)], visible());
           });
         },
         onMessage: (data) => {
@@ -417,7 +433,8 @@ export function createConnection(opts: ConnectOptions): Connection {
         break;
       }
       case "sessionsChanged":
-        sessionsChanged.value = f;
+      case "chatClosed":
+        chatsFrame.value = f;
         break;
       case "live":
       case "pong":
@@ -485,6 +502,13 @@ export function createConnection(opts: ConnectOptions): Connection {
     if (visible() && now() - lastHeard >= heartbeat) probe();
   }, heartbeat);
 
+  // The chat shown, sent on every switch (a computed: only when it changes).
+  const shown = computed(() => currentChatKey(currentAgent.value));
+  const unview = effect(() => {
+    const f = viewFrame(shown.value);
+    socket?.sendOnce(f);
+  });
+
   open();
 
   /**
@@ -529,17 +553,18 @@ export function createConnection(opts: ConnectOptions): Connection {
 
   return {
     request,
-    send(agentId: string, text: string): Message {
+    send(chat: string, text: string): Message {
       const clientId = newClientId();
+      const [agentId, sessionId] = chat.split("/");
       const msg: Message = {
         id: clientId,
         agentId,
+        sessionId,
         clientId,
         role: "user",
         text,
-        // Hermes holds a send made while the agent is busy; show it waiting.
-        // (A send goes to the Bot Chat, whose chat key is the agent id.)
-        state: (status.value.get(agentId) ?? "") !== "" ? "queued" : "sending",
+        // Hermes holds a send made while the chat is busy; show it waiting.
+        state: (status.value.get(chat) ?? "") !== "" ? "queued" : "sending",
         createdAt: new Date().toISOString(),
       };
       if (tooLong(text)) {
@@ -549,10 +574,10 @@ export function createConnection(opts: ConnectOptions): Connection {
         return failed;
       }
       upsert(msg);
-      markAwaiting(agentId);
+      markAwaiting(chat);
       enqueue(async () => {
         await store.putOutbox(msg);
-        socket?.sendOnce(sendFrame({ clientId, agentId, text }));
+        socket?.sendOnce(sendFrame(msg));
       });
       return msg;
     },
@@ -564,7 +589,7 @@ export function createConnection(opts: ConnectOptions): Connection {
       enqueue(async () => {
         await store.putOutbox(next);
         // It was sent before, possibly on this very socket: send it again.
-        socket?.resend(sendFrame({ clientId, agentId: msg.agentId, text: msg.text }));
+        socket?.resend(sendFrame(msg));
       });
     },
     wake,
@@ -572,6 +597,7 @@ export function createConnection(opts: ConnectOptions): Connection {
       phase = "closed";
       clearTimeout(retryTimer);
       clearInterval(heartbeatTimer);
+      unview();
       for (const id of [...pending.keys()]) settle(id)?.reject(new SyncError("offline"));
       listen(false);
       const s = socket;

@@ -1,4 +1,4 @@
-// Measured row heights, remembered across launches per agent and list width,
+// Measured row heights, remembered across launches per chat (by chat key) and list width,
 // so a returning launch has exact heights (and an exact scrollbar) from the
 // first frame. Storage is injected (IndexedDB meta rows in the app, nothing in
 // tests).

@@ -11,6 +11,7 @@ import { connection, currentAgent, menuOpen, replaceAgents, resetChat, visibleCh
 import { deleteDB, getMeta, setMeta, type DB } from "../store/db";
 import { resetLists } from "./ChatsSection";
 import { installMenu } from "./menu";
+import { ChatComposer } from "./ChatBanner";
 import { NavMenu, SWIPE_PX } from "./NavMenu";
 import { switchChat } from "./switch";
 import { agent, freshCache, setWide, stubApi, stubMedia, stubObserver, summary } from "./testSetup";
@@ -18,7 +19,11 @@ import { resetViewed } from "./viewed";
 
 // ChatView loads the chunk when the menu opens: without installMenu() at
 // import, which would outlive the test that loaded it.
-vi.mock("./chats", async () => ({ NavMenu: (await import("./NavMenu")).NavMenu, switchChat: (await import("./switch")).switchChat }));
+vi.mock("./chats", async () => ({
+  NavMenu: (await import("./NavMenu")).NavMenu,
+  switchChat: (await import("./switch")).switchChat,
+  ChatComposer: (await import("./ChatBanner")).ChatComposer,
+}));
 
 const updateApi = {
   fetchVersion: () => new Promise<never>(() => {}),
@@ -98,7 +103,7 @@ describe("wide screens (≥ 900 px)", () => {
 
   it("show the menu as a sidebar beside the chat, and remember the burger's toggle", async () => {
     stubApi(pages);
-    chatsModule.value = { NavMenu, switchChat } as never;
+    chatsModule.value = { NavMenu, switchChat, ChatComposer } as never;
     menuOpen.value = true;
     uninstall = installMenu();
     act(() => render(<ChatView agentId="a" onSend={() => {}} updateApi={updateApi as never} />, host));
@@ -113,6 +118,7 @@ describe("wide screens (≥ 900 px)", () => {
     act(() => button("Test conversation")!.click());
     act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
     expect(menuOpen.value).toBe(true);
+    await flush();
 
     act(() => host.querySelector<HTMLButtonElement>(".header-menu")!.click());
     expect(host.querySelector("aside.nav")).toBeNull();
@@ -174,6 +180,7 @@ describe("narrow screens", () => {
     await flush();
     act(() => button("Trip planning")!.click());
     expect(menuOpen.value).toBe(false);
+    await flush();
     expect(visibleChat.value.get("a")).toBe("s1");
   });
 });
@@ -241,6 +248,7 @@ describe("the Chats section", () => {
     expect(open()).toEqual(["Bot Chat"]);
     expect(host.querySelector(".nav-open")?.textContent).toBe("✓ open");
     act(() => switchChat("a", "s2"));
+    await flush();
     expect(open()).toEqual(["Test conversation"]);
   });
 
@@ -254,7 +262,7 @@ describe("the Chats section", () => {
     });
     const App = () => {
       const a = currentAgent.value;
-      return <ChatView agentId={a} initialDraft={drafts.get(a)} onDraft={onDraft} onSend={() => {}} updateApi={updateApi as never} />;
+      return <ChatView agentId={a} onDraft={onDraft} onSend={() => {}} updateApi={updateApi as never} />;
     };
     drafts.set("a", "");
     act(() => render(<App />, host));

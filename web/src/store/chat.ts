@@ -7,7 +7,7 @@
 
 import { computed, signal, type ReadonlySignal, type Signal } from "@preact/signals";
 import { chatKey, isWaitingMessage, keyOf } from "../model";
-import type { Agent, Live, Message, Prompt, SessionsChangedFrame, Task } from "../protocol";
+import type { Agent, ChatClosedFrame, Live, Message, Prompt, SessionsChangedFrame, Task } from "../protocol";
 import { timeOf } from "../time";
 import { lastShown } from "../chat/timeline";
 import { replaceOptimistic } from "./apply";
@@ -48,8 +48,12 @@ export const currentAgent = signal("default");
 /** The navigation menu (src/chats/) is open: a sidebar on wide screens, an overlay otherwise. */
 export const menuOpen = signal(false);
 
-/** The last sessionsChanged frame (sync/connection.ts): the menu refetches that agent's chats. */
-export const sessionsChanged: Signal<SessionsChangedFrame | null> = signal(null);
+/**
+ * The last sessionsChanged or chatClosed frame (sync/connection.ts), for the
+ * chats chunk: the menu refetches that agent's chats, and a closed chat that
+ * is shown goes home (chats/switch.ts).
+ */
+export const chatsFrame: Signal<SessionsChangedFrame | ChatClosedFrame | null> = signal(null);
 
 export const agents: Signal<Map<string, Agent>> = signal(new Map());
 
@@ -223,13 +227,18 @@ export function typingAfter(chat: string): ReadonlySignal<string | null> {
   return s;
 }
 
-/** Adds older messages (history paging) before the cached ones, skipping duplicates. */
-export function prependHistory(chat: string, msgs: Message[]): void {
+/**
+ * Adds messages (cached ones, a history page) to a chat's list in time
+ * order, skipping the ones it has: those stay as they are.
+ */
+export function mergeMessages(chat: string, msgs: readonly Message[]): void {
   const list = messages.value.get(chat) ?? [];
   const have = new Set(list.map((m) => m.id));
-  const older = msgs.filter((m) => !have.has(m.id)).sort((a, b) => timeOf(a.createdAt) - timeOf(b.createdAt));
-  if (older.length === 0) return;
-  setList(chat, [...older, ...list]);
+  const added = msgs.filter((m) => !have.has(m.id));
+  if (added.length === 0) return;
+  // Stable: what's added goes before what's there at the same time.
+  setList(chat, [...added, ...list].sort((a, b) => timeOf(a.createdAt) - timeOf(b.createdAt)));
+  for (const m of added) syncLive(m);
 }
 
 export function setStatus(chat: string, text: string): void {

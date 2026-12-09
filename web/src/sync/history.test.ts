@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "../protocol";
 import { messages, resetChat, upsert } from "../store/chat";
-import { canLoadOlder, hasMore, loadOlder, PAGE, resetHistory, RETRY_MS } from "./history";
+import { canLoadOlder, fetchHistory, hasMore, loadOlder, PAGE, resetHistory, RETRY_MS } from "./history";
 
 const m = (id: string, sec: number): Message => ({
   id,
@@ -54,5 +54,39 @@ describe("loadOlder", () => {
     expect(canLoadOlder("a")).toBe(false);
     expect(await p).toBe(1);
     expect(fetchPage).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("per chat", () => {
+  it("pages each chat on its own, by chat key", async () => {
+    upsert({ ...m("n", 10), sessionId: "s2" });
+    const fetchPage = vi.fn(async () => [{ ...m("o", 1), sessionId: "s2" }]);
+    expect(canLoadOlder("a")).toBe(false);
+    expect(await loadOlder("a/s2", fetchPage)).toBe(1);
+    expect(fetchPage).toHaveBeenCalledWith("a/s2", "n", PAGE);
+    expect(messages.value.get("a/s2")!.map((x) => x.id)).toEqual(["o", "n"]);
+    expect(messages.value.get("a")).toBeUndefined();
+  });
+
+  it("asks the server for the chat's history: sessionId for another chat, none for the Bot Chat", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+      }),
+    );
+    try {
+      await fetchHistory("a/s2", "", PAGE);
+      await fetchHistory("a", "m1", 10);
+      const q = urls.map((u) => Object.fromEntries(new URL(u, "http://test").searchParams));
+      expect(q).toEqual([
+        { agentId: "a", sessionId: "s2", before: "", limit: String(PAGE) },
+        { agentId: "a", before: "m1", limit: "10" },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

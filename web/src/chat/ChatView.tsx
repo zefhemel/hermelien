@@ -2,12 +2,17 @@
 // only scroller) and the composer, laid out as a column inside the
 // viewport-sized app root (see viewport.ts and src/shell/chrome.css). The sheets (bot
 // settings, Activity, a task) open over it.
+//
+// It shows the agent's visible chat (store/chat.ts visibleChat). A chat other
+// than the Bot Chat gets the chats chunk's composer, which brings the chat's
+// banner (src/chats/ChatBanner.tsx).
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Message } from "../protocol";
 import { agents, connection, currentChatKey, jumpRequest, menuOpen, prompts, requestJump, status, tasks, upNext } from "../store/chat";
 import { attentionOf } from "./attention";
 import { Composer } from "./Composer";
+import { drafts } from "./drafts";
 import { Header } from "./Header";
 import { cardModule, loadCards } from "./lazyCards";
 import { chatsModule, loadChats } from "./lazyChats";
@@ -28,7 +33,6 @@ const AT_BOTTOM_PX = 24;
 export interface ChatViewProps {
   agentId: string;
   onSend: (text: string) => void;
-  initialDraft?: string;
   onDraft?: (text: string) => void;
   loadHistory?: FetchHistory;
   onRetry?: (msg: Message) => void;
@@ -55,7 +59,7 @@ export function listAtBottom(
   return pinned || list.scrollHeight - list.scrollTop - list.clientHeight <= AT_BOTTOM_PX;
 }
 
-export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, onRetry, onLogout, updateApi }: ChatViewProps) {
+export function ChatView({ agentId, onSend, onDraft, loadHistory, onRetry, onLogout, updateApi }: ChatViewProps) {
   const agent = agents.value.get(agentId);
   // Before the agent is known (first launch, no cache), the look saved last time.
   const look = agent ? lookOf(agent) : (readLook() ?? lookOf(undefined));
@@ -81,14 +85,16 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
   useEffect(() => {
     void loadUpdate();
   }, [online]);
-  // The menu's chunk loads once it opens: right after the first paint when
-  // it's pinned open on a wide screen. A failed load is tried again when
-  // back online.
+  // The chats chunk loads once the menu opens: right after the first paint
+  // when it's pinned open on a wide screen. A failed load is tried again
+  // when back online. (Only that chunk switches to another chat, so it's in
+  // by then.)
   const menu = menuOpen.value;
   const Chats = chatsModule.value;
   useEffect(() => {
     if (menu) void loadChats();
   }, [menu, online]);
+  const Bottom = (chat !== agentId && Chats?.ChatComposer) || Composer;
   const taskList = tasks(chat).value;
   const shownTask = openTask ? taskList.find((t) => t.id === openTask) : undefined;
   const [activity, setActivity] = useState(false);
@@ -177,7 +183,7 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
       />
       {/* In the composer's flow: the list gives it room, as when the composer grows. */}
       {cards && <cards.ComposerTop key={agentId} agentId={agentId} agentName={look.title} online={connection.value === "online"} />}
-      <Composer key={agentId} onSend={onSend} initialText={initialDraft} onDraft={onDraft} fieldRef={field} />
+      <Bottom key={chat} onSend={onSend} initialText={drafts.get(chat)} onDraft={onDraft} fieldRef={field} />
       {editing && cards && (
         <cards.BotSheet
           agentId={agentId}

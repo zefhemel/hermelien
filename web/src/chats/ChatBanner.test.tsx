@@ -1,0 +1,444 @@
+// @vitest-environment happy-dom
+// Switching between chats (spec "Switching"): the chat view shows the chat
+// picked, its banner and composer; sends, prompts, tasks and statuses stay in
+// their chat; a closed chat goes home.
+import "fake-indexeddb/auto";
+import { render } from "preact";
+import { act } from "preact/test-utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ActivitySheet } from "../chat/ActivitySheet";
+import { ChatView } from "../chat/ChatView";
+import { ConnectionContext } from "../chat/ConnectionContext";
+import { drafts } from "../chat/drafts";
+import { chatsModule } from "../chat/lazyChats";
+import { TaskSheet } from "../chat/TaskSheet";
+import { task } from "../chat/testTask";
+import type { ClientFrame, Message, Prompt, SessionPage, Task } from "../protocol";
+import {
+  chatsFrame,
+  connection,
+  currentAgent,
+  menuOpen,
+  messages,
+  replaceAgents,
+  resetChat,
+  setStatus,
+  upsert,
+  upsertPrompt,
+  upsertTask,
+  visibleChat,
+} from "../store/chat";
+import { applyEvents, deleteDB, getMeta, setMeta, type DB } from "../store/db";
+import type { Requests } from "../sync/actions";
+import { resetHistory } from "../sync/history";
+import { ChatComposer } from "./ChatBanner";
+import { resetLists } from "./ChatsSection";
+import { chatTitle, resetInfo } from "./info";
+import { NavMenu } from "./NavMenu";
+import { chatsShown, switchChat, watchClosed } from "./switch";
+import { agent, freshCache, stubMedia, stubObserver, summary } from "./testSetup";
+import { resetViewed } from "./viewed";
+
+// ChatView loads the chunk when another chat is shown: without its install
+// (installMenu, watchClosed) at import, which would outlive the test.
+vi.mock("./chats", async () => ({
+  NavMenu: (await import("./NavMenu")).NavMenu,
+  switchChat: (await import("./switch")).switchChat,
+  chatsShown: (await import("./switch")).chatsShown,
+  ChatComposer: (await import("./ChatBanner")).ChatComposer,
+  chatTitle: (await import("./info")).chatTitle,
+}));
+
+const updateApi = {
+  fetchVersion: () => new Promise<never>(() => {}),
+  startUpgrade: () => new Promise<never>(() => {}),
+};
+
+const T0 = Date.parse("2026-12-09T10:00:00Z");
+const msg = (id: string, sec: number, over: Partial<Message> = {}): Message => ({
+  id,
+  agentId: "a",
+  role: "agent",
+  text: id,
+  state: "complete",
+  createdAt: new Date(T0 + sec * 1000).toISOString(),
+  ...over,
+});
+
+const pages: Record<string, SessionPage> = {
+  a: {
+    sessions: [
+      summary({ id: "home-a", home: true, title: "" }),
+      summary({ id: "s2", title: "Trip planning for April" }),
+      summary({ id: "s3", title: "Server logs", running: true }),
+      summary({ id: "tg", title: "From the phone", source: "telegram", readOnly: true }),
+    ],
+  },
+  b: { sessions: [summary({ id: "s9", title: "Deploy notes" })] },
+};
+
+/** History pages by chat key ("a/s2"), newest first page only. */
+let history: Record<string, Message[]> = {};
+let calls: { method: string; path: string; params: URLSearchParams; body?: unknown }[] = [];
+let archiveStatus = 204;
+
+function stubFetch(): void {
+  calls = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const u = new URL(url, "http://test");
+      const call = { method: init?.method ?? "GET", path: u.pathname, params: u.searchParams, body: init?.body ? JSON.parse(init.body as string) : undefined };
+      calls.push(call);
+      const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "Content-Type": "application/json" } });
+      if (u.pathname === "/api/history") {
+        const sid = u.searchParams.get("sessionId");
+        const key = sid ? `${u.searchParams.get("agentId")}/${sid}` : u.searchParams.get("agentId")!;
+        return json(history[key] ?? []);
+      }
+      if (call.method === "POST") return archiveStatus === 204 ? new Response(null, { status: 204 }) : json({ error: "It's busy." }, archiveStatus);
+      const page = pages[decodeURIComponent(u.pathname.split("/")[3])];
+      return page ? json(page) : json({ error: "Unknown agent." }, 404);
+    }),
+  );
+}
+
+let host: HTMLElement;
+let db: DB;
+let unwatch = () => {};
+let sent: ClientFrame[] = [];
+const conn: Requests = {
+  request: (async (f: ClientFrame) => {
+    sent.push(f);
+    return undefined;
+  }) as never,
+};
+let onSend = vi.fn();
+
+beforeEach(async () => {
+  resetChat();
+  chatsFrame.value = null;
+  resetLists();
+  resetInfo();
+  resetViewed();
+  resetHistory();
+  drafts.clear();
+  localStorage.clear();
+  history = {};
+  sent = [];
+  archiveStatus = 204;
+  onSend = vi.fn();
+  db = await freshCache();
+  stubMedia();
+  stubObserver();
+  stubFetch();
+  currentAgent.value = "a";
+  menuOpen.value = false;
+  connection.value = "online";
+  replaceAgents([agent("a", "Hermie"), agent("b", "Ops")]);
+  chatsModule.value = { NavMenu, switchChat, chatsShown, ChatComposer, chatTitle } as never;
+  unwatch = watchClosed();
+  host = document.createElement("div");
+  document.body.appendChild(host);
+});
+afterEach(() => {
+  act(() => render(null, host));
+  host.remove();
+  for (const t of document.querySelectorAll(".chat-toast")) t.remove();
+  unwatch();
+  chatsModule.value = null;
+  db.close();
+  void deleteDB();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const flush = () =>
+  act(async () => {
+    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+  });
+
+function App() {
+  return (
+    <ConnectionContext.Provider value={conn}>
+      <ChatView agentId={currentAgent.value} onSend={onSend} updateApi={updateApi as never} />
+    </ConnectionContext.Provider>
+  );
+}
+const show = () => act(() => render(<App />, host));
+// Twice: act renders the banner at its end, and the banner then asks for the chat's row.
+const go = async (agentId: string, sessionId: string) => {
+  act(() => switchChat(agentId, sessionId));
+  await flush();
+  await flush();
+};
+const ids = () => [...host.querySelectorAll<HTMLElement>(".list [data-id]")].map((r) => r.dataset.id);
+const bannerEl = () => host.querySelector(".chat-banner");
+const button = (label: string, root: ParentNode = host) =>
+  [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === label || b.getAttribute("aria-label") === label);
+const toasts = () => [...document.querySelectorAll(".chat-toast")].map((t) => t.textContent);
+const field = () => host.querySelector<HTMLTextAreaElement>(".composer textarea");
+
+describe("switching chats", () => {
+  it("shows that chat: its cached messages, then its newest page de-duped against live ones, and its banner", async () => {
+    upsert(msg("home1", 1));
+    await applyEvents(db, [{ seq: 1, agentId: "a", type: "message.upserted", data: msg("c1", 2, { sessionId: "s2" }) } as never], 1);
+    history["a/s2"] = [msg("h0", 0, { sessionId: "s2" }), msg("c1", 2, { sessionId: "s2" }), msg("h3", 3, { sessionId: "s2" })];
+    show();
+    expect(ids()).toEqual(["home1"]);
+    expect(bannerEl()).toBeNull();
+    await go("a", "s2");
+    expect(visibleChat.value.get("a")).toBe("s2");
+    expect(ids()).toEqual(["h0", "c1", "h3"]);
+    expect(calls.filter((c) => c.path === "/api/history").map((c) => c.params.get("sessionId"))).toContain("s2");
+    // A live event of the chat takes over from there.
+    act(() => upsert(msg("live", 4, { sessionId: "s2" })));
+    act(() => upsert(msg("home2", 5)));
+    expect(ids()).toEqual(["h0", "c1", "h3", "live"]);
+    expect(bannerEl()?.textContent).toContain("Trip planning for April");
+    expect(field()?.placeholder).toBe("Reply in Trip planning for April");
+  });
+
+  it("“‹ Bot Chat” goes home, and the banner goes", async () => {
+    upsert(msg("home1", 1));
+    show();
+    await go("a", "s2");
+    expect(bannerEl()).not.toBeNull();
+    act(() => button("‹ Bot Chat")!.click());
+    await flush();
+    expect(visibleChat.value.get("a")).toBeUndefined();
+    expect(bannerEl()).toBeNull();
+    expect(ids()).toEqual(["home1"]);
+    expect(field()?.placeholder).toBe("Message");
+  });
+
+  it("the banner's title opens the menu", async () => {
+    show();
+    await go("a", "s2");
+    act(() => button("Trip planning for April")!.click());
+    expect(menuOpen.value).toBe(true);
+  });
+
+  it("keeps each agent's visible chat", async () => {
+    show();
+    await go("a", "s2");
+    await go("b", "s9");
+    expect(currentAgent.value).toBe("b");
+    expect(visibleChat.value.get("a")).toBe("s2");
+    expect(bannerEl()?.textContent).toContain("Deploy notes");
+    await go("b", "");
+    expect(visibleChat.value.get("a")).toBe("s2");
+    expect(visibleChat.value.get("b")).toBeUndefined();
+  });
+
+  it("keeps a draft per chat, the Bot Chat's under its old key", async () => {
+    await setMeta(db, "draft:a/s2", "s2's draft");
+    drafts.set("a", "");
+    const { draftSaver } = await import("../chat/drafts");
+    const onDraft = draftSaver((k, text) => setMeta(db, `draft:${k}`, text), 10);
+    const WithDrafts = () => <ChatView agentId={currentAgent.value} onSend={onSend} onDraft={onDraft} updateApi={updateApi as never} />;
+    act(() => render(<WithDrafts />, host));
+    const type = (v: string) =>
+      act(() => {
+        field()!.value = v;
+        field()!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    type("for home");
+    await go("a", "s2");
+    expect(field()!.value).toBe("s2's draft");
+    type("for s2");
+    await act(() => new Promise((r) => setTimeout(r, 30)));
+    expect(await getMeta(db, "draft:a/s2")).toBe("for s2");
+    expect(await getMeta(db, "draft:a")).toBe("for home");
+    await go("a", "");
+    expect(field()!.value).toBe("for home");
+  });
+
+  it("a prompt or a status of another chat stays in that chat", async () => {
+    const p: Prompt = {
+      id: "p:2",
+      agentId: "a",
+      sessionId: "s2",
+      kind: "approval",
+      state: "open",
+      createdAt: new Date(T0).toISOString(),
+      messageId: "",
+      title: "Hermes wants to run a command",
+      detail: "ls",
+      cautious: false,
+      choices: ["once", "deny"],
+      answer: "",
+    };
+    upsert(msg("home1", 1));
+    show();
+    act(() => upsertPrompt(p));
+    act(() => setStatus("a/s2", "Typing…"));
+    expect(ids()).toEqual(["home1"]);
+    expect(host.querySelector(".activity-pill")).toBeNull();
+    expect(host.querySelector(".header .face")?.classList.contains("is-typing")).toBe(false);
+    await go("a", "s2");
+    expect(ids().some((id) => id?.startsWith("p:2"))).toBe(true);
+    expect(host.querySelector(".header .face")?.classList.contains("is-typing")).toBe(true);
+  });
+
+  it("a read-only chat shows a note instead of the composer", async () => {
+    show();
+    // Its row came with the list (the menu, or the banner's own fetch).
+    await go("a", "tg");
+    expect(field()).toBeNull();
+    expect(host.querySelector(".chat-readonly")?.textContent).toBe("Read-only · reply in Telegram");
+  });
+});
+
+describe("the banner's ⋯", () => {
+  it("offers Archive and Copy link; Archive is absent for a running chat", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    show();
+    await go("a", "s2");
+    act(() => button("More for this chat")!.click());
+    expect(button("Archive")).toBeDefined();
+    act(() => button("Copy link")!.click());
+    await flush();
+    expect(writeText).toHaveBeenCalledWith(`${location.origin}/?agent=a&session=s2`);
+    expect(toasts()).toContain("Link copied");
+
+    await go("a", "s3");
+    act(() => button("More for this chat")!.click());
+    expect(button("Archive")).toBeUndefined();
+    expect(button("Copy link")).toBeDefined();
+  });
+
+  it("Archive archives the chat and leaves you in the Bot Chat", async () => {
+    show();
+    await go("a", "s2");
+    act(() => button("More for this chat")!.click());
+    act(() => button("Archive")!.click());
+    await flush();
+    const post = calls.find((c) => c.method === "POST")!;
+    expect(post.path).toBe("/api/agents/a/sessions/s2/archive");
+    expect(post.body).toMatchObject({ archived: true });
+    expect(visibleChat.value.get("a")).toBeUndefined();
+    expect(bannerEl()).toBeNull();
+    expect(toasts()).toEqual(["Chat archived"]);
+    // The server's chatClosed for it comes after: no second toast.
+    act(() => void (chatsFrame.value = { t: "chatClosed", agentId: "a", sessionId: "s2", reason: "archived" }));
+    expect(toasts()).toEqual(["Chat archived"]);
+  });
+
+  it("a failed archive says so and stays", async () => {
+    archiveStatus = 409;
+    show();
+    await go("a", "s2");
+    act(() => button("More for this chat")!.click());
+    act(() => button("Archive")!.click());
+    await flush();
+    expect(visibleChat.value.get("a")).toBe("s2");
+    expect(toasts()).toEqual(["It's busy."]);
+  });
+});
+
+describe("the menu's Archive", () => {
+  it("of the chat shown goes home, and the server's chatClosed after adds no toast", async () => {
+    menuOpen.value = true;
+    show();
+    await go("a", "s2");
+    await flush();
+    const row = [...host.querySelectorAll(".nav-item")].find((li) => li.textContent?.includes("Trip planning for April"))!;
+    act(() => row.querySelector<HTMLButtonElement>(".nav-more")!.click());
+    act(() => button("Archive", row)!.click());
+    await flush();
+    expect(visibleChat.value.get("a")).toBeUndefined();
+    expect(bannerEl()).toBeNull();
+    act(() => void (chatsFrame.value = { t: "chatClosed", agentId: "a", sessionId: "s2", reason: "archived" }));
+    expect(toasts()).toEqual([]);
+    expect(host.querySelector(".nav-toast")?.textContent).toContain("Archived");
+  });
+});
+
+describe("chatClosed", () => {
+  it.each([
+    ["unreachable", "Couldn't keep this chat open"],
+    ["archived", "Chat archived"],
+    ["limit", "Too many chats open"],
+  ] as const)("for the visible chat (%s) shows a toast and switches home", async (reason, text) => {
+    show();
+    await go("a", "s2");
+    act(() => void (chatsFrame.value = { t: "chatClosed", agentId: "a", sessionId: "s2", reason }));
+    await flush();
+    expect(toasts()).toEqual([text]);
+    expect(visibleChat.value.get("a")).toBeUndefined();
+    expect(bannerEl()).toBeNull();
+  });
+
+  it("for a chat not shown changes nothing; another agent's visible chat goes home quietly", async () => {
+    show();
+    await go("b", "s9");
+    await go("a", "s2");
+    act(() => void (chatsFrame.value = { t: "chatClosed", agentId: "a", sessionId: "s3", reason: "limit" }));
+    expect(visibleChat.value.get("a")).toBe("s2");
+    act(() => void (chatsFrame.value = { t: "chatClosed", agentId: "b", sessionId: "s9", reason: "limit" }));
+    expect(visibleChat.value.get("b")).toBeUndefined();
+    expect(currentAgent.value).toBe("a");
+    expect(toasts()).toEqual([]);
+  });
+});
+
+describe("Activity", () => {
+  it("lists another chat's running task under its title, and its Stop names that chat", async () => {
+    show();
+    await go("a", "s2");
+    await go("a", "");
+    act(() => upsertTask(task({ id: "t:home", agentId: "a", title: "Home helper" })));
+    act(() => upsertTask(task({ id: "t:s2", agentId: "a", sessionId: "s2", title: "Booking trains" })));
+    act(() => upsertTask(task({ id: "t:done", agentId: "a", sessionId: "s2", state: "done", title: "Old one" })));
+    act(() => upsertTask(task({ id: "t:b", agentId: "b", sessionId: "s9", title: "Other agent's" })));
+    const sheet = document.createElement("div");
+    document.body.appendChild(sheet);
+    let opened: Task | undefined;
+    act(() =>
+      render(
+        <ConnectionContext.Provider value={conn}>
+          <ActivitySheet agentId="a" onClose={() => {}} onOpenTask={(t) => (opened = t)} onJump={() => {}} />
+        </ConnectionContext.Provider>,
+        sheet,
+      ),
+    );
+    const running = sheet.querySelector(".activity-section")!;
+    expect(running.querySelector("h3")?.textContent).toBe("Running");
+    expect([...running.querySelectorAll(".activity-chat")].map((l) => l.textContent)).toEqual(["Trip planning for April"]);
+    const titles = (el: Element | null) => [...(el?.querySelectorAll(".task-title") ?? [])].map((t) => t.textContent);
+    expect(titles(running)).toEqual(["Home helper", "Booking trains"]);
+    // Under its label.
+    expect(titles(running.querySelector(".activity-chat")!.nextElementSibling)).toEqual(["Booking trains"]);
+    expect(sheet.textContent).not.toContain("Old one");
+    expect(sheet.textContent).not.toContain("Other agent's");
+
+    // Its sheet's Stop names that chat.
+    act(() => running.querySelector<HTMLButtonElement>(".activity-chat + ul .task-card")!.click());
+    expect(opened?.id).toBe("t:s2");
+    act(() =>
+      render(
+        <ConnectionContext.Provider value={conn}>
+          <TaskSheet task={opened!} onClose={() => {}} />
+        </ConnectionContext.Provider>,
+        sheet,
+      ),
+    );
+    act(() => button("Stop", sheet)!.click());
+    act(() => button("Stop", sheet.querySelector(".task-confirm")!)!.click());
+    await flush();
+    expect(sent.at(-1)).toMatchObject({ t: "task", taskId: "t:s2", agentId: "a", sessionId: "s2", action: "stop" });
+    act(() => render(null, sheet));
+    sheet.remove();
+  });
+});
+
+describe("messages in memory", () => {
+  it("another chat's messages are never in the Bot Chat's list", async () => {
+    show();
+    act(() => upsert(msg("x", 1, { sessionId: "s2" })));
+    expect(messages.value.get("a")).toBeUndefined();
+    expect(ids()).toEqual([]);
+  });
+});

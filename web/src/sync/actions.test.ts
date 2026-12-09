@@ -3,7 +3,8 @@ import type { Message, Prompt } from "../protocol";
 import { errorCopy } from "../chat/copy";
 import { resetChat } from "../store/chat";
 import { offlineConn, SyncError, type Requests } from "./actions";
-import { answerSummary, queueAction } from "./cardActions";
+import { answerPrompt, answerSummary, queueAction, taskAction } from "./cardActions";
+import { task } from "../chat/testTask";
 
 const um = (id: string, sec: number, state: Message["state"], agentId = "default"): Message => ({
   id,
@@ -86,5 +87,28 @@ describe("answerSummary", () => {
         ],
       }),
     ).toBe('teal; apple, plum, figs, "dried"; skipped');
+  });
+});
+
+describe("actions in another chat", () => {
+  it("carry the chat's sessionId: an answer, a task action and a queue action", async () => {
+    const sent: Record<string, unknown>[] = [];
+    const conn = {
+      request: async (f: Record<string, unknown>) => {
+        sent.push(f);
+        return f.t === "answer" ? "resolved" : undefined;
+      },
+    } as unknown as Requests;
+    await answerPrompt(conn, { ...p, sessionId: "s2" }, { answers: [] });
+    await taskAction(conn, task({ sessionId: "s2" }), "stop");
+    await queueAction(conn, { ...um("m1", 1, "queued"), sessionId: "s2" }, "cancel");
+    expect(sent.map((f) => [f.t, f.sessionId])).toEqual([
+      ["answer", "s2"],
+      ["task", "s2"],
+      ["queueAction", "s2"],
+    ]);
+    // The Bot Chat's leave it out.
+    await taskAction(conn, task(), "stop");
+    expect(sent[3].sessionId).toBeUndefined();
   });
 });

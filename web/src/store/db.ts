@@ -32,6 +32,8 @@ export type StoredMessage = InChat<Message> & { ts: number; n: number };
 export interface OutboxItem {
   clientId: string;
   agentId: string;
+  /** The chat's session; none for the Bot Chat (no index uses it: no version bump). */
+  sessionId?: string;
   text: string;
   createdAt: string;
   /** Monotonic queue order. */
@@ -328,6 +330,7 @@ export async function putOutbox(db: DB, m: Message): Promise<void> {
   await tx.objectStore("outbox").put({
     clientId: m.clientId,
     agentId: m.agentId,
+    sessionId: m.sessionId,
     text: m.text,
     createdAt: m.createdAt,
     n,

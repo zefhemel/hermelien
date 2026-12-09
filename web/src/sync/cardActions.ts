@@ -1,5 +1,6 @@
 // The actions the cards chunk's components take (cards.ts): answer a prompt,
-// act on a task, act on a waiting message. They take the connection, return
+// act on a task, act on a waiting message, in the chat each belongs to
+// (its sessionId; none for the Bot Chat). They take the connection, return
 // typed results and fail with a SyncError (actions.ts); the words the user
 // sees come from chat/copy.ts.
 
@@ -52,7 +53,7 @@ export async function answerPrompt(
   p: Prompt,
   a: { choice?: ApprovalChoice; answers?: QuestionAnswer[] },
 ): Promise<AnswerResult> {
-  const frame: AnswerFrame = { t: "answer", clientId: newClientId(), promptId: p.id, agentId: p.agentId };
+  const frame: AnswerFrame = { t: "answer", clientId: newClientId(), promptId: p.id, agentId: p.agentId, sessionId: p.sessionId };
   if (a.choice) frame.choice = a.choice;
   else frame.answers = a.answers ?? [];
   const result = await conn.request(frame);
@@ -71,7 +72,7 @@ export async function answerPrompt(
 
 /** Stops or steers a task. Rejects with a SyncError. */
 export async function taskAction(conn: Requests, t: Task, action: TaskAction, text?: string): Promise<void> {
-  const frame: TaskActionFrame = { t: "task", clientId: newClientId(), taskId: t.id, agentId: t.agentId, action };
+  const frame: TaskActionFrame = { t: "task", clientId: newClientId(), taskId: t.id, agentId: t.agentId, sessionId: t.sessionId, action };
   if (action === "steer") frame.text = text ?? "";
   await conn.request(frame);
 }
@@ -82,7 +83,14 @@ export async function taskAction(conn: Requests, t: Task, action: TaskAction, te
  * an ordinary message upsert; nothing is resent after a reconnect.
  */
 export async function queueAction(conn: Requests, m: Message, action: QueueAction): Promise<void> {
-  const frame: QueueActionFrame = { t: "queueAction", clientId: newClientId(), agentId: m.agentId, messageId: m.id, action };
+  const frame: QueueActionFrame = {
+    t: "queueAction",
+    clientId: newClientId(),
+    agentId: m.agentId,
+    sessionId: m.sessionId,
+    messageId: m.id,
+    action,
+  };
   const result = await conn.request(frame);
   // "gone": nothing to do any more. Hermes's refusals come as the ack's
   // result (the server's error frame follows, after it finds nothing to settle).

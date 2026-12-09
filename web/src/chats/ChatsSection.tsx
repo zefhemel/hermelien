@@ -2,17 +2,19 @@
 // of the sessions list, more on scrolling to the end, searched by title.
 // A row shows its title, a preview, where it started and when it was last
 // active, "● working" while a turn runs and a dot when unread. "⋯" offers
-// Archive (not for a running chat): the row goes at once, and "Archived ·
-// Undo" stays for a few seconds. Offline, the last list of this run shows
+// Archive (not for a running chat): the row goes at once (and the chat, if
+// shown, goes home), and "Archived · Undo" stays for a few seconds. Offline, the last list of this run shows
 // greyed. A sessionsChanged frame for the agent refetches the first page.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { errorCopy } from "../chat/copy";
 import { chatKey } from "../model";
 import type { SessionSummary } from "../protocol";
-import { connection, sessionsChanged } from "../store/chat";
+import { chatsFrame, connection, visibleChat } from "../store/chat";
 import { timeOf } from "../time";
 import { archiveSession, listSessions } from "./api";
+import { remember } from "./info";
+import { goHome } from "./switch";
 import { isUnread, loadViewed } from "./viewed";
 
 /** How long "Archived · Undo" stays. */
@@ -74,7 +76,7 @@ interface Archived {
 }
 
 /** A failed fetch (no network) has no words of its own. */
-const failure = (e: unknown, fallback: string) => (e instanceof TypeError ? fallback : errorCopy(e, fallback));
+export const failure = (e: unknown, fallback: string) => (e instanceof TypeError ? fallback : errorCopy(e, fallback));
 
 export interface ChatsSectionProps {
   agentId: string;
@@ -93,7 +95,7 @@ export function ChatsSection({ agentId, q, visible, onPick }: ChatsSectionProps)
   const [archived, setArchived] = useState<Archived | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout>>();
   const online = connection.value === "online";
-  const frame = sessionsChanged.value;
+  const frame = chatsFrame.value;
   const mountFrame = useRef(frame);
   /** Bumped by each first-page fetch: answers to older fetches are dropped. */
   const seq = useRef(0);
@@ -109,6 +111,7 @@ export function ChatsSection({ agentId, q, visible, onPick }: ChatsSectionProps)
     const n = cursor ? seq.current : ++seq.current;
     try {
       const page = await listSessions(agentId, { q, cursor });
+      remember(agentId, page.sessions);
       if (n !== seq.current) return;
       const prev = cursor ? (lists.get(agentId)?.rows ?? []) : [];
       const have = new Set(prev.map((r) => r.id));
@@ -160,6 +163,8 @@ export function ChatsSection({ agentId, q, visible, onPick }: ChatsSectionProps)
     const cur = lists.get(agentId) ?? { rows: [] };
     const a: Archived = { row, index: cur.rows.findIndex((r) => r.id === row.id), done: Promise.resolve() };
     keep({ ...cur, rows: cur.rows.filter((r) => r.id !== row.id) });
+    // Shown? Home first: the server's chatClosed then finds it gone, and adds no toast.
+    if (visibleChat.peek().get(agentId) === row.id) goHome(agentId);
     setMore(null);
     setError("");
     a.done = archiveSession(agentId, row.id, true).then(

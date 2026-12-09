@@ -54,7 +54,7 @@ describe("SyncSocket", () => {
     ws.serverOpen();
     s.hello(5, [], true);
     expect(ws.wire).toEqual([
-      { t: "hello", cursor: 5 },
+      { t: "hello", cursor: 5, features: ["chats"] },
       { t: "visibility", visible: true },
     ]);
   });
@@ -77,7 +77,7 @@ describe("SyncSocket", () => {
     expect(ws.sent).toEqual([]);
     s.hello(7, [send], true);
     s.sendOnce(send);
-    expect(ws.sent).toEqual([{ t: "hello", cursor: 7 }, send]);
+    expect(ws.sent).toEqual([{ t: "hello", cursor: 7, features: ["chats"] }, send]);
   });
 
   it("a request already sent on the socket is not flushed again after hello", () => {
@@ -86,7 +86,7 @@ describe("SyncSocket", () => {
     const answer = { t: "answer", clientId: "a1", promptId: "p", agentId: "default", choice: "once" } as const;
     expect(s.trySend(answer)).toBe(true);
     s.hello(0, [answer], true);
-    expect(ws.sent).toEqual([answer, { t: "hello", cursor: 0 }]);
+    expect(ws.sent).toEqual([answer, { t: "hello", cursor: 0, features: ["chats"] }]);
   });
 
   it("resend puts a frame on the wire again", () => {
@@ -94,7 +94,7 @@ describe("SyncSocket", () => {
     ws.serverOpen();
     s.hello(0, [send], true);
     s.resend(send);
-    expect(ws.sent).toEqual([{ t: "hello", cursor: 0 }, send, send]);
+    expect(ws.sent).toEqual([{ t: "hello", cursor: 0, features: ["chats"] }, send, send]);
   });
 
   it("trySend fails before open and after close", () => {

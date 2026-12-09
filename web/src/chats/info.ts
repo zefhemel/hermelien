@@ -1,0 +1,47 @@
+// What the chats chunk knows of each chat (by chat key): its row from the
+// sessions list, for the banner, the composer and Activity's labels. Filled
+// by every page the menu loads, and, for a chat not seen in one yet (a deep
+// link, or a chat opened before a reload), by the agent's first page, asked
+// once.
+
+import { signal } from "@preact/signals";
+import { chatKey } from "../model";
+import type { SessionSummary } from "../protocol";
+import { listSessions } from "./api";
+
+export const chatInfo = signal<ReadonlyMap<string, SessionSummary>>(new Map());
+
+/** Agents whose first page was asked for here. */
+const asked = new Set<string>();
+
+/** Keeps the rows of a page of the agent's chats. */
+export function remember(agentId: string, rows: readonly SessionSummary[]): void {
+  const next = new Map(chatInfo.peek());
+  for (const r of rows) if (!r.home) next.set(chatKey(agentId, r.id), r);
+  chatInfo.value = next;
+}
+
+/** A chat's row, if known; else the agent's first page is asked for (once), and it may come. */
+export function infoOf(agentId: string, sessionId: string): SessionSummary | undefined {
+  const row = chatInfo.value.get(chatKey(agentId, sessionId));
+  if (!row && !asked.has(agentId)) {
+    asked.add(agentId);
+    listSessions(agentId).then(
+      (p) => remember(agentId, p.sessions),
+      () => asked.delete(agentId),
+    );
+  }
+  return row;
+}
+
+/** A chat's title for labels: "Bot Chat" for the Bot Chat, "Untitled" while none is known. */
+export function chatTitle(chat: string): string {
+  const [agentId, sessionId] = chat.split("/");
+  return sessionId ? infoOf(agentId, sessionId)?.title || "Untitled" : "Bot Chat";
+}
+
+/** For tests. */
+export function resetInfo(): void {
+  chatInfo.value = new Map();
+  asked.clear();
+}

@@ -2,7 +2,11 @@
 // background. Three sections: "Needs you" (open prompts, answerable here),
 // "Running" (live tasks, checklist turns included) and "Finished" (tasks that
 // ended in the last 24 hours, newest first). Each prompt can jump to its card
-// in the chat; each task opens its sheet.
+// in the chat; each task opens its sheet. All of the chat shown; and under
+// Running, the running tasks of the agent's other chats shown this run (the
+// ones the server may hold open), under each chat's title, so they can
+// still be stopped. Those come from the chats chunk, in once a chat was
+// switched to.
 
 import { useContext, useRef } from "preact/hooks";
 import { isLiveTask } from "../model";
@@ -11,6 +15,7 @@ import type { Prompt, Task } from "../protocol";
 import { connection, currentChatKey, prompts, tasks } from "../store/chat";
 import { answerPrompt } from "../sync/cardActions";
 import { ConnectionContext } from "./ConnectionContext";
+import { chatsModule } from "./lazyChats";
 import { PromptCard } from "./PromptCard";
 import { Sheet } from "./Sheet";
 import { TaskCard } from "./TaskCard";
@@ -43,6 +48,11 @@ export function ActivitySheet({ agentId, onClose, onOpenTask, onJump }: Activity
   const finished = all
     .filter((t) => !isLiveTask(t) && now - timeOf(t.endedAt ?? t.startedAt) < FINISHED_MS)
     .sort((a, b) => timeOf(b.endedAt ?? b.startedAt) - timeOf(a.endedAt ?? a.startedAt));
+  const Chats = chatsModule.value;
+  const others = (Chats?.chatsShown(agentId) ?? [])
+    .filter((k) => k !== chat)
+    .map((k) => [k, tasks(k).value.filter(isLiveTask)] as const)
+    .filter(([, list]) => list.length > 0);
 
   const taskList = (list: Task[]) => (
     <ul class="activity-items">
@@ -54,7 +64,7 @@ export function ActivitySheet({ agentId, onClose, onOpenTask, onJump }: Activity
     </ul>
   );
 
-  const empty = needsYou.length === 0 && running.length === 0 && finished.length === 0;
+  const empty = needsYou.length === 0 && running.length === 0 && others.length === 0 && finished.length === 0;
   return (
     <Sheet title="Activity" onClose={onClose} class="activity-sheet">
       {empty && <p class="sheet-note activity-empty">Nothing going on.</p>}
@@ -73,10 +83,16 @@ export function ActivitySheet({ agentId, onClose, onOpenTask, onJump }: Activity
           </ul>
         </section>
       )}
-      {running.length > 0 && (
+      {(running.length > 0 || others.length > 0) && (
         <section class="activity-section">
           <h3>Running</h3>
-          {taskList(running)}
+          {running.length > 0 && taskList(running)}
+          {others.map(([k, list]) => (
+            <div key={k}>
+              <p class="activity-chat">{Chats!.chatTitle(k)}</p>
+              {taskList(list)}
+            </div>
+          ))}
         </section>
       )}
       {finished.length > 0 && (

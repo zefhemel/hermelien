@@ -65,12 +65,12 @@ const cardId = (m: Item) => (m.kind === "prompt" ? m.prompt.id : m.kind === "tas
 
 // History paging is its own chunk, loaded on the first scroll near the top.
 let historyModule: Promise<typeof import("../sync/history")> | null = null;
-function loadOlder(agentId: string, fetchPage?: FetchHistory): void {
+function loadOlder(chat: string, fetchPage?: FetchHistory): void {
   historyModule ??= importWithRecovery(() => import("../sync/history")).catch((err: unknown) => {
     historyModule = null;
     throw err;
   });
-  historyModule.then((m) => m.loadOlder(agentId, fetchPage), () => {});
+  historyModule.then((m) => m.loadOlder(chat, fetchPage), () => {});
 }
 
 export function MessageList({ agentId, loadHistory, onRetry, onOpenTask, jumpTo, onPinnedChange }: MessageListProps) {
@@ -85,7 +85,7 @@ export function MessageList({ agentId, loadHistory, onRetry, onOpenTask, jumpTo,
   );
 
   const modelRef = useRef<ListModel | null>(null);
-  if (!modelRef.current || modelRef.current.agentId !== agentId) modelRef.current = new ListModel(agentId);
+  if (!modelRef.current || modelRef.current.chat !== chat) modelRef.current = new ListModel(chat);
   const model = modelRef.current;
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -103,14 +103,14 @@ export function MessageList({ agentId, loadHistory, onRetry, onOpenTask, jumpTo,
   model.rendered = r;
 
   // Update reloads save the scroll position (update/) and restore it here.
-  useEffect(() => provideScrollAnchor(() => (modelRef.current ? savedAnchor(modelRef.current.agentId, modelRef.current.v) : null)), []);
+  useEffect(() => provideScrollAnchor(() => (modelRef.current ? savedAnchor(modelRef.current.chat, modelRef.current.v) : null)), []);
 
   const maybeLoadOlder = () => {
     const el = scroller.current;
     if (!el || !sameRange(model.v.range(), model.rendered)) return;
     // Well before the top, so older messages are in (and measured) before the user gets there.
     if (model.v.scrollTopToRestore() > el.clientHeight * PREFETCH_VIEWPORTS && model.rendered.start > NEAR_TOP_ITEMS) return;
-    loadOlder(model.agentId, historyRef.current);
+    loadOlder(model.chat, historyRef.current);
   };
   const loadOlderRef = useRef(maybeLoadOlder);
   loadOlderRef.current = maybeLoadOlder;

@@ -481,8 +481,6 @@ export interface Wire {
   Question: Question;
   Task: Task;
   Status: Status;
-  SessionSummary: SessionSummary;
-  SessionPage: SessionPage;
   EventsFrame: EventsFrame;
   SnapshotFrame: SnapshotFrame;
   LiveFrame: LiveFrame;
@@ -500,8 +498,6 @@ export const SCHEMAS: Readonly<Record<keyof Wire, Readonly<Record<string, string
   Question: { id: "string", text: "string", choices: "string[]?", recommended: "number", multi: "boolean" },
   Task: { id: "string", agentId: "string", sessionId: "string?", kind: "TaskKind", state: "TaskState", title: "string", summary: "string", steps: "Step[]?", startedAt: "string", endedAt: "string?", canSteer: "boolean", canStop: "boolean", messageId: "string" },
   Status: { status: "string", sessionId: "string?" },
-  SessionSummary: { id: "string", title: "string", preview: "string", source: "string", lastActiveAt: "string", messages: "number", running: "boolean", home: "boolean", open: "boolean", readOnly: "boolean" },
-  SessionPage: { sessions: "SessionSummary[]", next: "string?" },
   EventsFrame: { events: "Event[]", cursor: "number" },
   SnapshotFrame: { cursor: "number", agents: "Agent[]", messages: "Message[]", prompts: "Prompt[]", tasks: "Task[]" },
   LiveFrame: { agentId: "string", messageId: "string", sessionId: "string?", offset: "number", delta: "string" },

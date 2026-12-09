@@ -343,3 +343,131 @@
   text-decoration: underline;
   cursor: pointer;
 }
+/* A chat other than the Bot Chat (src/chats/ChatBanner.tsx): its banner
+   floats under the header, over the conversation like the header, and the
+   list's top clears both. */
+.chat-banner {
+  position: absolute;
+  z-index: 5;
+  top: calc(var(--safe-top) + var(--header-h));
+  left: calc(12px + var(--safe-left));
+  right: calc(12px + var(--safe-right));
+  display: flex;
+  align-items: center;
+  height: 40px;
+  padding: 0 2px;
+  border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  font-size: 15px;
+}
+.chat-banner button {
+  height: 100%;
+  padding: 0 10px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.chat-banner .chat-banner-home {
+  flex: none;
+  color: var(--muted);
+  border-right: 1px solid var(--line);
+  height: 24px;
+}
+.chat-banner .chat-banner-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+  font-weight: 600;
+}
+.chat-banner .chat-banner-more {
+  flex: none;
+  width: 40px;
+  padding: 0;
+  font-size: 18px;
+}
+.chat-banner-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 170px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 8px 30px rgb(0 0 0 / 0.18);
+}
+.chat-banner .chat-banner-menu button {
+  height: auto;
+  padding: 10px 12px;
+  border-radius: 8px;
+  text-align: left;
+}
+.chat-banner .chat-banner-menu button:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+/* The banner sits between the up next tray and the composer in the page. */
+.upnext + .chat-banner + .composer {
+  border-top: 0;
+}
+#app:has(> .chat-banner) .list {
+  padding-top: calc(12px + var(--safe-top) + var(--header-h) + 48px);
+}
+/* No room (see chrome.css): the banner steps aside with the header. */
+#app[data-cramped] .chat-banner {
+  display: none;
+}
+#app[data-cramped]:has(> .chat-banner) .list {
+  padding-top: calc(8px + var(--safe-top));
+}
+@media (min-width: 900px) {
+  #app:has(> .nav) .chat-banner {
+    left: calc(300px + 12px);
+  }
+}
+/* A messaging-lane chat: a note where the composer would be. */
+.chat-readonly {
+  flex: none;
+  margin: 0;
+  padding: 12px calc(16px + var(--safe-right)) calc(12px + var(--safe-bottom)) calc(16px + var(--safe-left));
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 14px;
+  text-align: center;
+}
+/* src/chats/toast.ts: over everything, above the composer. */
+.chat-toast {
+  position: fixed;
+  z-index: 30;
+  left: 50%;
+  bottom: calc(84px + var(--safe-bottom));
+  max-width: calc(100% - 32px);
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 14px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.2);
+  transform: translateX(-50%);
+  pointer-events: none;
+  animation: nav-fade-in 160ms ease both;
+}
+@keyframes nav-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-toast {
+    animation: none;
+  }
+}

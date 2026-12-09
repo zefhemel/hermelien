@@ -73,9 +73,15 @@ func TestMarkedRootTypesAreGenerated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"export interface SessionPage {", "export interface SessionSummary {", "SessionPage: {"} {
+	for _, want := range []string{"export interface SessionPage {", "export interface SessionSummary {"} {
 		if !strings.Contains(string(got), want) {
 			t.Errorf("generated file lacks %q", want)
+		}
+	}
+	// A type only: no runtime spec (nothing validates a REST body).
+	for _, unwanted := range []string{"SessionPage: {", "SessionSummary: {", "SessionPage: SessionPage;"} {
+		if strings.Contains(string(got), unwanted) {
+			t.Errorf("generated file has %q", unwanted)
 		}
 	}
 	if strings.Contains(string(got), "protogen:root") {
