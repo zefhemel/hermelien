@@ -167,7 +167,7 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
         agentId={agentId}
         loadHistory={loadHistory}
         onRetry={onRetry}
-        onOpenTask={(t) => openTaskSheet(t.id)}
+        onOpenTask={openTaskSheet}
         jumpTo={jumpRequest.value}
         onPinnedChange={(p) => (pinned.current = p)}
       />

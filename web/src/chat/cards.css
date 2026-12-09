@@ -350,6 +350,22 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A notice that opens its task's card: the words are a button, still quiet. */
+.notice-link {
+  display: flex;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.notice-link:hover .notice-text,
+.notice-link:focus-visible .notice-text {
+  color: var(--ink);
+  text-decoration: underline;
+}
 
 /* Inline ref chips (@session, @url, @file …) in bubbles (src/chat/refs.ts,
    RefText.tsx): a quiet pill in the bubble's own ink, the basename or title

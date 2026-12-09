@@ -5,7 +5,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useContext, useEffect } from "preact/hooks";
-import type { Message, Task } from "../../protocol";
+import type { Message } from "../../protocol";
 import { connection } from "../../store/chat";
 import { ConnectionContext } from "../ConnectionContext";
 import { cardModule, loadCards } from "../lazyCards";
@@ -34,7 +34,7 @@ function LazyCard({ id, card, fallback }: { id: string; card: (mod: Cards) => Co
 export interface ListRowProps {
   m: Item;
   onRetry?: (msg: Message) => void;
-  onOpenTask?: (t: Task) => void;
+  onOpenTask?: (taskId: string) => void;
 }
 
 export function ListRow({ m, onRetry, onOpenTask }: ListRowProps) {
@@ -42,7 +42,7 @@ export function ListRow({ m, onRetry, onOpenTask }: ListRowProps) {
   switch (m.kind) {
     case "task": {
       const t = m.task;
-      const open = onOpenTask ? () => onOpenTask(t) : noOpen;
+      const open = onOpenTask ? () => onOpenTask(t.id) : noOpen;
       return (
         <LazyCard
           id={rowKey(m)}
@@ -86,7 +86,7 @@ export function ListRow({ m, onRetry, onOpenTask }: ListRowProps) {
         return (
           <LazyCard
             id={msg.id}
-            card={(mod) => (notice ? <mod.NoticeRow msg={msg} /> : <mod.ReportCard msg={msg} />)}
+            card={(mod) => (notice ? <mod.NoticeRow msg={msg} onOpenTask={onOpenTask} /> : <mod.ReportCard msg={msg} />)}
             fallback={<div class={notice ? "notice-row" : "prompt-card prompt-title report-card"}>{msg.title || msg.text}</div>}
           />
         );

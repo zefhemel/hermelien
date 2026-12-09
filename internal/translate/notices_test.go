@@ -222,3 +222,48 @@ func TestReconcileGapCompactionNotice(t *testing.T) {
 		t.Fatalf("known turn %+v", got)
 	}
 }
+
+func TestWorkNoticeTaskID(t *testing.T) {
+	for _, c := range []struct {
+		w    hermes.WakeUp
+		want string
+	}{
+		{hermes.WakeUp{Delegation: &hermes.DelegEnd{ID: "d1"}}, "t:d1"},
+		{hermes.WakeUp{Process: &hermes.ProcEnd{ProcID: "p9"}}, "t:p9"},
+		{hermes.WakeUp{Delegation: &hermes.DelegEnd{}}, ""},
+		{hermes.WakeUp{Process: &hermes.ProcEnd{Command: "make"}}, ""},
+		{hermes.WakeUp{}, ""},
+	} {
+		if got := workTaskID(c.w); got != c.want {
+			t.Errorf("workTaskID(%+v) = %q, want %q", c.w, got, c.want)
+		}
+	}
+}
+
+// The live notice names the task the wake-up ends.
+func TestWakeUpNoticeTaskID(t *testing.T) {
+	evs, _ := newTest().Apply(ev("message.start", "p1", 4, `{"display_kind":"process_complete","display_text":"Background Process Finished: make","text":"[IMPORTANT: Background process proc_beef completed normally (exit code 0).\nCommand: make"}`))
+	ms := messages(t, evs)
+	if len(ms) != 2 || ms[0].TaskID != "t:proc_beef" {
+		t.Fatalf("live notice %+v", ms)
+	}
+	if ts := tasks(t, evs); len(ts) != 1 || ts[0].ID != ms[0].TaskID {
+		t.Errorf("task %+v, notice %q", ts, ms[0].TaskID)
+	}
+	if ms[1].TaskID != "" {
+		t.Errorf("reply carries a taskId: %+v", ms[1])
+	}
+}
+
+// The notice read from the transcript names the task as the live one does.
+func TestFromHistoryNoticeTaskID(t *testing.T) {
+	d := hermes.WakeUp{Delegation: &hermes.DelegEnd{ID: "deleg_1"}}
+	got := FromHistory("default", []hermes.RawMessage{
+		{ID: "12", Role: "user", Kind: hermes.RowWorkDone, Work: &d, CreatedAt: fixedNow},
+		{ID: "13", Role: "user", Kind: hermes.RowWorkDone, CreatedAt: fixedNow},
+		{ID: "14", Role: "assistant", Kind: hermes.RowChat, Text: "hi", CreatedAt: fixedNow},
+	})
+	if len(got) != 3 || got[0].TaskID != "t:deleg_1" || got[1].TaskID != "" || got[2].TaskID != "" {
+		t.Fatalf("history %+v", got)
+	}
+}

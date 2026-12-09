@@ -41,3 +41,15 @@ func workNotice(w hermes.WakeUp) string {
 	}
 	return line
 }
+
+// workTaskID is the id of the task finished work w ended (the Task.ID the
+// translator gives it), "" when the wake-up does not name it.
+func workTaskID(w hermes.WakeUp) string {
+	switch {
+	case w.Process != nil && w.Process.ProcID != "":
+		return taskPrefix + w.Process.ProcID
+	case w.Delegation != nil && w.Delegation.ID != "":
+		return taskPrefix + w.Delegation.ID
+	}
+	return ""
+}

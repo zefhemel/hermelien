@@ -13,7 +13,7 @@
 // after the message it belongs to and is measured like a message.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { Message, Task } from "../protocol";
+import type { Message } from "../protocol";
 import { messages, prompts, tasks, typingAfter } from "../store/chat";
 import type { FetchHistory } from "../sync/history";
 import { importWithRecovery, provideScrollAnchor } from "../update";
@@ -39,7 +39,7 @@ let firstMessagesMarked = false;
 export interface MessageListProps {
   agentId: string;
   /** Opens a task card's sheet. */
-  onOpenTask?: (t: Task) => void;
+  onOpenTask?: (taskId: string) => void;
   /** Scrolls to a card (a prompt or task id); a new `n` jumps again. */
   jumpTo?: { id: string; n: number };
   /** Overridable for tests. */

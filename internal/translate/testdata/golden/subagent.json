@@ -351,7 +351,8 @@
           "text": "Background task finished · List three prime numbers and report them.",
           "state": "complete",
           "createdAt": "2026-12-08T08:59:59.999Z",
-          "kind": "notice"
+          "kind": "notice",
+          "taskId": "t:deleg_64824acc"
         }
       },
       {

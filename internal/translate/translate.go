@@ -117,6 +117,7 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 				Role:      protocol.RoleUser,
 				Kind:      protocol.KindNotice,
 				Text:      workNotice(b),
+				TaskID:    workTaskID(b),
 				State:     protocol.StateComplete,
 				CreatedAt: tr.msg.CreatedAt.Add(-time.Millisecond),
 			})}, events...)
@@ -369,6 +370,7 @@ func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
 		}
 		text, state := m.Text, protocol.StateComplete
 		var kind protocol.MessageKind
+		var taskID string
 		switch m.Kind {
 		case hermes.RowChat:
 			switch {
@@ -382,7 +384,7 @@ func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
 		case hermes.RowWorkDone:
 			kind, text = protocol.KindNotice, noticeWorkDone
 			if m.Work != nil {
-				text = workNotice(*m.Work)
+				text, taskID = workNotice(*m.Work), workTaskID(*m.Work)
 			}
 		default:
 			continue
@@ -397,6 +399,7 @@ func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
 			CreatedAt: m.CreatedAt.UTC(),
 			Kind:      kind,
 			Title:     m.Title,
+			TaskID:    taskID,
 			Activity:  historySteps(m.Steps),
 		})
 	}

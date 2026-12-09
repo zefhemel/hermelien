@@ -106,6 +106,8 @@ type Message struct {
 	Kind MessageKind `json:"kind,omitempty" ts:"MessageKind?"`
 	// Title is a report's job name (KindReport), else "".
 	Title string `json:"title,omitempty" ts:"string?"`
+	// TaskID is the task a finished-work notice (KindNotice) is about, "".
+	TaskID string `json:"taskId,omitempty" ts:"string?"`
 }
 
 // StepState is where a step is.

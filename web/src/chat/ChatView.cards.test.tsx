@@ -4,11 +4,12 @@ import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "../protocol";
 import type { Prompt } from "../protocol";
-import { connection, hydratePrompts, jumpRequest, resetChat, setStatus, upsert } from "../store/chat";
+import { connection, hydratePrompts, hydrateTasks, jumpRequest, resetChat, setStatus, upsert } from "../store/chat";
 import { ChatView } from "./ChatView";
 import { ListRow } from "./list/ListRow";
 import { cardModule } from "./lazyCards";
 import { ScrollController } from "./list/ScrollController";
+import { task } from "./testTask";
 
 // The cards chunk can't be fetched (offline, not cached yet).
 const { loadCards } = vi.hoisted(() => ({ loadCards: vi.fn(() => Promise.reject(new Error("offline"))) }));
@@ -214,5 +215,35 @@ describe("ChatView jumping from Activity", () => {
     });
     expect(jump).toHaveBeenCalledTimes(2);
     jump.mockRestore();
+  });
+});
+
+describe("ChatView notices that name a task", () => {
+  const named: Message = { ...notice, id: "n:adm-9", taskId: "t:sa1" };
+  const show = async () => {
+    const cards = await import("./cards");
+    act(() => {
+      cardModule.value = cards;
+      upsert(named);
+      render(<ChatView agentId="default" onSend={() => {}} updateApi={updateApi as never} />, host);
+    });
+    await act(async () => {});
+  };
+
+  it("a notice with a known taskId opens its TaskSheet", async () => {
+    act(() => hydrateTasks("default", [task({ state: "done", summary: "Found three." })]));
+    await show();
+    expect(host.querySelector(".task-steps")).toBeNull();
+    const link = host.querySelector<HTMLButtonElement>(".notice-row button");
+    expect(link?.textContent).toBe("Background task finished");
+    await act(async () => link!.click());
+    expect(host.querySelector("h2")?.textContent).toBe("Find three cafés near the office");
+    expect(host.querySelector(".task-summary")?.textContent).toBe("Found three.");
+  });
+
+  it("a notice whose task isn't in the store stays plain text", async () => {
+    await show();
+    expect(host.querySelector(".notice-row")?.textContent).toBe("Background task finished");
+    expect(host.querySelector(".notice-row button")).toBeNull();
   });
 });

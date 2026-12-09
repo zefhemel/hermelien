@@ -117,6 +117,8 @@ export interface Message {
   kind?: MessageKind;
   /** Title is a report's job name (KindReport), else "". */
   title?: string;
+  /** TaskID is the task a finished-work notice (KindNotice) is about, "". */
+  taskId?: string;
 }
 
 /** Step is one thing an agent did while working on a reply: a tool call. */
@@ -405,7 +407,7 @@ export interface Wire {
 }
 export const SCHEMAS: Readonly<Record<keyof Wire, Readonly<Record<string, string>>>> = {
   Agent: { id: "string", name: "string", title: "string", avatar: "string", color: "string?", shape: "string?", status: "string", unread: "number" },
-  Message: { id: "string", agentId: "string", clientId: "string?", role: "Role", text: "string", state: "MessageState", createdAt: "string", activity: "Step[]?", canSteer: "boolean?", kind: "MessageKind?", title: "string?" },
+  Message: { id: "string", agentId: "string", clientId: "string?", role: "Role", text: "string", state: "MessageState", createdAt: "string", activity: "Step[]?", canSteer: "boolean?", kind: "MessageKind?", title: "string?", taskId: "string?" },
   Step: { id: "string", tool: "string", detail: "string?", state: "StepState", durationMs: "number?" },
   Prompt: { id: "string", agentId: "string", kind: "PromptKind", state: "PromptState", createdAt: "string", expiresAt: "string?", messageId: "string", title: "string", detail: "string", cautious: "boolean", choices: "ApprovalChoice[]?", questions: "Question[]?", answer: "string" },
   Question: { id: "string", text: "string", choices: "string[]?", recommended: "number", multi: "boolean" },
