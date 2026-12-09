@@ -108,6 +108,18 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 			return nil, nil
 		}
 		events = t.start(e.AdmissionID)
+		// Its notice goes just before the reply that opened.
+		if tr, ok := t.turns.live(e.AdmissionID); ok {
+			events = append([]protocol.Event{protocol.MessageUpserted(protocol.Message{
+				ID:        NoticeMessageID(e.AdmissionID),
+				AgentID:   t.agentID,
+				Role:      protocol.RoleUser,
+				Kind:      protocol.KindNotice,
+				Text:      workNotice(b),
+				State:     protocol.StateComplete,
+				CreatedAt: tr.msg.CreatedAt.Add(-time.Millisecond),
+			})}, events...)
+		}
 		// A wake-up turn for finished background work ends its task.
 		switch {
 		case b.Process != nil:
@@ -330,7 +342,8 @@ func (t *Translator) setStatus(events []protocol.Event, s string) []protocol.Eve
 // submission id as ClientID. An assistant row with nothing to say is silent,
 // and a silence marker closing one is dropped, as live (see finalText). A
 // scheduled job's report is a KindReport user message (its body, titled with
-// the job name); a legacy wake-up row is the finished-work notice.
+// the job name); a wake-up row is the finished-work notice (workNotice; a
+// legacy untyped one, which names no work, the generic line).
 func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
 	out := make([]protocol.Message, 0, len(msgs))
 	for _, m := range msgs {
@@ -358,6 +371,9 @@ func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
 			kind = protocol.KindReport
 		case hermes.RowWorkDone:
 			kind, text = protocol.KindNotice, noticeWorkDone
+			if m.Work != nil {
+				text = workNotice(*m.Work)
+			}
 		default:
 			continue
 		}

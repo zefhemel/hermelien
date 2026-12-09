@@ -164,3 +164,24 @@ func TestHistoryKeepsIdenticalTranscriptRows(t *testing.T) {
 		t.Fatalf("history: %s, want r:11,r:12,r:15,r:16", got)
 	}
 }
+
+// A finished-work notice journaled live (n:) and its transcript copy 10 s
+// later (a typed wake-up row) are one row: history leaves the copy out.
+func TestHistoryDropsJournaledNoticeCopy(t *testing.T) {
+	t0 := time.Unix(1_800_000_000, 0)
+	port := newStubPort(0, t0)
+	port.rows = []hermes.RawMessage{
+		{ID: "12", Role: "user", Kind: hermes.RowWorkDone, Text: "[ASYNC DELEGATION BATCH COMPLETE — deleg_1]\nThe folders are sorted.",
+			Work: &hermes.WakeUp{Delegation: &hermes.DelegEnd{ID: "deleg_1", Text: "Sort the photo folders"}}, CreatedAt: t0.Add(10 * time.Second)},
+		{ID: "13", Role: "assistant", Text: "The photo folders are sorted.", CreatedAt: t0.Add(11 * time.Second)},
+	}
+	e := newStubEnv(t, port, func(j *journal.Journal) {
+		j.Append(protocol.MessageUpserted(protocol.Message{
+			ID: "n:a5", AgentID: "default", Role: protocol.RoleUser, Kind: protocol.KindNotice,
+			Text: "Background task finished · Sort the photo folders", State: protocol.StateComplete, CreatedAt: t0,
+		}))
+	})
+	if got := ids(getHistory(t, e.hs.URL, "agentId=default&limit=10")); got != "r:13" {
+		t.Fatalf("history: %s, want r:13", got)
+	}
+}

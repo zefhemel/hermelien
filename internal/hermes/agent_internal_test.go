@@ -57,14 +57,15 @@ func TestAgentBackoffDoublesToCap(t *testing.T) {
 
 // A user row of an automation turn (Hermes's wake-up after background work,
 // marked by display_kind) is not something the owner wrote: it is not a
-// bubble. Live, such a turn shows only its reply.
-func TestWakeUpRowIsNotABubble(t *testing.T) {
+// chat bubble but a finished-work one, as live, where such a turn shows its
+// notice and its reply.
+func TestWakeUpRowIsNotChat(t *testing.T) {
 	var wake, own transcriptRow
 	if err := json.Unmarshal([]byte(`{"display_kind":"async_delegation_complete","display_metadata":{"display_text":"Subagent Task Interrupted: Run it"},"role":"user","row_id":479,"row_kind":"message","text":"[ASYNC DELEGATION BATCH COMPLETE — deleg_98d5d553] [INTERNAL NOTIFICATION]","timestamp":1796737115.75}`), &wake); err != nil {
 		t.Fatal(err)
 	}
-	if m, ok := wake.bubble(); ok {
-		t.Errorf("wake-up row became a bubble: %+v", m)
+	if m, ok := wake.bubble(); !ok || m.Kind != RowWorkDone || m.Work == nil {
+		t.Errorf("wake-up row became chat: %+v %v", m, ok)
 	}
 	if err := json.Unmarshal([]byte(`{"display_metadata":{"submission_id":"s1"},"role":"user","row_id":481,"row_kind":"message","text":"Hi","timestamp":1796737690.95}`), &own); err != nil {
 		t.Fatal(err)

@@ -64,3 +64,85 @@ func TestReconcileGapJournaledReportIsATurnStart(t *testing.T) {
 		t.Fatalf("new report: %+v", got)
 	}
 }
+
+// A wake-up for finished background work shows a notice (n:<admission>)
+// 1 ms before its reply opens, then the task ends as before. A process
+// notice never shows its command; a repeated wake-up adds nothing.
+func TestWakeUpNotice(t *testing.T) {
+	tr := newTest()
+	evs, _ := tr.Apply(ev("message.start", "a5", 4, `{"display_kind":"async_delegation_complete","display_text":"Subagent Task Completed: Sort the photo folders","text":"[ASYNC DELEGATION BATCH COMPLETE — deleg_1]\nThe folders are sorted."}`))
+	var order []string
+	for _, e := range evs {
+		switch e.Type {
+		case protocol.TypeMessageUpserted, protocol.TypeTaskUpserted:
+			order = append(order, string(e.Type))
+		}
+	}
+	if want := []string{string(protocol.TypeMessageUpserted), string(protocol.TypeMessageUpserted), string(protocol.TypeTaskUpserted)}; strings.Join(order, " ") != strings.Join(want, " ") {
+		t.Fatalf("order %v", order)
+	}
+	ms := messages(t, evs)
+	n, reply := ms[0], ms[1]
+	if n.ID != "n:a5" || n.ID != NoticeMessageID("a5") || n.Kind != protocol.KindNotice || n.Role != protocol.RoleUser || n.AgentID != "default" ||
+		n.Text != "Background task finished · Sort the photo folders" || n.State != protocol.StateComplete || n.Title != "" {
+		t.Errorf("notice %+v", n)
+	}
+	if reply.ID != "a:a5" || reply.State != protocol.StateStreaming || !n.CreatedAt.Equal(reply.CreatedAt.Add(-time.Millisecond)) {
+		t.Errorf("reply %+v (notice at %v)", reply, n.CreatedAt)
+	}
+	if ts := tasks(t, evs); len(ts) != 1 || ts[0].State != protocol.TaskDone || ts[0].Title != "Sort the photo folders" {
+		t.Errorf("task %+v", ts)
+	}
+	again, _ := tr.Apply(ev("message.start", "a5", 4, `{"display_kind":"async_delegation_complete","display_text":"Subagent Task Completed: Sort the photo folders","text":"[ASYNC DELEGATION BATCH COMPLETE — deleg_1]"}`))
+	if len(messages(t, again)) != 0 {
+		t.Errorf("repeated wake-up: %+v", messages(t, again))
+	}
+
+	evs, _ = newTest().Apply(ev("message.start", "p1", 4, `{"display_kind":"process_complete","display_text":"Background Process Finished: rsync -a ~/secret-photos /backup","text":"[IMPORTANT: Background process proc_beef completed normally (exit code 0).\nCommand: rsync -a ~/secret-photos /backup"}`))
+	ms = messages(t, evs)
+	if len(ms) != 2 || ms[0].ID != "n:p1" || ms[0].Text != "Background task finished" {
+		t.Fatalf("process wake-up %+v", ms)
+	}
+	for _, m := range ms {
+		if strings.Contains(m.Text, "rsync") || strings.Contains(m.Title, "rsync") {
+			t.Errorf("command shown: %+v", m)
+		}
+	}
+}
+
+func TestWorkNotice(t *testing.T) {
+	for _, c := range []struct {
+		w    hermes.WakeUp
+		want string
+	}{
+		{hermes.WakeUp{Process: &hermes.ProcEnd{ProcID: "proc_1", Command: "make test"}}, "Background task finished"},
+		{hermes.WakeUp{Delegation: &hermes.DelegEnd{ID: "deleg_1", Text: "Sort the photo folders"}}, "Background task finished · Sort the photo folders"},
+		{hermes.WakeUp{Delegation: &hermes.DelegEnd{ID: "deleg_1"}}, "Background task finished"},
+		{hermes.WakeUp{Delegation: &hermes.DelegEnd{ID: "deleg_1", Interrupted: true, Text: "Run `sleep 90` then **count**\nmore"}}, "Background task stopped · Run sleep 90 then count"},
+		{hermes.WakeUp{Delegation: &hermes.DelegEnd{Text: strings.Repeat("sheep ", 30)}}, "Background task finished · " + plainTitle(strings.Repeat("sheep ", 30), maxTitle)},
+		{hermes.WakeUp{}, "Background task finished"},
+	} {
+		if got := workNotice(c.w); got != c.want {
+			t.Errorf("workNotice(%+v) = %q, want %q", c.w, got, c.want)
+		}
+	}
+}
+
+// A typed wake-up row read from the transcript gives the live notice's text.
+func TestFromHistoryWakeUpNotice(t *testing.T) {
+	w := hermes.WakeUp{Delegation: &hermes.DelegEnd{ID: "deleg_1", Text: "Sort the photo folders"}}
+	live := messages(t, func() []protocol.Event {
+		evs, _ := newTest().Apply(ev("message.start", "a5", 4, `{"display_kind":"async_delegation_complete","display_text":"Subagent Task Completed: Sort the photo folders","text":"[ASYNC DELEGATION BATCH COMPLETE — deleg_1]"}`))
+		return evs
+	}())[0]
+	got := FromHistory("default", []hermes.RawMessage{
+		{ID: "12", Role: "user", Kind: hermes.RowWorkDone, Work: &w, Text: "[ASYNC DELEGATION BATCH COMPLETE — deleg_1]\nThe folders are sorted.", CreatedAt: fixedNow},
+		{ID: "13", Role: "user", Kind: hermes.RowWorkDone, Work: &hermes.WakeUp{Process: &hermes.ProcEnd{Command: "make test"}}, Text: "[IMPORTANT: Background process proc_1 completed]", CreatedAt: fixedNow},
+	})
+	if len(got) != 2 || got[0].Kind != protocol.KindNotice || got[0].Role != protocol.RoleUser || got[0].Text != live.Text || got[0].ID != "r:12" {
+		t.Fatalf("history %+v, live %+v", got, live)
+	}
+	if got[1].Text != "Background task finished" {
+		t.Errorf("process %+v", got[1])
+	}
+}

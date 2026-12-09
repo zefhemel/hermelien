@@ -227,6 +227,20 @@
         "type": "message.upserted",
         "agentId": "default",
         "data": {
+          "id": "n:7ecc8e415876448492e553c06faa200d",
+          "agentId": "default",
+          "role": "user",
+          "text": "Background task finished",
+          "state": "complete",
+          "createdAt": "2026-12-08T08:59:59.999Z",
+          "kind": "notice"
+        }
+      },
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
           "id": "a:7ecc8e415876448492e553c06faa200d",
           "agentId": "default",
           "role": "agent",

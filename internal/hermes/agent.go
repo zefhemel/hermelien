@@ -38,6 +38,9 @@ type RawMessage struct {
 	// report's job name.
 	Kind  RowKind
 	Title string
+	// Work is the finished background work a typed wake-up row reports
+	// (RowWorkDone; nil for a legacy untyped one).
+	Work *WakeUp
 }
 
 // DialFunc attaches to the gateway (a fresh single-use ticket every time) and

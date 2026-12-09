@@ -345,6 +345,20 @@
         "type": "message.upserted",
         "agentId": "default",
         "data": {
+          "id": "n:25abdc2132254d88b1c4a62102c83e42",
+          "agentId": "default",
+          "role": "user",
+          "text": "Background task finished · List three prime numbers and report them.",
+          "state": "complete",
+          "createdAt": "2026-12-08T08:59:59.999Z",
+          "kind": "notice"
+        }
+      },
+      {
+        "seq": 0,
+        "type": "message.upserted",
+        "agentId": "default",
+        "data": {
           "id": "a:25abdc2132254d88b1c4a62102c83e42",
           "agentId": "default",
           "role": "agent",

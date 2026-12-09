@@ -282,3 +282,33 @@ func TestReconcileJournaledTranscriptReportIsNoLiveCopy(t *testing.T) {
 		t.Fatalf("journal %v, want %s", got, want)
 	}
 }
+
+// A notice journaled live (n:) starts a known turn: its transcript copy
+// (a typed wake-up row, 10 s later) and the reply the journal has are not
+// journaled again.
+func TestReconcileJournaledNoticeIsATurnStart(t *testing.T) {
+	base := time.Now().Add(-time.Hour)
+	port := newStubPort(0, time.Now())
+	port.rows = []hermes.RawMessage{
+		{ID: "12", Role: "user", Kind: hermes.RowWorkDone, Text: "[ASYNC DELEGATION BATCH COMPLETE — deleg_1]",
+			Work: &hermes.WakeUp{Delegation: &hermes.DelegEnd{ID: "deleg_1", Text: "Sort the photo folders"}}, CreatedAt: base.Add(10 * time.Second)},
+		{ID: "13", Role: "assistant", Text: "Sorted.", CreatedAt: base.Add(11 * time.Second)},
+	}
+	e := newStubEnv(t, port, func(j *journal.Journal) {
+		j.Append(
+			protocol.MessageUpserted(protocol.Message{ID: "n:a5", AgentID: "default", Role: protocol.RoleUser, Kind: protocol.KindNotice,
+				Text: "Background task finished · Sort the photo folders", State: protocol.StateComplete, CreatedAt: base}),
+			protocol.MessageUpserted(protocol.Message{ID: "a:a5", AgentID: "default", Role: protocol.RoleAgent,
+				Text: "Sorted.", State: protocol.StateComplete, CreatedAt: base.Add(time.Millisecond)}),
+		)
+	})
+	port.events <- hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Gap: true}}
+	time.Sleep(300 * time.Millisecond)
+	var got []string
+	for _, m := range journalMessages(t, e.j) {
+		got = append(got, m.ID)
+	}
+	if want := "n:a5 a:a5"; strings.Join(got, " ") != want {
+		t.Fatalf("journal %v, want %s", got, want)
+	}
+}

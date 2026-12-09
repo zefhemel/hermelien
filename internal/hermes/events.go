@@ -478,26 +478,37 @@ func decodeStart(raw json.RawMessage) EventBody {
 	if json.Unmarshal(raw, &p) != nil {
 		return MessageStart{}
 	}
-	switch p.DisplayKind {
+	if w, ok := workEnd(p.DisplayKind, p.DisplayText, p.Text); ok {
+		return w
+	}
+	return MessageStart{}
+}
+
+// workEnd is the finished background work a wake-up reports, read from its
+// display kind (process_complete or async_delegation_complete), display text
+// and text: the live message.start and its transcript row alike. ok is false
+// for any other display kind.
+func workEnd(displayKind, displayText, text string) (WakeUp, bool) {
+	switch displayKind {
 	case "process_complete":
 		end := &ProcEnd{
-			ProcID:  procIDPattern.FindString(p.Text),
-			Command: strings.TrimSpace(strings.TrimPrefix(p.DisplayText, "Background Process Finished:")),
+			ProcID:  procIDPattern.FindString(text),
+			Command: strings.TrimSpace(strings.TrimPrefix(displayText, "Background Process Finished:")),
 		}
-		if m := exitCodePattern.FindStringSubmatch(p.Text); m != nil {
+		if m := exitCodePattern.FindStringSubmatch(text); m != nil {
 			if code, err := strconv.Atoi(m[1]); err == nil {
 				end.ExitCode = &code
 			}
 		}
-		return WakeUp{Process: end}
+		return WakeUp{Process: end}, true
 	case "async_delegation_complete":
-		end := &DelegEnd{ID: delegationPattern.FindString(p.Text), Text: p.DisplayText}
-		if m := delegationTextPattern.FindStringSubmatch(p.DisplayText); m != nil {
+		end := &DelegEnd{ID: delegationPattern.FindString(text), Text: displayText}
+		if m := delegationTextPattern.FindStringSubmatch(displayText); m != nil {
 			end.Interrupted, end.Text = m[1] == "Interrupted", m[2]
 		}
-		return WakeUp{Delegation: end}
+		return WakeUp{Delegation: end}, true
 	}
-	return MessageStart{}
+	return WakeUp{}, false
 }
 
 // decodeComplete decodes a message.complete. A completion is a failure when

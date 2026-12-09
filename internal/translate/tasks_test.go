@@ -121,8 +121,8 @@ func TestProcessCompletionEndsTask(t *testing.T) {
 	if len(ts) != 1 || ts[0].ID != p.ID || ts[0].State != protocol.TaskDone || ts[0].EndedAt == nil || ts[0].CanStop || ts[0].Steps[0].State != protocol.StepDone {
 		t.Fatalf("%+v", ts)
 	}
-	if len(messages(t, evs)) != 1 {
-		t.Errorf("the wake-up turn is still a message: %+v", evs)
+	if ms := messages(t, evs); len(ms) != 2 || ms[0].Kind != protocol.KindNotice || ms[1].ID != "a:wake" {
+		t.Errorf("the wake-up turn is still a message, after its notice: %+v", evs)
 	}
 
 	// An unknown process that finished with an error: a finished, failed task.

@@ -182,6 +182,7 @@ type transcriptRow struct {
 	DisplayKind     string `json:"display_kind"`
 	DisplayMetadata *struct {
 		SubmissionID string `json:"submission_id"`
+		DisplayText  string `json:"display_text"` // a wake-up row's line naming the finished work
 	} `json:"display_metadata"`
 }
 

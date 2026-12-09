@@ -74,3 +74,27 @@ func TestBubbleKinds(t *testing.T) {
 		t.Errorf("chat row: %+v %v", m, ok)
 	}
 }
+
+// A typed wake-up row (process_complete / async_delegation_complete) is a
+// finished-work bubble whose Work is parsed from its display text, as the
+// live wake-up is.
+func TestBubbleTypedWakeUp(t *testing.T) {
+	m, ok := row(t, `{"role":"user","row_id":12,"row_kind":"message","display_kind":"async_delegation_complete","display_metadata":{"display_text":"Subagent Task Completed: Sort the photo folders"},"text":"[ASYNC DELEGATION BATCH COMPLETE — deleg_1a]\nThe folders are sorted.","timestamp":1796737115.5}`).bubble()
+	if !ok || m.Kind != RowWorkDone || m.Role != "user" || m.ID != "12" || m.Work == nil || m.Work.Delegation == nil ||
+		m.Work.Delegation.Text != "Sort the photo folders" || m.Work.Delegation.ID != "deleg_1a" || m.Work.Delegation.Interrupted {
+		t.Fatalf("delegation row: %+v %v", m, ok)
+	}
+	m, ok = row(t, `{"role":"user","row_id":13,"row_kind":"message","display_kind":"async_delegation_complete","display_metadata":{"display_text":"Subagent Task Interrupted: Count the sheep"},"text":"[ASYNC DELEGATION BATCH COMPLETE — deleg_2b]","timestamp":1796737115.5}`).bubble()
+	if !ok || m.Work == nil || m.Work.Delegation == nil || !m.Work.Delegation.Interrupted || m.Work.Delegation.Text != "Count the sheep" {
+		t.Fatalf("interrupted row: %+v %v", m, ok)
+	}
+	m, ok = row(t, `{"role":"user","row_id":14,"row_kind":"message","display_kind":"process_complete","display_metadata":{"display_text":"Background Process Finished: sleep 20"},"text":"[IMPORTANT: Background process proc_c0ffee completed normally (exit code 0).\nCommand: sleep 20","timestamp":1796737115.5}`).bubble()
+	if !ok || m.Kind != RowWorkDone || m.Work == nil || m.Work.Process == nil || m.Work.Process.ProcID != "proc_c0ffee" ||
+		m.Work.Process.Command != "sleep 20" || m.Work.Process.ExitCode == nil || *m.Work.Process.ExitCode != 0 {
+		t.Fatalf("process row: %+v %v", m, ok)
+	}
+	// A legacy untyped wake-up has no Work.
+	if m, ok := row(t, `{"role":"user","row_id":15,"row_kind":"message","text":"[ASYNC DELEGATION COMPLETE — deleg_1]\nDone.","timestamp":1796737115.5}`).bubble(); !ok || m.Work != nil {
+		t.Errorf("legacy row: %+v %v", m, ok)
+	}
+}

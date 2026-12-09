@@ -117,4 +117,17 @@ describe("ListRow for kinded messages", () => {
     expect(host.querySelector(".notice-row")?.textContent).toBe("Background task finished");
     expect(host.querySelector(".bubble")).toBeNull();
   });
+
+  it("shows a finished delegation's notice with its goal, as the server wrote it", async () => {
+    const text = "Background task finished · Sort the photo folders";
+    row({ ...notice, id: "n:adm-3", text });
+    expect(host.querySelector(".notice-row")?.textContent).toBe(text);
+    const cards = await import("./cards");
+    act(() => {
+      cardModule.value = cards;
+    });
+    expect(host.querySelectorAll(".notice-row")).toHaveLength(1);
+    expect(host.querySelector(".notice-row")?.textContent).toBe(text);
+    expect(host.querySelector(".bubble")).toBeNull();
+  });
 });
