@@ -265,12 +265,23 @@ func (c *chatSubs) openLocked(agentID, sid string, requester *session) (act func
 	ac.open[sid] = st
 	a := c.s.agents[agentID]
 	return func() {
-		c.s.wg.Add(1)
-		go func() {
-			defer c.s.wg.Done()
-			c.s.runOpen(a, sid, st, victim, victimClosed)
-		}()
+		if !c.s.spawn(func() { c.s.runOpen(a, sid, st, victim, victimClosed) }) {
+			c.abandonOpen(st, victimClosed)
+		}
 	}, st, nil
+}
+
+// abandonOpen settles an open decided after Run stopped, which never runs:
+// it fails (the server is stopping), and the close of its victim, if any,
+// says it finished.
+func (c *chatSubs) abandonOpen(st *openChat, victimClosed func()) {
+	if victimClosed != nil {
+		victimClosed()
+	}
+	c.mu.Lock()
+	st.opening, st.err = false, context.Canceled
+	close(st.done)
+	c.mu.Unlock()
 }
 
 // runOpen closes victim (if any; victimClosed says it finished), waits for
@@ -570,13 +581,12 @@ func (s *Server) closeChat(a *agent, sid string, closed func()) {
 	s.settleClosed(a, sid)
 }
 
-// closeChatLater runs closeChat in the background.
+// closeChatLater runs closeChat in the background; once Run stopped, it
+// only says the close finished.
 func (s *Server) closeChatLater(a *agent, sid string, closed func()) {
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		s.closeChat(a, sid, closed)
-	}()
+	if !s.spawn(func() { s.closeChat(a, sid, closed) }) {
+		closed()
+	}
 }
 
 // settleClosed journals what closing chat sid settles (see

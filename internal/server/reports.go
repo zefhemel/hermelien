@@ -20,11 +20,7 @@ const (
 // Run waits for it): it reads the transcript, so it must not hold up the
 // event pump.
 func (s *Server) fetchReportsLater(a *agent) {
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		s.fetchReports(a)
-	}()
+	s.spawn(func() { s.fetchReports(a) })
 }
 
 // fetchReports is the fallback for a scheduled job's report Hermes delivered

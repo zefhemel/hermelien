@@ -118,7 +118,10 @@ type Server struct {
 
 	ctx    context.Context // lives until Run returns
 	cancel context.CancelFunc
-	wg     sync.WaitGroup // background submits
+	wg     sync.WaitGroup // background work Run waits for (see spawn)
+	// spawnMu guards stopped: once Run waits on wg, spawn adds nothing.
+	spawnMu sync.Mutex
+	stopped bool
 
 	initSnap protocol.Snapshot
 
@@ -209,10 +212,32 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
+// spawn runs fn in the background, tracked by wg, and reports whether it
+// did: once Run stops (it then waits on wg) it runs nothing, so no Add races
+// that Wait.
+func (s *Server) spawn(fn func()) bool {
+	s.spawnMu.Lock()
+	defer s.spawnMu.Unlock()
+	if s.stopped {
+		return false
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		fn()
+	}()
+	return true
+}
+
 // Run journals the agents, backfills empty chats from Hermes history, and
 // translates every agent's events into the journal until ctx ends.
 func (s *Server) Run(ctx context.Context) error {
 	defer s.wg.Wait()
+	defer func() {
+		s.spawnMu.Lock()
+		s.stopped = true
+		s.spawnMu.Unlock()
+	}()
 	defer s.cancel()
 	stop := context.AfterFunc(ctx, s.cancel)
 	defer stop()

@@ -58,15 +58,18 @@ func (s *Server) lookup(sess *session, clientID, agentID string) (*agent, bool) 
 // is logged as "hermes <what> failed" with attrs (then "err"), unless the
 // server is shutting down. fn answers its own client.
 func (s *Server) goHermes(timeout time.Duration, what string, fn func(ctx context.Context) error, attrs ...any) {
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	run := func() {
 		ctx, cancel := context.WithTimeout(s.ctx, timeout)
 		defer cancel()
 		if err := fn(ctx); err != nil && s.ctx.Err() == nil {
 			s.log.Warn("hermes "+what+" failed", append(attrs, "err", err)...)
 		}
-	}()
+	}
+	if !s.spawn(run) {
+		// Run stopped: fn gets a done context here, and settles its own
+		// failure (a send must not stay "sent").
+		run()
+	}
 }
 
 // handleAnswer answers a prompt of the chat the frame names. In a chat that

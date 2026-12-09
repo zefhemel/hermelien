@@ -984,3 +984,39 @@ func TestSendInChatLeavesBotChatAlone(t *testing.T) {
 		t.Errorf("Bot Chat status %q", st)
 	}
 }
+
+// Once Run stops, nothing starts background work it no longer waits for
+// (no WaitGroup Add after its Wait): a grace timer's late close only says
+// it finished, and Hermes is not called; a Hermes call a client asked for
+// runs at once with a done context, so it settles (a send fails).
+func TestNoBackgroundWorkAfterRunStops(t *testing.T) {
+	port := newStubPort(0, time.Now())
+	srv := New(Config{Static: os.DirFS(t.TempDir())}, map[string]AgentPort{"default": port}, openJournal(t))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { srv.Run(ctx); close(done) }()
+	cancel()
+	<-done
+	finished := false
+	srv.closeChatLater(srv.agents["default"], "s9", func() { finished = true })
+	if !finished {
+		t.Error("the close never said it finished")
+	}
+	srv.reconcileLater(srv.agents["default"], "s9", gap{})
+	srv.fetchReportsLater(srv.agents["default"])
+	ran := false
+	srv.goHermes(time.Second, "test", func(ctx context.Context) error {
+		ran = true
+		if ctx.Err() == nil {
+			t.Error("a Hermes call after Run stopped has a live context")
+		}
+		return ctx.Err()
+	})
+	if !ran {
+		t.Error("a Hermes call after Run stopped never settled")
+	}
+	srv.wg.Wait()
+	if got := port.chats.calls("close"); len(got) != 0 {
+		t.Errorf("Hermes called after Run stopped: %v", got)
+	}
+}

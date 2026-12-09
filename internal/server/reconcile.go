@@ -36,13 +36,11 @@ func gapAt(a *agent, sid string, resumed *hermes.ResumeSnapshot) gap {
 // the transcript from Hermes, so it must not hold up the event pump), one
 // at a time per agent.
 func (s *Server) reconcileLater(a *agent, sid string, g gap) {
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.spawn(func() {
 		a.reconcileMu.Lock()
 		defer a.reconcileMu.Unlock()
 		s.reconcile(s.ctx, a, sid, g)
-	}()
+	})
 }
 
 // transcript reads a page of chat sid's transcript: the Bot Chat's
