@@ -301,13 +301,25 @@ func newEvent(typ EventType, agentID string, data any) Event {
 func entityOf(typ EventType, agentID string, data any) string {
 	switch d := data.(type) {
 	case Message:
-		return d.ID
+		return chatEntity(d.SessionID, d.ID)
 	case Prompt:
-		return d.ID
+		return chatEntity(d.SessionID, d.ID)
 	case Task:
-		return d.ID
+		return chatEntity(d.SessionID, d.ID)
+	case Status:
+		return ChatKey(agentID, d.SessionID)
 	}
 	return agentID
+}
+
+// chatEntity is the journal's entity key of a chat's message, prompt or
+// task: its id in the Bot Chat (sessionID ""), else sessionID + "\x00" + id,
+// so the same id in two chats never supersedes across them.
+func chatEntity(sessionID, id string) string {
+	if sessionID == "" {
+		return id
+	}
+	return sessionID + "\x00" + id
 }
 
 // AgentUpserted returns an agent.upserted event for a.
@@ -316,9 +328,15 @@ func AgentUpserted(a Agent) Event { return newEvent(TypeAgentUpserted, a.ID, a) 
 // MessageUpserted returns a message.upserted event for m.
 func MessageUpserted(m Message) Event { return newEvent(TypeMessageUpserted, m.AgentID, m) }
 
-// AgentStatus returns an agent.status event.
+// AgentStatus returns an agent.status event for the agent's Bot Chat.
 func AgentStatus(agentID, status string) Event {
-	return newEvent(TypeAgentStatus, agentID, Status{Status: status})
+	return ChatStatus(agentID, "", status)
+}
+
+// ChatStatus returns an agent.status event for a chat of the agent
+// (sessionID "" is the Bot Chat).
+func ChatStatus(agentID, sessionID, status string) Event {
+	return newEvent(TypeAgentStatus, agentID, Status{Status: status, SessionID: sessionID})
 }
 
 // PromptUpserted returns a prompt.upserted event for p.
@@ -360,10 +378,11 @@ func (e Event) Decode() (any, error) {
 	return nil, fmt.Errorf("protocol: unknown event type %q", e.Type)
 }
 
-// EntityID is the id of the entity an event upserts: the agent id for
-// agent.upserted and agent.status, the entity's own id for message.upserted,
-// prompt.upserted and task.upserted. Later events with the same (Type,
-// EntityID) supersede earlier ones.
+// EntityID is the journal key of the entity an event upserts: the agent id
+// for agent.upserted, the chat key (ChatKey) for agent.status, and for
+// message.upserted, prompt.upserted and task.upserted the entity's own id in
+// the Bot Chat, sessionId + "\x00" + id in any other chat. Later events with
+// the same (Type, EntityID) supersede earlier ones.
 func (e Event) EntityID() string {
 	if e.value != nil {
 		return e.entityID
@@ -371,14 +390,44 @@ func (e Event) EntityID() string {
 	switch e.Type {
 	case TypeMessageUpserted, TypePromptUpserted, TypeTaskUpserted:
 		var m struct {
-			ID string `json:"id"`
+			ID        string `json:"id"`
+			SessionID string `json:"sessionId"`
 		}
 		if json.Unmarshal(e.Data, &m) == nil {
-			return m.ID
+			return chatEntity(m.SessionID, m.ID)
 		}
 		return ""
+	case TypeAgentStatus:
+		return ChatKey(e.AgentID, e.SessionID())
 	}
 	return e.AgentID
+}
+
+// SessionID is the chat an event belongs to: the sessionId of its message,
+// prompt, task or status, "" for the Bot Chat and for agent.upserted.
+func (e Event) SessionID() string {
+	switch v := e.value.(type) {
+	case Message:
+		return v.SessionID
+	case Prompt:
+		return v.SessionID
+	case Task:
+		return v.SessionID
+	case Status:
+		return v.SessionID
+	case Agent:
+		return ""
+	}
+	if e.Type == TypeAgentUpserted {
+		return ""
+	}
+	var d struct {
+		SessionID string `json:"sessionId"`
+	}
+	if json.Unmarshal(e.Data, &d) != nil {
+		return ""
+	}
+	return d.SessionID
 }
 
 // Live is a streaming text delta for a message. It is sent to connected

@@ -43,7 +43,7 @@ func (s *Server) fetchReports(a *agent) {
 		return
 	}
 	rows := translate.FromHistory(a.id, raw)
-	a.commit(s, func(*translate.Translator) []protocol.Event {
+	a.commit(s, "", func(*translate.Translator) []protocol.Event {
 		var events []protocol.Event
 		for _, m := range s.filterHistory(rows) {
 			if m.Kind == protocol.KindReport && !s.idx.hasMessage(m.ID) {

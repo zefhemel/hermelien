@@ -12,7 +12,7 @@ import (
 // queueClock is an inputQueue whose clock the test moves.
 func queueClock() (*inputQueue, *time.Time) {
 	clock := fixedNow
-	return newInputQueue("default", func() time.Time { return clock }), &clock
+	return newInputQueue("default", "", func() time.Time { return clock }), &clock
 }
 
 func row(adm, id, status string, steering bool, text string, controls ...string) hermes.PendingAdmission {

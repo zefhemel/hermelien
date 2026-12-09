@@ -1,5 +1,6 @@
-// Package translate turns one agent's Hermes Bot Chat events into Hermelien
-// protocol events (journaled) and live deltas (not journaled).
+// Package translate turns one chat's Hermes events (an agent's Bot Chat or
+// another open session) into Hermelien protocol events (journaled) and live
+// deltas (not journaled).
 //
 // It switches on the typed bodies of hermes.Event (internal/hermes decodes
 // Hermes's payloads); protocol knowledge of connections, RPC and replay stays
@@ -48,15 +49,18 @@ func HistoryRowID(messageID string) (string, bool) {
 	return id, ok && id != ""
 }
 
-// Translator holds the per-agent state of in-flight turns, prompts and
+// Translator holds one chat's state of in-flight turns, prompts and
 // background tasks. Feed Apply from the single goroutine that reads the
-// agent's Events, in order. It is safe for concurrent use, so the answer
+// agent's Events, the chat's in order. It is safe for concurrent use, so the answer
 // methods (BeginAnswer, FinishAnswer, AbortAnswer) and TaskTarget may be
 // called from other goroutines.
 type Translator struct {
 	mu      sync.Mutex
 	agentID string
-	now     func() time.Time
+	// sessionID is the chat ("" the Bot Chat): every entity and live delta
+	// it emits carries it.
+	sessionID string
+	now       func() time.Time
 
 	turns  *registry[string, *turn] // by admission id
 	status string
@@ -72,19 +76,21 @@ type Translator struct {
 	unannounced *bounded.FIFO[string, struct{}]
 }
 
-// New returns a translator for agentID.
-func New(agentID string) *Translator {
+// New returns a translator for the chat sessionID ("" the Bot Chat) of
+// agentID.
+func New(agentID, sessionID string) *Translator {
 	t := &Translator{
-		agentID: agentID,
-		now:     time.Now,
-		turns:   newRegistry[string, *turn](finishedMemory),
-		prompts: newRegistry[string, *promptEntry](closedPromptMemory),
-		tasks:   newRegistry[string, *taskEntry](endedTaskMemory),
+		agentID:   agentID,
+		sessionID: sessionID,
+		now:       time.Now,
+		turns:     newRegistry[string, *turn](finishedMemory),
+		prompts:   newRegistry[string, *promptEntry](closedPromptMemory),
+		tasks:     newRegistry[string, *taskEntry](endedTaskMemory),
 
 		unannounced: bounded.New[string, struct{}](unannouncedMemory),
 	}
-	t.inputs = newInputQueue(agentID, func() time.Time { return t.now() })
-	t.reports = newReportQueue(agentID, func() time.Time { return t.now() })
+	t.inputs = newInputQueue(agentID, sessionID, func() time.Time { return t.now() })
+	t.reports = newReportQueue(agentID, sessionID, func() time.Time { return t.now() })
 	return t
 }
 
@@ -114,6 +120,7 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 			events = append([]protocol.Event{protocol.MessageUpserted(protocol.Message{
 				ID:        NoticeMessageID(e.AdmissionID),
 				AgentID:   t.agentID,
+				SessionID: t.sessionID,
 				Role:      protocol.RoleUser,
 				Kind:      protocol.KindNotice,
 				Text:      workNotice(b),
@@ -137,7 +144,7 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 		tr, opened := t.ensureTurn(e.AdmissionID)
 		events = opened
 		if l, ok := tr.applyDelta(b); ok {
-			l.AgentID = t.agentID
+			l.AgentID, l.SessionID = t.agentID, t.sessionID
 			live = append(live, l)
 			events = t.setStatus(events, StatusTyping)
 		}
@@ -336,7 +343,7 @@ func (t *Translator) setStatus(events []protocol.Event, s string) []protocol.Eve
 		return events
 	}
 	t.status = s
-	return append(events, protocol.AgentStatus(t.agentID, s))
+	return append(events, protocol.ChatStatus(t.agentID, t.sessionID, s))
 }
 
 // FromHistory converts transcript bubbles (oldest first) to complete
@@ -349,10 +356,18 @@ func (t *Translator) setStatus(events []protocol.Event, s string) []protocol.Eve
 // turn's row is a failed reply keeping Hermes's text; a compaction marker is
 // an agent notice (noticeCompacted), never its summary.
 func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
+	return FromChatHistory(agentID, "", msgs)
+}
+
+// FromChatHistory is FromHistory for the chat sessionID ("" the Bot Chat):
+// every message carries it.
+func FromChatHistory(agentID, sessionID string, msgs []hermes.RawMessage) []protocol.Message {
 	out := make([]protocol.Message, 0, len(msgs))
 	for _, m := range msgs {
 		if m.Kind == hermes.RowCompaction {
-			out = append(out, compactionNotice(agentID, m))
+			n := compactionNotice(agentID, m)
+			n.SessionID = sessionID
+			out = append(out, n)
 			continue
 		}
 		var role protocol.Role
@@ -392,6 +407,7 @@ func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
 		out = append(out, protocol.Message{
 			ID:        historyPrefix + m.ID,
 			AgentID:   agentID,
+			SessionID: sessionID,
 			ClientID:  clientID,
 			Role:      role,
 			Text:      text,

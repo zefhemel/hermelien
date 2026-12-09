@@ -13,7 +13,8 @@ import (
 )
 
 // Memory bounds of the index. userWindow and sendMemory are global, across
-// all agents; replyMemory is per agent. The translator follows a user
+// all agents; replyMemory is per chat. (The index keeps what it knows per
+// agent by chat key, protocol.ChatKey: an agent's Bot Chat is its agent id.) The translator follows a user
 // message only while Hermes lists it, and a client retries only its unacked
 // sends, so the user window and send states are needed only for recent
 // messages. Which id a clientId was journaled under (transcript copies, in
@@ -57,7 +58,7 @@ type msgIndex struct {
 	// msgTimes is the CreatedAt of every journaled message (history paging
 	// before a live message id, whether a message is journaled).
 	msgTimes map[string]time.Time
-	// agentMsgs counts journaled messages per agent.
+	// agentMsgs counts journaled messages per chat (by chat key).
 	agentMsgs map[string]int
 	// users is every waiting user message (queued or steering) as last
 	// journaled, by id; recent the newest userWindow other user messages,
@@ -74,7 +75,7 @@ type msgIndex struct {
 	// window remembers it): final, Hermes's later news of them changes
 	// nothing.
 	cancels map[string]bool
-	// statuses is each agent's latest journaled status line.
+	// statuses is each chat's latest journaled status line (by chat key).
 	statuses map[string]string
 	// agentTexts holds a hash of each agent's newest finished replies'
 	// texts: a reconcile with the transcript after a gap recognizes replies
@@ -170,8 +171,9 @@ func isReply(m protocol.Message) bool {
 func (x *msgIndex) index(m protocol.Message) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	chat := chatOf(m)
 	if _, seen := x.msgTimes[m.ID]; !seen {
-		x.agentMsgs[m.AgentID]++
+		x.agentMsgs[chat]++
 	}
 	x.msgTimes[m.ID] = m.CreatedAt
 	x.markTurn(m)
@@ -179,10 +181,10 @@ func (x *msgIndex) index(m protocol.Message) {
 		x.rememberMachineRow(m)
 	}
 	if m.Role == protocol.RoleAgent && isReply(m) && m.Text != "" {
-		texts := x.agentTexts[m.AgentID]
+		texts := x.agentTexts[chat]
 		if texts == nil {
 			texts = bounded.New[uint64, struct{}](replyMemory)
-			x.agentTexts[m.AgentID] = texts
+			x.agentTexts[chat] = texts
 		}
 		texts.Put(textHash(m.Text), struct{}{})
 	}
@@ -218,10 +220,10 @@ func (x *msgIndex) index(m protocol.Message) {
 // markTurn records m among its agent's turn marks, dropping the oldest (by
 // CreatedAt, then the smallest id) past turnMemory. Callers hold mu.
 func (x *msgIndex) markTurn(m protocol.Message) {
-	marks := x.turnMarks[m.AgentID]
+	marks := x.turnMarks[chatOf(m)]
 	if marks == nil {
 		marks = map[string]turnMark{}
-		x.turnMarks[m.AgentID] = marks
+		x.turnMarks[chatOf(m)] = marks
 	}
 	marks[m.ID] = turnMark{
 		createdAt: m.CreatedAt,
@@ -246,10 +248,10 @@ func (x *msgIndex) markTurn(m protocol.Message) {
 // remembered: two transcript copies (r:) are two rows, never one row's
 // copies. Callers hold mu.
 func (x *msgIndex) rememberMachineRow(m protocol.Message) {
-	rows := x.machineRows[m.AgentID]
+	rows := x.machineRows[chatOf(m)]
 	if rows == nil {
 		rows = bounded.New[uint64, []machineRow](machineMemory)
-		x.machineRows[m.AgentID] = rows
+		x.machineRows[chatOf(m)] = rows
 	}
 	key := machineHash(m)
 	prev, _ := rows.Get(key)
@@ -276,7 +278,7 @@ func (x *msgIndex) machineRowAt(m protocol.Message) (time.Time, bool) {
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	rows := x.machineRows[m.AgentID]
+	rows := x.machineRows[chatOf(m)]
 	if rows == nil {
 		return time.Time{}, false
 	}
@@ -292,15 +294,15 @@ func (x *msgIndex) machineRowAt(m protocol.Message) (time.Time, bool) {
 	return at, best >= 0
 }
 
-// view is agentID's journal as a reconcile reads it.
-func (x *msgIndex) view(agentID string) translate.JournalView {
-	return journalView{x: x, agentID: agentID}
+// view is a chat's journal (by chat key) as a reconcile reads it.
+func (x *msgIndex) view(chat string) translate.JournalView {
+	return journalView{x: x, chat: chat}
 }
 
-// journalView is msgIndex as translate.JournalView for one agent.
+// journalView is msgIndex as translate.JournalView for one chat.
 type journalView struct {
-	x       *msgIndex
-	agentID string
+	x    *msgIndex
+	chat string
 }
 
 // SentUserAt reads the recent window of sent user messages, then any
@@ -312,7 +314,7 @@ func (v journalView) SentUserAt(msgID string) (time.Time, bool) {
 	return v.x.messageTime(msgID)
 }
 
-func (v journalView) ReplyKnown(text string) bool { return v.x.knownReply(v.agentID, text) }
+func (v journalView) ReplyKnown(text string) bool { return v.x.knownReply(v.chat, text) }
 
 func (v journalView) HasMessage(id string) bool { return v.x.hasMessage(id) }
 
@@ -321,7 +323,7 @@ func (v journalView) MachineRowAt(m protocol.Message) (time.Time, bool) { return
 func (v journalView) AnsweredBetween(from, to time.Time) bool {
 	v.x.mu.Lock()
 	defer v.x.mu.Unlock()
-	for _, mk := range v.x.turnMarks[v.agentID] {
+	for _, mk := range v.x.turnMarks[v.chat] {
 		if mk.reply && !mk.createdAt.Before(from) && (to.IsZero() || mk.createdAt.Before(to)) {
 			return true
 		}
@@ -333,7 +335,7 @@ func (v journalView) NextSentUser(after time.Time) (time.Time, bool) {
 	v.x.mu.Lock()
 	defer v.x.mu.Unlock()
 	var next time.Time
-	for _, mk := range v.x.turnMarks[v.agentID] {
+	for _, mk := range v.x.turnMarks[v.chat] {
 		if mk.sentUser && mk.createdAt.After(after) && (next.IsZero() || mk.createdAt.Before(next)) {
 			next = mk.createdAt
 		}
@@ -341,33 +343,37 @@ func (v journalView) NextSentUser(after time.Time) (time.Time, bool) {
 	return next, !next.IsZero()
 }
 
-// setStatus records an agent's journaled status line.
-func (x *msgIndex) setStatus(agentID, status string) {
+// chatOf is the chat key of message m.
+func chatOf(m protocol.Message) string { return protocol.ChatKey(m.AgentID, m.SessionID) }
+
+// setStatus records a chat's journaled status line (by chat key).
+func (x *msgIndex) setStatus(chat, status string) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	x.statuses[agentID] = status
+	x.statuses[chat] = status
 }
 
-// status is an agent's latest status line.
-func (x *msgIndex) status(agentID string) string {
+// status is a chat's latest status line (by chat key).
+func (x *msgIndex) status(chat string) string {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	return x.statuses[agentID]
+	return x.statuses[chat]
 }
 
-// hasMessagesFor reports whether any message of agentID is journaled.
-func (x *msgIndex) hasMessagesFor(agentID string) bool {
+// hasMessagesFor reports whether any message of a chat (by chat key; an
+// agent id is its Bot Chat) is journaled.
+func (x *msgIndex) hasMessagesFor(chat string) bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	return x.agentMsgs[agentID] > 0
+	return x.agentMsgs[chat] > 0
 }
 
 // knownReply reports whether a finished agent reply with this text is
-// journaled for agentID (among its newest replyMemory).
-func (x *msgIndex) knownReply(agentID, text string) bool {
+// journaled for a chat (among its newest replyMemory).
+func (x *msgIndex) knownReply(chat, text string) bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	texts := x.agentTexts[agentID]
+	texts := x.agentTexts[chat]
 	if texts == nil {
 		return false
 	}
@@ -423,15 +429,15 @@ func (x *msgIndex) cancelledHere(id string) {
 	x.cancels[id] = true
 }
 
-// staleWaiting lists agentID's user messages journaled queued or steering
-// whose input id (clientId) is not in listed, leaving out sends still being
-// submitted (Hermes may not list them yet).
-func (x *msgIndex) staleWaiting(agentID string, listed map[string]bool) []protocol.Message {
+// staleWaiting lists a chat's user messages (by chat key) journaled queued
+// or steering whose input id (clientId) is not in listed, leaving out sends
+// still being submitted (Hermes may not list them yet).
+func (x *msgIndex) staleWaiting(chat string, listed map[string]bool) []protocol.Message {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	var out []protocol.Message
 	for _, m := range x.users {
-		if m.AgentID != agentID || listed[m.ClientID] {
+		if chatOf(m) != chat || listed[m.ClientID] {
 			continue
 		}
 		if st, ok := x.sends.Get(m.ClientID); ok && st.status == sendSubmitting {

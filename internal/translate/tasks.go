@@ -342,7 +342,7 @@ func (t *Translator) addTask(te *taskEntry) []protocol.Event {
 
 // track starts tracking a task (running unless it says otherwise).
 func (t *Translator) track(te *taskEntry) {
-	te.t.AgentID = t.agentID
+	te.t.AgentID, te.t.SessionID = t.agentID, t.sessionID
 	if te.t.StartedAt.IsZero() {
 		te.t.StartedAt = t.now().UTC()
 	}
@@ -401,7 +401,7 @@ func (t *Translator) syncNeedsYou(messageID string) []protocol.Event {
 func (t *Translator) restoreTasks(tasks []protocol.Task) []protocol.Event {
 	var events []protocol.Event
 	for _, tk := range tasks {
-		if _, ok := t.tasks.get(tk.ID); ok || tk.AgentID != t.agentID {
+		if _, ok := t.tasks.get(tk.ID); ok || tk.AgentID != t.agentID || tk.SessionID != t.sessionID {
 			continue
 		}
 		if tk.State != protocol.TaskRunning && tk.State != protocol.TaskNeedsYou {

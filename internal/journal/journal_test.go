@@ -348,3 +348,52 @@ func TestEventsReadBackDecodeLazily(t *testing.T) {
 		t.Errorf("decoded %+v, entity %q", m, evs[0].EntityID())
 	}
 }
+
+// Snapshots keep the last perAgent messages per chat, not per agent, and
+// leave out non-home chats with no message in the last ChatRetention; the
+// same id in two chats is two messages; a chat's status never becomes the
+// agent's.
+func TestSnapshotPerChat(t *testing.T) {
+	j, _ := openTemp(t)
+	now := time.Now().UTC()
+	chatMsg := func(sid, id string, at time.Time) protocol.Event {
+		return protocol.MessageUpserted(protocol.Message{
+			ID: id, AgentID: "default", SessionID: sid, Role: protocol.RoleAgent,
+			Text: sid + id, State: protocol.StateComplete, CreatedAt: at,
+		})
+	}
+	var evs []protocol.Event
+	evs = append(evs, protocol.AgentUpserted(protocol.Agent{ID: "default", Name: "default"}))
+	for i := range 3 {
+		at := now.Add(time.Duration(i-10) * time.Minute)
+		evs = append(evs, chatMsg("", "m"+string(rune('0'+i)), at), chatMsg("s2", "m"+string(rune('0'+i)), at))
+	}
+	old := now.Add(-ChatRetention - time.Hour)
+	evs = append(evs, chatMsg("s3", "m0", old))
+	evs = append(evs, protocol.ChatStatus("default", "s2", "Typing…"))
+	if _, err := j.Append(evs...); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := j.Snapshot(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range snap.Messages {
+		got = append(got, m.SessionID+"/"+m.ID)
+	}
+	if want := "/m1 /m2 s2/m1 s2/m2"; strings.Join(got, " ") != want {
+		t.Errorf("messages %v, want %s", got, want)
+	}
+	if len(snap.Agents) != 1 || snap.Agents[0].Status != "" {
+		t.Errorf("agents %+v: a chat's status must not become the agent's", snap.Agents)
+	}
+	// Unlimited (the server's own index): every chat, however old.
+	all, err := j.Snapshot(-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all.Messages) != 7 {
+		t.Errorf("Snapshot(-1) has %d messages, want 7", len(all.Messages))
+	}
+}

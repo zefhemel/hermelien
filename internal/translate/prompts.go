@@ -172,6 +172,7 @@ func (t *Translator) addPrompt(src hermes.OpenPrompt, messageID string) []protoc
 	p := protocol.Prompt{
 		ID:        id,
 		AgentID:   t.agentID,
+		SessionID: t.sessionID,
 		State:     protocol.PromptOpen,
 		CreatedAt: now,
 		MessageID: messageID,
@@ -317,7 +318,7 @@ func (t *Translator) openPromptFor(messageID string) bool {
 // Restore): not answerable until Hermes lists them again.
 func (t *Translator) restorePrompts(prompts []protocol.Prompt) {
 	for _, p := range prompts {
-		if _, ok := t.prompts.get(p.ID); ok || p.State != protocol.PromptOpen || p.AgentID != t.agentID {
+		if _, ok := t.prompts.get(p.ID); ok || p.State != protocol.PromptOpen || p.AgentID != t.agentID || p.SessionID != t.sessionID {
 			continue
 		}
 		t.prompts.add(p.ID, &promptEntry{p: p})

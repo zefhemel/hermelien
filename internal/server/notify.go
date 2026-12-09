@@ -122,7 +122,7 @@ func newNotifier(seed protocol.Snapshot, name func(string) string, log *slog.Log
 	// message sent just before a restart still makes the next one a reply.
 	b := &batch{endedTask: map[string]string{}}
 	for _, m := range seed.Messages {
-		if _, hist := translate.HistoryRowID(m.ID); hist {
+		if _, hist := translate.HistoryRowID(m.ID); hist || m.SessionID != "" {
 			continue
 		}
 		if m.Kind != "" { // a report or notice: never the owner's message
@@ -157,7 +157,8 @@ func (n *notifier) observe(events []protocol.Event, p presence) []notification {
 	b := &batch{endedTask: map[string]string{}}
 	for i, e := range events {
 		v, err := e.Decode()
-		if err != nil {
+		if err != nil || e.SessionID() != "" {
+			// Other chats than the Bot Chats push nothing yet.
 			continue
 		}
 		decoded[i] = v

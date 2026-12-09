@@ -14,12 +14,14 @@ import (
 // client catches up.
 const sinceBatch = 1000
 
-// snapshotPerAgent is how many recent messages per agent a snapshot carries.
+// snapshotPerAgent is how many recent messages per chat a snapshot carries.
 const snapshotPerAgent = 200
 
 // hub owns the journal's write side and fans journaled events and live
 // deltas out to the client sessions that said hello. Every journaled event
-// is indexed in idx (the read model) before it is broadcast.
+// is indexed in idx (the read model) before it is broadcast. A session whose
+// hello lacked the "chats" feature (an older client) gets the Bot Chats
+// only: no entity, live delta or snapshot item with a sessionId.
 //
 // Ordering: appends, broadcasts and subscriptions all happen under mu, so a
 // client that subscribes at cursor c receives every event after c exactly
@@ -43,9 +45,10 @@ type hub struct {
 }
 
 type streamState struct {
-	agentID string
-	text    string
-	units   int // UTF-16 length of text
+	agentID   string
+	sessionID string
+	text      string
+	units     int // UTF-16 length of text
 }
 
 func newHub(j *journal.Journal, log *slog.Logger, idx *msgIndex) *hub {
@@ -78,7 +81,7 @@ func (h *hub) indexMessage(m protocol.Message) {
 	if m.State != protocol.StateStreaming {
 		delete(h.streaming, m.ID)
 	} else if h.streaming[m.ID] == nil {
-		h.streaming[m.ID] = &streamState{agentID: m.AgentID}
+		h.streaming[m.ID] = &streamState{agentID: m.AgentID, sessionID: m.SessionID}
 	}
 }
 
@@ -103,15 +106,25 @@ func (h *hub) appendLocked(events ...protocol.Event) ([]protocol.Event, error) {
 		case protocol.Message:
 			h.indexMessage(d)
 		case protocol.Status:
-			h.idx.setStatus(e.AgentID, d.Status)
+			h.idx.setStatus(protocol.ChatKey(e.AgentID, d.SessionID), d.Status)
 		case protocol.Agent:
 			h.idx.setStatus(e.AgentID, d.Status)
 		}
 	}
 	// Every session subscribed under mu, so it has seen all before out.
 	frame := protocol.EventsFrame{Events: out, Cursor: out[len(out)-1].Seq}
+	var botChats *protocol.EventsFrame // out for older clients, made once
 	for s := range h.sessions {
-		s.enqueue(frame)
+		if s.chats {
+			s.enqueue(frame)
+			continue
+		}
+		if botChats == nil {
+			botChats = &protocol.EventsFrame{Events: botChatEvents(out), Cursor: frame.Cursor}
+		}
+		if len(botChats.Events) > 0 {
+			s.enqueue(*botChats)
+		}
 	}
 	if h.notify != nil {
 		h.notify(out, h.presenceLocked())
@@ -125,7 +138,7 @@ func (h *hub) live(l protocol.Live) {
 	defer h.mu.Unlock()
 	st := h.streaming[l.MessageID]
 	if st == nil {
-		st = &streamState{agentID: l.AgentID}
+		st = &streamState{agentID: l.AgentID, sessionID: l.SessionID}
 		h.streaming[l.MessageID] = st
 	}
 	if l.Offset <= st.units {
@@ -138,15 +151,63 @@ func (h *hub) live(l protocol.Live) {
 		}
 	}
 	for s := range h.sessions {
-		s.enqueue(protocol.LiveFrame{Live: l})
+		if s.chats || l.SessionID == "" {
+			s.enqueue(protocol.LiveFrame{Live: l})
+		}
 	}
+}
+
+// toChats sends a live-only frame to the sessions that speak about chats
+// (hello feature "chats").
+func (h *hub) toChats(frame any) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for s := range h.sessions {
+		if s.chats {
+			s.enqueue(frame)
+		}
+	}
+}
+
+// botChatEvents is events without those of chats other than the Bot Chat.
+func botChatEvents(events []protocol.Event) []protocol.Event {
+	out := make([]protocol.Event, 0, len(events))
+	for _, e := range events {
+		if e.SessionID() == "" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// botChatSnapshot is snap without the entities of chats other than the
+// Bot Chat.
+func botChatSnapshot(snap protocol.Snapshot) protocol.Snapshot {
+	out := snap
+	out.Messages = keep(snap.Messages, func(m protocol.Message) bool { return m.SessionID == "" })
+	out.Prompts = keep(snap.Prompts, func(p protocol.Prompt) bool { return p.SessionID == "" })
+	out.Tasks = keep(snap.Tasks, func(t protocol.Task) bool { return t.SessionID == "" })
+	return out
+}
+
+func keep[T any](items []T, ok func(T) bool) []T {
+	out := make([]T, 0, len(items))
+	for _, it := range items {
+		if ok(it) {
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
 // subscribe brings s up to date from cursor (events, or a snapshot when the
 // cursor predates the compacted journal) and subscribes it to broadcasts.
-func (h *hub) subscribe(s *session, cursor int64) error {
+// chats is whether its client speaks about chats (else it gets the Bot
+// Chats only).
+func (h *hub) subscribe(s *session, cursor int64, chats bool) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	s.chats = chats
 	events, gap, err := h.j.Since(cursor, sinceBatch)
 	if err != nil {
 		return err
@@ -155,6 +216,9 @@ func (h *hub) subscribe(s *session, cursor int64) error {
 		snap, err := h.j.Snapshot(snapshotPerAgent)
 		if err != nil {
 			return err
+		}
+		if !chats {
+			snap = botChatSnapshot(snap)
 		}
 		s.enqueue(protocol.SnapshotFrame{Snapshot: snap})
 		cursor = snap.Cursor
@@ -165,8 +229,12 @@ func (h *hub) subscribe(s *session, cursor int64) error {
 				break
 			}
 			cursor = events[len(events)-1].Seq
+			n := len(events)
+			if !chats {
+				events = botChatEvents(events)
+			}
 			s.enqueue(protocol.EventsFrame{Events: events, Cursor: cursor})
-			if len(events) < sinceBatch {
+			if n < sinceBatch {
 				break
 			}
 			if events, _, err = h.j.Since(cursor, sinceBatch); err != nil {
@@ -181,8 +249,8 @@ func (h *hub) subscribe(s *session, cursor int64) error {
 	// Text streamed so far of in-flight messages (offset 0: the client
 	// keeps what it already has and appends only the rest).
 	for id, st := range h.streaming {
-		if st.text != "" {
-			s.enqueue(protocol.LiveFrame{Live: protocol.Live{AgentID: st.agentID, MessageID: id, Delta: st.text}})
+		if st.text != "" && (chats || st.sessionID == "") {
+			s.enqueue(protocol.LiveFrame{Live: protocol.Live{AgentID: st.agentID, MessageID: id, SessionID: st.sessionID, Delta: st.text}})
 		}
 	}
 	return nil

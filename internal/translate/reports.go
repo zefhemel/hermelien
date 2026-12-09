@@ -46,15 +46,16 @@ func (r *report) ended() bool { return r.phase != reportWaiting }
 // was first seen. One that leaves the list while queued, without a gap, was
 // cancelled: it shows nothing.
 type reportQueue struct {
-	agentID string
-	now     func() time.Time
+	agentID   string
+	sessionID string
+	now       func() time.Time
 
 	reports *registry[string, *report] // by admission id
 	listing map[string]bool            // admission ids in the latest listing
 }
 
-func newReportQueue(agentID string, now func() time.Time) *reportQueue {
-	return &reportQueue{agentID: agentID, now: now, reports: newRegistry[string, *report](inputMemory)}
+func newReportQueue(agentID, sessionID string, now func() time.Time) *reportQueue {
+	return &reportQueue{agentID: agentID, sessionID: sessionID, now: now, reports: newRegistry[string, *report](inputMemory)}
 }
 
 // listed applies Hermes's complete list of pending rows (gap: events were
@@ -76,6 +77,7 @@ func (q *reportQueue) listed(rows []hermes.PendingAdmission, gap bool) []protoco
 			r = &report{msg: protocol.Message{
 				ID:        ReportMessageID(row.AdmissionID),
 				AgentID:   q.agentID,
+				SessionID: q.sessionID,
 				Role:      protocol.RoleUser,
 				Kind:      protocol.KindReport,
 				Title:     title,

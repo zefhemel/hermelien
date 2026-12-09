@@ -167,11 +167,20 @@ func (j *Journal) Since(cursor int64, max int) (events []protocol.Event, gap boo
 // TaskRetention is how long an ended task stays in snapshots.
 const TaskRetention = 24 * time.Hour
 
+// ChatRetention: a limited snapshot leaves out the messages of a chat other
+// than the Bot Chat whose newest message is older than this (it is paged
+// from Hermes's transcript when next opened).
+const ChatRetention = 7 * 24 * time.Hour
+
 // Snapshot folds the journal into the latest state of every entity: all
-// agents (with their latest status), the last perAgent messages of each
-// agent, ordered by CreatedAt (ties in journal order), the open prompts
-// (by CreatedAt) and the tasks that run or ended within TaskRetention (by
-// StartedAt). Cursor is the seq the snapshot is current up to.
+// agents (with their Bot Chat's latest status), the last perAgent messages
+// of each chat (agent and sessionId), ordered by CreatedAt (ties in journal
+// order), the open prompts (by CreatedAt) and the tasks that run or ended
+// within TaskRetention (by StartedAt). With perAgent >= 0 a chat other than
+// the Bot Chat whose newest message is older than ChatRetention is left out;
+// perAgent < 0 keeps every message. The statuses of chats other than the Bot
+// Chat are not carried (Agent.Status is the Bot Chat's). Cursor is the seq
+// the snapshot is current up to.
 func (j *Journal) Snapshot(perAgent int) (protocol.Snapshot, error) {
 	ctx := context.Background()
 	snap := protocol.Snapshot{Agents: []protocol.Agent{}, Messages: []protocol.Message{}, Prompts: []protocol.Prompt{}, Tasks: []protocol.Task{}}
@@ -211,7 +220,7 @@ func (j *Journal) Snapshot(perAgent int) (protocol.Snapshot, error) {
 		}
 		return a
 	}
-	byAgent := map[string][]firstSeen[protocol.Message]{}
+	byChat := map[string][]firstSeen[protocol.Message]{} // by chat key
 	var prompts []firstSeen[protocol.Prompt]
 	var tasks []firstSeen[protocol.Task]
 	for rows.Next() {
@@ -231,10 +240,14 @@ func (j *Journal) Snapshot(perAgent int) (protocol.Snapshot, error) {
 			a := agentOf(d.ID)
 			a.agent, a.agentSeq, a.hasUpsert = d, e.Seq, true
 		case protocol.Status:
+			if d.SessionID != "" {
+				continue // a chat's status line, not the agent's
+			}
 			a := agentOf(e.AgentID)
 			a.status, a.statusSeq = d.Status, e.Seq
 		case protocol.Message:
-			byAgent[d.AgentID] = append(byAgent[d.AgentID], firstSeen[protocol.Message]{d, first})
+			key := protocol.ChatKey(d.AgentID, d.SessionID)
+			byChat[key] = append(byChat[key], firstSeen[protocol.Message]{d, first})
 		case protocol.Prompt:
 			if d.State == protocol.PromptOpen {
 				prompts = append(prompts, firstSeen[protocol.Prompt]{d, first})
@@ -264,14 +277,18 @@ func (j *Journal) Snapshot(perAgent int) (protocol.Snapshot, error) {
 		snap.Agents = append(snap.Agents, a.agent)
 	}
 
-	agentIDs := make([]string, 0, len(byAgent))
-	for id := range byAgent {
-		agentIDs = append(agentIDs, id)
+	chatKeys := make([]string, 0, len(byChat))
+	for key := range byChat {
+		chatKeys = append(chatKeys, key)
 	}
-	sort.Strings(agentIDs)
-	for _, id := range agentIDs {
-		ms := byAgent[id]
+	sort.Strings(chatKeys)
+	activeSince := time.Now().Add(-ChatRetention)
+	for _, key := range chatKeys {
+		ms := byChat[key]
 		sortByTime(ms, func(m protocol.Message) time.Time { return m.CreatedAt })
+		if perAgent >= 0 && ms[len(ms)-1].v.SessionID != "" && ms[len(ms)-1].v.CreatedAt.Before(activeSince) {
+			continue // a chat not open lately
+		}
 		if perAgent >= 0 && len(ms) > perAgent {
 			ms = ms[len(ms)-perAgent:]
 		}

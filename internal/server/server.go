@@ -46,6 +46,15 @@ type AgentPort interface {
 	// SessionTitle is a stored session's title ("" when unknown), for
 	// @session refs (titles.go).
 	SessionTitle(ctx context.Context, id string) (string, error)
+
+	// Chats besides the Bot Chat: holding them open (chats.go), and the
+	// catalog (sessions.go, history.go).
+	OpenChat(ctx context.Context, sid string) error
+	CloseChat(ctx context.Context, sid string) error
+	OpenChats() []string
+	Sessions(ctx context.Context, q hermes.SessionQuery) (hermes.SessionPage, error)
+	SessionTranscript(ctx context.Context, sid, before string, limit int) ([]hermes.RawMessage, error)
+	ArchiveSession(ctx context.Context, sid string, archived bool, requestID string) error
 }
 
 // Config configures a Server.
@@ -115,6 +124,8 @@ type Server struct {
 
 	claims *claims // answer and queueAction frames, handled once per clientId
 
+	chats *chatSubs // the open chats besides the Bot Chats, following what devices view
+
 	looks looks // agent names, colours and pictures; Config is read-only after New
 
 	notifier *notifier // decides pushes; nil when push is off
@@ -134,6 +145,7 @@ func New(cfg Config, ports map[string]AgentPort, j *journal.Journal) *Server {
 		}
 	}
 	s.looks.seed(cfg, s.agents)
+	s.chats = newChatSubs(s)
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	snap, err := s.hub.load()
 	if err != nil {
@@ -149,6 +161,8 @@ func New(cfg Config, ports map[string]AgentPort, j *journal.Journal) *Server {
 	s.mux.HandleFunc("GET /ws", s.serveWS)
 	s.mux.HandleFunc("GET /api/history", s.serveHistory)
 	s.mux.HandleFunc("GET /api/sessions/title", s.serveSessionTitle)
+	s.mux.HandleFunc("GET /api/agents/{id}/sessions", s.serveSessions)
+	s.mux.HandleFunc("POST /api/agents/{id}/sessions/{sid}/archive", s.serveArchive)
 	s.mux.HandleFunc("GET /api/agents/{id}/avatar", s.serveAvatar)
 	s.mux.HandleFunc("GET /api/agents/{id}/settings", s.getBotSettings)
 	s.mux.HandleFunc("PATCH /api/agents/{id}/settings", s.patchBotSettings)

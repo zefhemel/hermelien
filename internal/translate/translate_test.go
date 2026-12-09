@@ -27,7 +27,7 @@ const recDir = "../hermes/testdata/recordings/"
 var fixedNow = time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
 
 func newTest() *Translator {
-	t := New("default")
+	t := New("default", "")
 	t.now = func() time.Time { return fixedNow }
 	return t
 }

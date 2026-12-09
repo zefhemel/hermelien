@@ -46,10 +46,18 @@ func (s *Server) startup() error {
 			events = append(events, protocol.MessageUpserted(up))
 		}
 	}
-	// Open prompts and running tasks: the translators pick them up again
-	// (the next resume settles the prompts; turn tasks end here).
+	// Open prompts and running tasks: the Bot Chats' translators pick them
+	// up again (the next resume settles the prompts; turn tasks end here).
+	// Other chats start closed: their open prompts expire (a chat's
+	// translator picks up its tasks when it is next used).
 	for _, id := range ids {
-		events = append(events, s.agents[id].tr.Restore(snap.Prompts, snap.Tasks)...)
+		events = append(events, s.agents[id].tr("").Restore(snap.Prompts, snap.Tasks)...)
+	}
+	for _, p := range snap.Prompts {
+		if p.SessionID != "" && p.State == protocol.PromptOpen {
+			p.State, p.Answer = protocol.PromptExpired, translate.CopyOpenChatToAnswer
+			events = append(events, protocol.PromptUpserted(p))
+		}
 	}
 	_, err := s.hub.append(events...)
 	return err
@@ -60,7 +68,9 @@ func (s *Server) hasMessagesFor(agentID string) bool {
 }
 
 // pump translates one agent's Hermes events into journaled events and live
-// deltas.
+// deltas, each with its chat's translator. Events of a chat that isn't open
+// (anymore) are dropped; the Agent's own closes and the sessions list's
+// changes go to the subscription set.
 func (s *Server) pump(ctx context.Context, a *agent) {
 	events := a.port.Events()
 	for {
@@ -74,19 +84,33 @@ func (s *Server) pump(ctx context.Context, a *agent) {
 		if !ok {
 			return
 		}
+		sid := ev.SessionID
+		switch b := ev.Body.(type) {
+		case hermes.SessionsChanged:
+			s.chats.sessionsChanged(a.id)
+			continue
+		case hermes.ChatClosed:
+			s.chatClosedByAgent(a, sid, protocol.ChatClosedReason(b.Reason))
+			continue
+		}
+		if sid != "" && !s.chats.isOpen(a.id, sid) {
+			continue // closed meanwhile
+		}
 		switch b := ev.Body.(type) {
 		case hermes.Resync:
 			s.log.Warn("hermes events may have been missed; reconciling with the transcript", "agent", a.id)
-			s.reconcileLater(a, gapAt(a, nil))
+			s.reconcileLater(a, sid, gapAt(a, sid, nil))
 			continue
 		case hermes.ResumeSnapshot:
 			if b.Gap {
 				// The first resume since start, or one after a resync: what
 				// happened in between was not replayed.
-				s.reconcileLater(a, gapAt(a, &b))
+				s.reconcileLater(a, sid, gapAt(a, sid, &b))
 			}
 		}
-		a.apply(s, ev)
+		if a.apply(s, ev) && sid != "" {
+			s.chats.turnIdle(a.id, sid)
+		}
 	}
 }
 
@@ -100,7 +124,7 @@ func (s *Server) backfill(ctx context.Context, a *agent) {
 		raw, err := a.port.History(hctx, "", "", backfillMessages)
 		cancel()
 		if err == nil {
-			added := a.commit(s, func(*translate.Translator) []protocol.Event {
+			added := a.commit(s, "", func(*translate.Translator) []protocol.Event {
 				var events []protocol.Event
 				for _, m := range s.filterHistory(translate.FromHistory(agentID, raw)) {
 					if !s.idx.hasMessage(m.ID) {

@@ -218,6 +218,12 @@ func decodeServerFrame(b []byte) (any, error) {
 		return f, json.Unmarshal(b, &f)
 	case "pong":
 		return protocol.PongFrame{}, nil
+	case "sessionsChanged":
+		var f protocol.SessionsChangedFrame
+		return f, json.Unmarshal(b, &f)
+	case "chatClosed":
+		var f protocol.ChatClosedFrame
+		return f, json.Unmarshal(b, &f)
 	}
 	return nil, fmt.Errorf("unknown server frame %q", head.T)
 }
@@ -462,6 +468,8 @@ type stubPort struct {
 	titles     map[string]string // SessionTitle's answers by session id
 	titleErr   error             // SessionTitle's error
 	titleCalls atomic.Int32
+
+	chats chatStub // open chats and the catalog (chats_test.go)
 }
 
 func newStubPort(n int, base time.Time) *stubPort {
@@ -479,8 +487,9 @@ func newStubPort(n int, base time.Time) *stubPort {
 	return p
 }
 
-func (p *stubPort) Submit(ctx context.Context, _, _, key string) (hermes.SubmitResult, error) {
+func (p *stubPort) Submit(ctx context.Context, chat, _, key string) (hermes.SubmitResult, error) {
 	p.submits.Add(1)
+	p.chats.record("submit " + chat)
 	if p.hang {
 		<-ctx.Done()
 		return hermes.SubmitResult{}, ctx.Err()

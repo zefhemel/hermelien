@@ -72,6 +72,20 @@ func (r *registry[K, V]) end(k K) {
 	}
 }
 
+// forget stops following k, live or ended, as if it was never added.
+func (r *registry[K, V]) forget(k K) {
+	if _, ok := r.byKey[k]; !ok {
+		return
+	}
+	delete(r.byKey, k)
+	if i := slices.Index(r.order, k); i >= 0 {
+		r.order = slices.Delete(r.order, i, i+1)
+	}
+	if i := slices.Index(r.ring, k); i >= 0 {
+		r.ring = slices.Delete(r.ring, i, i+1)
+	}
+}
+
 // each yields the entries oldest first (range over it). The registry may
 // change while it runs.
 func (r *registry[K, V]) each(yield func(K, V) bool) {

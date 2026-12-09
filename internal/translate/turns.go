@@ -106,6 +106,7 @@ func (t *Translator) open(admissionID string) (*turn, protocol.Event) {
 	tr := &turn{msg: protocol.Message{
 		ID:        MessageIDForAdmission(admissionID),
 		AgentID:   t.agentID,
+		SessionID: t.sessionID,
 		Role:      protocol.RoleAgent,
 		State:     protocol.StateStreaming,
 		CreatedAt: t.now().UTC(),

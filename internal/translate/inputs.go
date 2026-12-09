@@ -96,17 +96,19 @@ type input struct {
 // and other non-typed rows are not user messages, as in the transcript; a
 // scheduled job's report (an automation row) is followed by reportQueue.
 type inputQueue struct {
-	agentID string
-	now     func() time.Time
+	agentID   string
+	sessionID string
+	now       func() time.Time
 
 	inputs      *registry[string, *input] // by input id
 	byAdmission map[string]string         // input id by admission id
 	listing     map[string]bool           // input ids in the latest listing
 }
 
-func newInputQueue(agentID string, now func() time.Time) *inputQueue {
+func newInputQueue(agentID, sessionID string, now func() time.Time) *inputQueue {
 	q := &inputQueue{
 		agentID:     agentID,
+		sessionID:   sessionID,
 		now:         now,
 		inputs:      newRegistry[string, *input](inputMemory),
 		byAdmission: map[string]string{},
@@ -260,6 +262,7 @@ func (q *inputQueue) add(inputID, admissionID string) *input {
 	in := &input{admission: admissionID, msg: protocol.Message{
 		ID:        UserMessageID(inputID),
 		AgentID:   q.agentID,
+		SessionID: q.sessionID,
 		ClientID:  inputID,
 		Role:      protocol.RoleUser,
 		CreatedAt: q.now().UTC(),

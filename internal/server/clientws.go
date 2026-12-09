@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,6 +21,8 @@ const (
 	errCopyBadSend     = "That message couldn't be sent."
 	errCopyNoAgent     = "That agent isn't available right now."
 	errCopyServer      = "Something went wrong on the server. We'll keep trying."
+	errCopyReadOnly    = "This chat is read-only"
+	errCopyChatLimit   = "Close another chat first"
 )
 
 const (
@@ -41,6 +44,9 @@ type session struct {
 	// visible is whether the client said its page is visible (guarded by
 	// hub.mu, read by hub.presenceLocked).
 	visible bool
+	// chats is whether its hello had the "chats" feature (guarded by
+	// hub.mu): an older client gets the Bot Chats only.
+	chats bool
 
 	mu     sync.Mutex
 	queue  [][]byte
@@ -61,6 +67,7 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadLimit(maxClientFrame)
 	sess := &session{srv: s, ws: ws, device: device, wake: make(chan struct{}, 1), done: make(chan struct{})}
 	defer s.hub.remove(sess) // added on hello
+	defer s.chats.gone(sess)
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -84,7 +91,7 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 		}
 		switch f := f.(type) {
 		case protocol.HelloFrame:
-			if err := s.hub.subscribe(sess, f.Cursor); err != nil {
+			if err := s.hub.subscribe(sess, f.Cursor, slices.Contains(f.Features, protocol.FeatureChats)); err != nil {
 				s.log.Error("client sync failed", "err", err)
 				sess.enqueue(protocol.ErrorFrame{Message: errCopyServer})
 			}
@@ -98,6 +105,9 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 			s.handleQueueAction(sess, f)
 		case protocol.VisibilityFrame:
 			s.hub.setVisible(sess, f.Visible)
+			s.chats.visibility(sess, f.Visible)
+		case protocol.ViewFrame:
+			s.chats.view(sess, f.AgentID, f.SessionID)
 		case protocol.PingFrame:
 			// The client checks that this socket is alive (it can't see
 			// WebSocket-level pings).
@@ -210,13 +220,52 @@ func (s *session) pingLoop(ctx context.Context, cancel context.CancelFunc) {
 	}
 }
 
-// handleSend journals the user message, acks it, then submits it to Hermes.
-// Sent while the bot is busy, it is journaled queued: it waits in Hermes's
-// queue (unless Hermes's receipt says it started after all: complete).
-// A clientId is handled once: a repeat only gets its ack again, unless the
-// first attempt failed, in which case it is retried (Hermes itself admits a
-// submission_id once, so a retry never creates a second turn).
+// handleSend journals the user message, acks it, then submits it to Hermes,
+// in the chat it names (sessionId; none is the Bot Chat). A chat that isn't
+// open is opened first (it is the one the client shows), within the limit
+// of open chats; a read-only (messaging-lane) chat refuses it before
+// anything is journaled. Sent while the chat is busy, it is journaled
+// queued: it waits in Hermes's queue (unless Hermes's receipt says it
+// started after all: complete). A clientId is handled once: a repeat only
+// gets its ack again, unless the first attempt failed, in which case it is
+// retried (Hermes itself admits a submission_id once, so a retry never
+// creates a second turn).
 func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
+	a := s.agents[f.AgentID]
+	sid := ""
+	if a != nil {
+		sid = s.chatID(a, f.SessionID)
+	}
+	if sid == "" {
+		s.send(sess, a, "", f)
+		return
+	}
+	if readOnly, known := s.chats.readOnly(a.id, sid); known {
+		if readOnly {
+			sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyReadOnly})
+			return
+		}
+		s.send(sess, a, sid, f)
+		return
+	}
+	// Not listed since the server started: ask Hermes first.
+	s.goHermes(lookupTimeout, "session lookup", func(ctx context.Context) error {
+		readOnly, err := s.lookupReadOnly(ctx, a, sid)
+		switch {
+		case err != nil:
+			sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyUnreachable})
+		case readOnly:
+			sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyReadOnly})
+		default:
+			s.send(sess, a, sid, f)
+		}
+		return err
+	}, "agent", f.AgentID)
+}
+
+// send journals, acks and submits a send to chat sid of agent a (nil: an
+// agent this server doesn't have).
+func (s *Server) send(sess *session, a *agent, sid string, f protocol.SendFrame) {
 	msgID := translate.UserMessageID(f.ClientID)
 	st, fresh := s.idx.claimSend(f.ClientID, msgID, time.Now().UTC())
 	if !fresh {
@@ -226,13 +275,13 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 	msg := protocol.Message{
 		ID:        msgID,
 		AgentID:   f.AgentID,
+		SessionID: sid,
 		ClientID:  f.ClientID,
 		Role:      protocol.RoleUser,
 		Text:      f.Text,
 		State:     protocol.StateComplete,
 		CreatedAt: st.createdAt,
 	}
-	a := s.agents[f.AgentID]
 	if a == nil {
 		// No agent to order it with: journaled failed at once.
 		msg.State = protocol.StateFailed
@@ -248,9 +297,9 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 	}
 	// Journaled under the agent's lock, as the translator's updates are: the
 	// busy check and the append see the same state.
-	journaled := a.commit(s, func(*translate.Translator) []protocol.Event {
-		if s.idx.status(f.AgentID) != translate.StatusIdle {
-			// The bot is busy: the message waits in Hermes's queue.
+	journaled := a.commit(s, sid, func(*translate.Translator) []protocol.Event {
+		if s.idx.status(protocol.ChatKey(f.AgentID, sid)) != translate.StatusIdle {
+			// The chat is busy: the message waits in Hermes's queue.
 			// (Hermes's receipt can't tell: it says "queued" for an idle
 			// send too.) The translator follows it from Hermes's pending
 			// list from here on.
@@ -264,23 +313,12 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 	}
 	sess.enqueue(protocol.AckFrame{ClientID: f.ClientID, MessageID: msgID})
 
-	queued := msg.State == protocol.StateQueued
-	s.goHermes(submitTimeout, "submit", func(ctx context.Context) error {
-		res, err := a.port.Submit(ctx, "", f.Text, f.ClientID)
-		if err == nil {
-			if queued && !res.Queued {
-				s.leaveQueue(a, msgID, protocol.StateComplete)
-			}
-			s.idx.finishSend(f.ClientID, sendDone)
-			return nil
-		}
-		// Failed, or the server is shutting down before Hermes took it: it
-		// must not stay "sent". Journaled failed, the user can retry it (also
-		// after a restart); a retry of the clientId is submitted again, and
-		// Hermes admits a submission_id once, so it never runs twice. The
-		// message is failed as it is journaled now: the translator may have
-		// changed it since it was sent.
-		a.commit(s, func(*translate.Translator) []protocol.Event {
+	// fail journals the message failed, as it is journaled now (the
+	// translator may have changed it since it was sent), so the user can
+	// retry it (also after a restart); a retry of the clientId is submitted
+	// again, and Hermes admits a submission_id once, so it never runs twice.
+	fail := func(copy string) {
+		a.commit(s, sid, func(*translate.Translator) []protocol.Event {
 			m, ok := s.idx.userMessage(msgID)
 			if !ok {
 				m = msg
@@ -289,7 +327,32 @@ func (s *Server) handleSend(sess *session, f protocol.SendFrame) {
 			return []protocol.Event{protocol.MessageUpserted(m)}
 		})
 		s.idx.finishSend(f.ClientID, sendFailed)
-		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: errCopyUnreachable})
+		sess.enqueue(protocol.ErrorFrame{ClientID: f.ClientID, Message: copy})
+	}
+	queued := msg.State == protocol.StateQueued
+	s.goHermes(submitTimeout, "submit", func(ctx context.Context) error {
+		if sid != "" {
+			if err := s.ensureOpen(ctx, a, sid, sess); err != nil {
+				copy := errCopyUnreachable
+				if errors.Is(err, errChatLimit) {
+					copy = errCopyChatLimit
+				}
+				fail(copy)
+				return err
+			}
+			s.chats.ownTurn(a.id, sid)
+		}
+		res, err := a.port.Submit(ctx, sid, f.Text, f.ClientID)
+		if err == nil {
+			if queued && !res.Queued {
+				s.leaveQueue(a, sid, msgID, protocol.StateComplete)
+			}
+			s.idx.finishSend(f.ClientID, sendDone)
+			return nil
+		}
+		// Failed, or the server is shutting down before Hermes took it: it
+		// must not stay "sent".
+		fail(errCopyUnreachable)
 		return err
 	}, "agent", f.AgentID)
 }

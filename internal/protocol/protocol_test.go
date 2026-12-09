@@ -441,3 +441,67 @@ func TestSessionAwareFixtures(t *testing.T) {
 		t.Errorf("fixtures lack view %v, chatClosed %v, sessionsChanged %v, a sessionId %v", view, closed, changed, sess)
 	}
 }
+
+// A non-home chat's entities are keyed by sessionId + "\x00" + id (so the
+// same id in two chats never supersedes), its status by its chat key; the
+// Bot Chat's keys are unchanged. Events read back from JSON key the same.
+func TestEntityKeyPerChat(t *testing.T) {
+	at := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	cases := []struct {
+		ev       protocol.Event
+		key, sid string
+	}{
+		{protocol.MessageUpserted(protocol.Message{ID: "m", AgentID: "a", CreatedAt: at}), "m", ""},
+		{protocol.MessageUpserted(protocol.Message{ID: "m", AgentID: "a", SessionID: "s2", CreatedAt: at}), "s2\x00m", "s2"},
+		{protocol.PromptUpserted(protocol.Prompt{ID: "p", AgentID: "a", SessionID: "s2"}), "s2\x00p", "s2"},
+		{protocol.TaskUpserted(protocol.Task{ID: "t", AgentID: "a", SessionID: "s3"}), "s3\x00t", "s3"},
+		{protocol.AgentStatus("a", "x"), "a", ""},
+		{protocol.ChatStatus("a", "s2", "x"), "a/s2", "s2"},
+		{protocol.AgentUpserted(protocol.Agent{ID: "a"}), "a", ""},
+	}
+	for _, c := range cases {
+		if got := c.ev.EntityID(); got != c.key {
+			t.Errorf("%s EntityID = %q, want %q", c.ev.Type, got, c.key)
+		}
+		if got := c.ev.SessionID(); got != c.sid {
+			t.Errorf("%s SessionID = %q, want %q", c.ev.Type, got, c.sid)
+		}
+		b, _ := json.Marshal(c.ev)
+		var back protocol.Event
+		if err := json.Unmarshal(b, &back); err != nil {
+			t.Fatal(err)
+		}
+		if got := back.EntityID(); got != c.key {
+			t.Errorf("%s from JSON EntityID = %q, want %q", c.ev.Type, got, c.key)
+		}
+		if got := back.SessionID(); got != c.sid {
+			t.Errorf("%s from JSON SessionID = %q, want %q", c.ev.Type, got, c.sid)
+		}
+	}
+}
+
+// The sessions endpoint's answer (fixtures.json "rest.sessionPage") round
+// trips.
+func TestSessionPageFixture(t *testing.T) {
+	b, err := os.ReadFile("testdata/fixtures.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Rest struct {
+			SessionPage json.RawMessage `json:"sessionPage"`
+		} `json:"rest"`
+	}
+	if err := json.Unmarshal(b, &f); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Rest.SessionPage) == 0 {
+		t.Fatal("fixtures.json has no rest.sessionPage")
+	}
+	var page protocol.SessionPage
+	if err := json.Unmarshal(f.Rest.SessionPage, &page); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := json.Marshal(page)
+	jsonEqual(t, f.Rest.SessionPage, out)
+}

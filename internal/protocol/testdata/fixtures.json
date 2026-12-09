@@ -295,5 +295,15 @@
         { "seq": 99, "type": "agent.status", "agentId": "default", "data": { "status": "Typing…", "sessionId": "20261209_101500_ab12cd" } }
       ]
     }
-  ]
+  ],
+  "rest": {
+    "sessionPage": {
+      "sessions": [
+        { "id": "20261201_090000_bc1", "title": "Bot Chat", "preview": "All watered.", "source": "desktop", "lastActiveAt": "2026-12-09T10:00:00Z", "messages": 546, "running": false, "home": true, "open": false, "readOnly": false },
+        { "id": "20261209_101500_ab12cd", "title": "Trip planning", "preview": "Direct flights only", "source": "desktop", "lastActiveAt": "2026-12-09T10:15:00Z", "messages": 4, "running": true, "home": false, "open": true, "readOnly": false },
+        { "id": "20261208_200000_tg1", "title": "Groceries", "preview": "", "source": "telegram", "lastActiveAt": "2026-12-08T20:00:00Z", "messages": 2, "running": false, "home": false, "open": false, "readOnly": true }
+      ],
+      "next": "c2"
+    }
+  }
 }
