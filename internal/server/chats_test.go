@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"slices"
@@ -1019,4 +1020,21 @@ func TestNoBackgroundWorkAfterRunStops(t *testing.T) {
 	if got := port.chats.calls("close"); len(got) != 0 {
 		t.Errorf("Hermes called after Run stopped: %v", got)
 	}
+}
+
+// A send whose submit fails starts no turn: the chat holds no own turn, so
+// its grace period ends as usual (it isn't kept open, unevictable, up to the
+// cap).
+func TestFailedSendHoldsNoOwnTurn(t *testing.T) {
+	e := stubChatEnv(t)
+	e.port.chats.page = hermes.SessionPage{Sessions: []hermes.SessionSummary{{ID: "s2", Source: "desktop"}}}
+	e.port.submit = func(string) error { return errors.New("boom") }
+	c := e.chatClient()
+	c.view("s2")
+	e.opened("s2")
+	c.send(protocol.SendFrame{ClientID: "c1", AgentID: "default", SessionID: "s2", Text: "go"})
+	c.until(func(f any) bool { x, ok := f.(protocol.ErrorFrame); return ok && x.ClientID == "c1" })
+	c.view("")
+	e.clock.Advance(chatGrace)
+	e.waitCalls("close", "close s2")
 }

@@ -352,6 +352,11 @@ func (s *Server) send(sess *session, a *agent, sid string, f protocol.SendFrame)
 		// Failed, or the server is shutting down before Hermes took it: it
 		// must not stay "sent".
 		fail(errCopyUnreachable)
+		if sid != "" && s.idx.status(protocol.ChatKey(f.AgentID, sid)) == translate.StatusIdle {
+			// No turn started, nor runs: the chat holds no own turn (its
+			// grace period goes on, and it may be evicted).
+			s.chats.turnIdle(a.id, sid)
+		}
 		return err
 	}, "agent", f.AgentID)
 }
