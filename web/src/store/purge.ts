@@ -1,9 +1,15 @@
 // Trimming the IndexedDB cache (db.ts schedulePurge): its own chunk, as it
 // only runs in idle time after launch.
 
-import { agentOf, isBotChat, isLiveTask } from "../model";
+import { isLiveTask } from "../model";
 import { timeOf } from "../time";
 import { chatRange, type DB } from "./db";
+
+/** Whether a chat key (model.ts chatKey) is an agent's Bot Chat. */
+const isBotChat = (chat: string) => !chat.includes("/");
+
+/** The agent a chat key belongs to. */
+const agentOf = (chat: string) => chat.split("/")[0];
 
 /** How many chats besides the Bot Chat an agent keeps cached. */
 export const CACHED_CHATS = 5;
