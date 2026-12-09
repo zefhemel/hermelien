@@ -3,8 +3,11 @@ package push_test
 import (
 	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -218,5 +221,28 @@ func TestSendUnreachableHidesPath(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "secret-path-token") {
 		t.Errorf("error %q leaks the endpoint path", err)
+	}
+}
+
+// A push service that redirects is not followed: the body and the VAPID
+// token go to the subscription's endpoint only.
+func TestSendDoesNotFollowRedirects(t *testing.T) {
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { elsewhere.Add(1) }))
+	t.Cleanup(other.Close)
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redir.Close)
+	svc := pushtest.New(t)
+	s, _ := newSender(t)
+	target := svc.Subscribe(t, "d")
+	target.Endpoint = redir.URL + "/sub/d"
+	out, err := s.Send(context.Background(), target, message("x"))
+	if out != push.Failed || err == nil || !strings.Contains(err.Error(), "307") {
+		t.Errorf("Send = %v, %v; want Failed with status 307", out, err)
+	}
+	if n := elsewhere.Load(); n != 0 {
+		t.Errorf("the redirect was followed %d times", n)
 	}
 }

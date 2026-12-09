@@ -62,13 +62,18 @@ const (
 	maxRetryAfter     = 30 * time.Second
 )
 
-var defaultClient = &http.Client{Timeout: 30 * time.Second}
+// defaultClient never follows a redirect: the endpoint was checked against
+// the allowed push services, its target was not (a 3xx is Failed).
+var defaultClient = &http.Client{
+	Timeout:       30 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 // Sender posts encrypted pushes to push services. It is safe for concurrent
 // use.
 type Sender struct {
 	VAPID  *VAPID
-	Client *http.Client                                     // nil: a client with a 30 s timeout
+	Client *http.Client                                     // nil: a client with a 30 s timeout that follows no redirect
 	Now    func() time.Time                                 // nil: time.Now
 	Sleep  func(ctx context.Context, d time.Duration) error // nil: waits for d or ctx
 }
