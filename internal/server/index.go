@@ -399,13 +399,18 @@ func (x *msgIndex) knownReplyLocked(chat, text string) bool {
 // next sent user message (the transcript splits a reply around its tool
 // calls, the journal does not), and agent chat rows with the text of a
 // known reply of that chat. A row journaled under its own id is no copy.
-func (x *msgIndex) journaledReplies(rows []protocol.Message) []bool {
+// A steer (steers, by row id) is handed to the running turn: it starts no
+// turn, so the current turn's state carries past it.
+func (x *msgIndex) journaledReplies(rows []protocol.Message, steers map[string]bool) []bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	out := make([]bool, len(rows))
 	known := false // the current turn's reply is journaled
 	for i, m := range rows {
 		chat := chatOf(m)
+		if m.Role == protocol.RoleUser && steers[m.ID] {
+			continue
+		}
 		if m.Role == protocol.RoleUser {
 			at, ok := x.userTimeLocked(m)
 			known = ok && x.repliedLocked(chat, at)

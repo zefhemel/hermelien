@@ -36,9 +36,10 @@ func (s *Server) filterHistory(msgs []protocol.Message) []protocol.Message {
 // the copies of replies journaled live (journaledReplies). The client fills
 // such a chat with its newest page, which overlaps the chat's journaled
 // messages; the Bot Chat pages back only from its oldest loaded message.
-func (s *Server) historyPage(msgs []protocol.Message) []protocol.Message {
+// steers are the ids of the rows that are steers (translate.Steers).
+func (s *Server) historyPage(msgs []protocol.Message, steers map[string]bool) []protocol.Message {
 	if len(msgs) > 0 && msgs[0].SessionID != "" {
-		replies := s.idx.journaledReplies(msgs)
+		replies := s.idx.journaledReplies(msgs, steers)
 		kept := msgs[:0]
 		for i, m := range msgs {
 			if !replies[i] {
@@ -100,7 +101,7 @@ func (s *Server) history(ctx context.Context, a *agent, sid, before string, limi
 	if err != nil {
 		return nil, err
 	}
-	return s.historyPage(translate.FromChatHistory(a.id, sid, raw)), nil
+	return s.historyPage(translate.FromChatHistory(a.id, sid, raw), translate.Steers(raw)), nil
 }
 
 // historyBefore returns up to limit messages of chat sid created before t,
@@ -117,7 +118,7 @@ func (s *Server) historyBefore(ctx context.Context, a *agent, sid string, t time
 			break
 		}
 		var page []protocol.Message
-		for _, m := range s.historyPage(translate.FromChatHistory(a.id, sid, raw)) {
+		for _, m := range s.historyPage(translate.FromChatHistory(a.id, sid, raw), translate.Steers(raw)) {
 			if m.CreatedAt.Before(t) {
 				page = append(page, m)
 			}

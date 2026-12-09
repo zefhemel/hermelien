@@ -340,7 +340,7 @@ func TestHistoryDropsTranscriptCopiesOfJournaledReplies(t *testing.T) {
 	}
 	s := &Server{idx: idx}
 	var ids []string
-	for _, m := range s.historyPage(page) {
+	for _, m := range s.historyPage(page, nil) {
 		ids = append(ids, m.ID)
 	}
 	if got := strings.Join(ids, ","); got != "r:1,r:2" {
@@ -350,7 +350,7 @@ func TestHistoryDropsTranscriptCopiesOfJournaledReplies(t *testing.T) {
 	// The same reply text in another chat is that chat's own.
 	other := row("r:9", protocol.RoleAgent, "", "Packed the bags.", base)
 	other.SessionID = "s2"
-	if got := s.historyPage([]protocol.Message{other}); len(got) != 1 {
+	if got := s.historyPage([]protocol.Message{other}, nil); len(got) != 1 {
 		t.Errorf("another chat's row with a known text dropped")
 	}
 }
@@ -366,5 +366,45 @@ func TestIndexKnowsSendsMadeHere(t *testing.T) {
 	idx.index(userMsg("c-desk", protocol.StateComplete, at))
 	if !idx.sentHere("c-here") || idx.sentHere("c-desk") || idx.sentHere("never") {
 		t.Errorf("sentHere: here %v, desk %v, never %v", idx.sentHere("c-here"), idx.sentHere("c-desk"), idx.sentHere("never"))
+	}
+}
+
+// A steer (sent here, journaled under its clientId) is handed to the running
+// turn: its transcript row sits among that turn's replies and starts no
+// turn, so the reply pieces after it are still copies of the turn's
+// journaled reply (as translate.Steers has steers in a gap).
+func TestHistorySteerKeepsTheTurnsKnownReply(t *testing.T) {
+	idx := newMsgIndex()
+	base := time.Now().UTC()
+	sent := userMsg("c1", protocol.StateComplete, base)
+	sent.SessionID = "s1"
+	idx.claimSend("c1", sent.ID, base)
+	idx.index(sent)
+	idx.finishSend("c1", sendDone)
+	idx.index(protocol.Message{ID: translate.MessageIDForAdmission("a1"), AgentID: "default", SessionID: "s1",
+		Role: protocol.RoleAgent, Text: "Looking", State: protocol.StateStreaming, CreatedAt: base.Add(time.Second)})
+	steer := userMsg("c2", protocol.StateComplete, base.Add(30*time.Second))
+	steer.SessionID = "s1"
+	idx.claimSend("c2", steer.ID, steer.CreatedAt)
+	idx.index(steer)
+	idx.finishSend("c2", sendDone)
+
+	row := func(id string, role protocol.Role, cid, text string, at time.Time) protocol.Message {
+		return protocol.Message{ID: id, AgentID: "default", SessionID: "s1", Role: role, ClientID: cid,
+			Text: text, State: protocol.StateComplete, CreatedAt: at}
+	}
+	page := []protocol.Message{
+		row("r:1", protocol.RoleUser, "c1", "text of c1", base),
+		row("r:2", protocol.RoleAgent, "", "Checking the map.", base.Add(2*time.Second)),
+		row("r:3", protocol.RoleUser, "c2", "text of c2", base.Add(30*time.Second)),
+		row("r:4", protocol.RoleAgent, "", "Taking the coast road instead.", base.Add(31*time.Second)),
+	}
+	s := &Server{idx: idx}
+	if got := s.historyPage(page, map[string]bool{"r:3": true}); len(got) != 0 {
+		var ids []string
+		for _, m := range got {
+			ids = append(ids, m.ID)
+		}
+		t.Errorf("kept %s, want none", strings.Join(ids, ","))
 	}
 }
