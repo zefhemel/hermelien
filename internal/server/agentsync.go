@@ -13,6 +13,8 @@ import (
 // startup journals each agent's info and settles what a previous run left
 // in flight: the status line is reset, and replies that were still streaming
 // when it stopped are marked failed (their deltas were never journaled).
+// Messages journaled before rich message types are read again (see
+// translate.Upgrade).
 func (s *Server) startup() error {
 	snap := s.initSnap
 	have := map[string]protocol.Agent{}
@@ -39,6 +41,9 @@ func (s *Server) startup() error {
 		if m.State == protocol.StateStreaming {
 			m.State = protocol.StateFailed
 			events = append(events, protocol.MessageUpserted(m))
+		} else if up, ok := translate.Upgrade(m); ok {
+			// Journaled before rich message types: read as it is now.
+			events = append(events, protocol.MessageUpserted(up))
 		}
 	}
 	// Open prompts and running tasks: the translators pick them up again
