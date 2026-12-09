@@ -127,7 +127,7 @@ export function UpdateNotice({ update, connection }: UpdateNoticeProps) {
   const pop = phase !== "idle" && (phase !== "confirm" || offer);
   const mod = cardModule.value;
   useEffect(() => {
-    if (pop && !mod) void loadCards().catch(() => {});
+    if (pop && !mod) void loadCards();
   }, [pop, mod]);
   if (pop) return mod && <mod.UpdatePop update={update} />;
   if (!offer) return null;

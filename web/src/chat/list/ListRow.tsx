@@ -22,7 +22,7 @@ function LazyCard({ id, card, fallback }: { id: string; card: (mod: Cards) => Co
   // Retried when the connection comes back, not on every render.
   const online = !mod && connection.value === "online";
   useEffect(() => {
-    if (!mod) void loadCards().catch(() => {});
+    if (!mod) void loadCards();
   }, [mod, online]);
   return (
     <div class="row row-card" data-id={id}>

@@ -1,4 +1,4 @@
-import { effect, signal } from "@preact/signals";
+import { effect } from "@preact/signals";
 import { render } from "preact";
 import { AVATAR_CACHE } from "./avatarCache";
 import { ChatView, type ChatViewProps } from "./chat/ChatView";
@@ -34,6 +34,7 @@ import {
 } from "./store/db";
 import { offlineConn } from "./sync/actions";
 import { CACHED_MESSAGES, createConnection, type Connection } from "./sync/connection";
+import { lazy } from "./lazy";
 import { checkForUpdates, consumeRestoredDraft, importWithRecovery, startUpdates } from "./update";
 
 window.__hermelien = { build: __BUILD_ID__ };
@@ -48,20 +49,15 @@ function wsURL(): string {
 }
 
 // The login form is its own chunk: most servers have no login.
-const loginView = signal<typeof import("./LoginView").LoginView | null>(null);
+const [loginModule, loadLogin] = lazy(() => import("./LoginView"));
 effect(() => {
-  if (needsLogin.value && !loginView.peek()) {
-    void importWithRecovery(() => import("./LoginView")).then(
-      (m) => (loginView.value = m.LoginView),
-      () => {},
-    );
-  }
+  if (needsLogin.value) void loadLogin();
 });
 
 /** The chat of the current agent, or the login form while the server wants a login. */
 function App(props: Omit<ChatViewProps, "agentId">) {
   if (needsLogin.value) {
-    const LoginView = loginView.value;
+    const LoginView = loginModule.value?.LoginView;
     return LoginView ? <LoginView onLoggedIn={() => location.reload()} /> : null;
   }
   return <ChatView {...props} agentId={currentAgent.value} onLogout={session.value?.auth ? props.onLogout : undefined} />;
@@ -161,7 +157,7 @@ async function boot(): Promise<void> {
     root,
   );
   // Opened from a notification on a card: the cards chunk is needed at once.
-  if (/[?&]open=/.test(location.search)) void loadCards().catch(() => {});
+  if (/[?&]open=/.test(location.search)) void loadCards();
 
   if (db) {
     const cache = db;
@@ -214,7 +210,7 @@ async function boot(): Promise<void> {
   }
 
   // Prompt cards are a separate chunk: fetch it while idle, before one is needed.
-  const preloadCards = () => void loadCards().catch(() => {});
+  const preloadCards = () => void loadCards();
   if (typeof requestIdleCallback === "function") requestIdleCallback(preloadCards, { timeout: 5000 });
   else setTimeout(preloadCards, 2000);
 }

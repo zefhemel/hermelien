@@ -211,7 +211,7 @@ export function Message({ msg, onRetry }: MessageProps) {
   const mod = hasRefs ? cardModule.value : null;
   const retry = hasRefs && !mod && connection.value === "online";
   useEffect(() => {
-    if (hasRefs && !mod) void loadCards().catch(() => {});
+    if (hasRefs && !mod) void loadCards();
   }, [hasRefs, mod, retry]);
   // A new function when a session title arrives, so the reply renders again.
   const render = mod ? mod.richRenderer(msg.agentId) : renderMarkdown;

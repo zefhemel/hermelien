@@ -3,7 +3,6 @@
 // viewport-sized app root (see viewport.ts and src/shell/chrome.css). The sheets (bot
 // settings, Activity, a task) open over it.
 
-import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Message } from "../protocol";
 import { agents, connection, currentChatKey, jumpRequest, menuOpen, prompts, requestJump, status, tasks, upNext } from "../store/chat";
@@ -14,22 +13,13 @@ import { cardModule, loadCards } from "./lazyCards";
 import { chatsModule, loadChats } from "./lazyChats";
 import { applyTint, lookOf, readLook, saveLook } from "./look";
 import type { FetchHistory } from "../sync/history";
-import { importWithRecovery } from "../update";
+import { lazy } from "../lazy";
 import { MessageList } from "./MessageList";
 import type { UpdateApi } from "./UpdateNotice";
 
 // The server update (version checks, the pill) is its own chunk, loaded right
 // after the first paint, and again when back online if that failed.
-const updateModule = signal<typeof import("./UpdateNotice") | null>(null);
-let updateLoading = false;
-function loadUpdate(): void {
-  if (updateModule.peek() || updateLoading) return;
-  updateLoading = true;
-  importWithRecovery(() => import("./UpdateNotice")).then(
-    (m) => (updateModule.value = m),
-    () => (updateLoading = false),
-  );
-}
+const [updateModule, loadUpdate] = lazy(() => import("./UpdateNotice"));
 
 /** A downward drag longer than this on the list dismisses the keyboard. */
 export const DISMISS_DRAG_PX = 32;
@@ -86,15 +76,17 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
   // waits. A failed load is retried when the connection comes back, not on
   // every render.
   useEffect(() => {
-    if (!cards && waiting) void loadCards().catch(() => {});
+    if (!cards && waiting) void loadCards();
   }, [cards, waiting, online]);
-  useEffect(loadUpdate, [online]);
+  useEffect(() => {
+    void loadUpdate();
+  }, [online]);
   // The menu's chunk loads once it opens: right after the first paint when
   // it's pinned open on a wide screen.
   const menu = menuOpen.value;
   const Chats = chatsModule.value;
   useEffect(() => {
-    if (menu) loadChats();
+    if (menu) void loadChats();
   }, [menu]);
   const taskList = tasks(chat).value;
   const shownTask = openTask ? taskList.find((t) => t.id === openTask) : undefined;
@@ -102,7 +94,7 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
   const attention = attentionOf(prompts(chat).value, taskList);
   const openTaskSheet = (id: string) => {
     setOpenTask(id);
-    void loadCards().catch(() => {});
+    void loadCards();
   };
 
   useEffect(() => {
@@ -163,13 +155,13 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
         connection={connection.value}
         onOpen={() => {
           setEditing(true);
-          void loadCards().catch(() => {});
+          void loadCards();
         }}
         hideStatus={updating}
         attention={attention}
         onActivity={() => {
           setActivity(true);
-          void loadCards().catch(() => {});
+          void loadCards();
         }}
       >
         {Update && <Update connection={connection.value} api={updateApi} onUpdating={setUpdating} />}

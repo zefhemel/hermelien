@@ -12,7 +12,7 @@ import { ScrollController } from "./list/ScrollController";
 import { task } from "./testTask";
 
 // The cards chunk can't be fetched (offline, not cached yet).
-const { loadCards } = vi.hoisted(() => ({ loadCards: vi.fn(() => Promise.reject(new Error("offline"))) }));
+const { loadCards } = vi.hoisted(() => ({ loadCards: vi.fn(() => Promise.resolve()) }));
 vi.mock("./lazyCards", async () => {
   const { signal } = await import("@preact/signals");
   return { cardModule: signal(null), loadCards };
