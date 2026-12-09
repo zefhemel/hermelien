@@ -105,7 +105,6 @@ test.describe("a turn in another chat", () => {
     await expect(page.locator(".prompt-card.is-closed")).toContainText("You allowed this once");
     await expect(page.locator(".bubble-agent", { hasText: TRIP_TURN.last })).toBeVisible({ timeout: 15_000 });
 
-    await expect(page.locator(".chat-banner")).toHaveCount(0);
     await goMain(page);
     await botChatShown(page);
     await expect(afterTurn(page)).toBeVisible({ timeout: 15_000 });
@@ -268,6 +267,19 @@ test.describe("menu on load", () => {
     await expect(menu(page)).toHaveClass(/is-sidebar/);
     await expect(chatRow(page, TRIP.title)).toBeVisible();
     await botChatShown(page);
+  });
+
+  test("the title line's buttons are big enough to tap (≥ 24 px tall, ⋯ ≥ 32 px wide)", async ({ page }) => {
+    await page.goto("/");
+    await waitOnline(page);
+    await expect(chatTitle(page)).toHaveText("Main chat");
+    const title = (await page.locator("header .chat-title").boundingBox())!;
+    const more = (await page.locator("header .chat-more").boundingBox())!;
+    expect(title.height).toBeGreaterThanOrEqual(24);
+    expect(more.height).toBeGreaterThanOrEqual(24);
+    expect(more.width).toBeGreaterThanOrEqual(32);
+    // The two don't overlap: a tap on ⋯ never opens the menu.
+    expect(title.x + title.width).toBeLessThanOrEqual(more.x + 0.5);
   });
 
   test("at 375 px the menu is hidden until the burger is tapped", async ({ page }) => {

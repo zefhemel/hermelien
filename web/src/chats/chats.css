@@ -404,6 +404,12 @@
   line-height: 18px;
   pointer-events: auto;
 }
+/* The buttons' hit areas reach past the line (≥ 24 px tall, ⋯ 32 px wide);
+   negative margins keep its look. */
+.chat-line > button {
+  height: 28px;
+  margin: -5px 0;
+}
 .chat-line button {
   padding: 0;
   border: 0;
@@ -416,7 +422,7 @@
   display: flex;
   align-items: center;
   min-width: 0;
-  padding: 0 4px 0 8px;
+  padding: 0 0 0 8px;
   color: var(--muted);
   font-weight: 600;
 }
@@ -437,12 +443,15 @@
 }
 .chat-line .chat-more {
   flex: none;
-  width: 24px;
+  width: 32px;
+  margin-right: -4px;
   color: var(--muted);
   font-size: 15px;
 }
+/* Over the pills under the line (they come later in the header). */
 .chat-line-menu {
   position: absolute;
+  z-index: 2;
   top: calc(100% + 6px);
   right: 0;
   min-width: 170px;
