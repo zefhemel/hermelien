@@ -2,9 +2,10 @@
 // as typed. While a reply streams, the bubble subscribes to its own `liveText`
 // signal and reveals the text at a smoothed pace (reveal.ts), re-rendering at
 // most once per animation frame; nothing else in the list re-renders. A
-// streaming reply with no text yet shows typing dots. What the agent is doing
-// (a tool call) shows on a quiet line under a reply in progress, and folds into
-// a tappable summary above the reply once it is done (activity.ts). Text with
+// streaming reply with no text yet (or only the start of a silence marker)
+// shows typing dots. What the agent is doing (a tool call) shows on a quiet
+// line under a reply in progress, and folds into a tappable summary above the
+// reply once it is done (activity.ts). Text with
 // a ref (@session:, @url:, @file: …) shows its refs as chips once the cards
 // chunk is in (refs.ts, RefText.tsx), loading it if needed.
 
@@ -21,6 +22,16 @@ import { revealStep } from "./reveal";
 
 /** Text that may hold a ref; only such text loads the cards chunk for chips. */
 export const REF_HINT = /@(?:session|url|file|folder|line|image):/;
+
+/**
+ * Whether a streaming reply's text so far could still be only a silence
+ * marker (NO_REPLY, [SILENT] …), which the server turns into a silent reply
+ * at the end: typing dots show instead, so the marker never flashes. "" too.
+ */
+function quiet(text: string): boolean {
+  const t = text.trim().replace(/^\[\s*|\s*]$/g, "").toUpperCase();
+  return ["NO_REPLY", "NO REPLY", "SILENT"].some((m) => m.startsWith(t));
+}
 
 export interface MessageProps {
   msg: ChatMessage;
@@ -225,9 +236,10 @@ export function Message({ msg, onRetry }: MessageProps) {
   }, []);
   const cls = `bubble bubble-${msg.role} is-${msg.state}`;
   const streaming = isAgent && msg.state === "streaming";
-  const step = streaming ? currentStep(msg.activity, text !== "") : undefined;
+  const noText = streaming && quiet(text);
+  const step = streaming ? currentStep(msg.activity, !noText) : undefined;
 
-  if (streaming && text === "") {
+  if (noText) {
     const line = thinkingLine(msg.agentId);
     return (
       <div class={`msg msg-agent${appear ? " appear" : ""}`}>

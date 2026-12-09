@@ -130,6 +130,31 @@ describe("Message", () => {
     expect(host.querySelector(".bubble")!.textContent!.trim()).toBe("Hi");
   });
 
+  it("keeps typing dots while a reply streams only a silence marker", () => {
+    const m = msg({ state: "streaming", text: "" });
+    upsert(m);
+    act(() => render(<Message msg={m} />, host));
+    for (const [offset, delta] of [[0, "NO"], [2, "_REP"], [6, "LY"]] as const) {
+      act(() => applyLive({ agentId: "default", messageId: "a1", offset, delta }));
+      flushAllFrames();
+      expect(host.querySelector(".typing")).not.toBeNull();
+      expect(host.querySelector(".bubble-agent:not(.typing)")).toBeNull();
+    }
+    act(() => applyLive({ agentId: "default", messageId: "a1", offset: 8, delta: " — kidding, here it is." }));
+    flushAllFrames();
+    expect(host.querySelector(".typing")).toBeNull();
+    expect(host.querySelector(".bubble")!.textContent).toContain("kidding");
+  });
+
+  it("shows a streaming [SILENT] as typing dots", () => {
+    const m = msg({ state: "streaming", text: "" });
+    upsert(m);
+    act(() => render(<Message msg={m} />, host));
+    act(() => applyLive({ agentId: "default", messageId: "a1", offset: 0, delta: "[SILEN" }));
+    flushAllFrames();
+    expect(host.querySelector(".typing")).not.toBeNull();
+  });
+
   it("keeps revealing after completion and ends on the final text", () => {
     const m = msg({ state: "streaming", text: "" });
     upsert(m);
