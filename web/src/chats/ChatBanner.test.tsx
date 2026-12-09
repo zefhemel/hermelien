@@ -82,6 +82,8 @@ const pages: Record<string, SessionPage> = {
 let history: Record<string, Message[]> = {};
 let calls: { method: string; path: string; params: URLSearchParams; body?: unknown }[] = [];
 let archiveStatus = 204;
+/** While set, archive requests wait for it. */
+let archiveGate: Promise<void> | null = null;
 
 function stubFetch(): void {
   calls = [];
@@ -97,6 +99,7 @@ function stubFetch(): void {
         const key = sid ? `${u.searchParams.get("agentId")}/${sid}` : u.searchParams.get("agentId")!;
         return json(history[key] ?? []);
       }
+      if (call.method === "POST" && archiveGate) await archiveGate;
       if (call.method === "POST") return archiveStatus === 204 ? new Response(null, { status: 204 }) : json({ error: "It's busy." }, archiveStatus);
       const page = pages[decodeURIComponent(u.pathname.split("/")[3])];
       return page ? json(page) : json({ error: "Unknown agent." }, 404);
@@ -128,6 +131,7 @@ beforeEach(async () => {
   history = {};
   sent = [];
   archiveStatus = 204;
+  archiveGate = null;
   onSend = vi.fn();
   db = await freshCache();
   stubMedia();
@@ -344,6 +348,22 @@ describe("the banner's ⋯", () => {
     expect(toasts()).toEqual(["Archived · Undo"]);
     // The server's chatClosed for it comes after: no second toast.
     act(() => void (chatsFrame.value = { t: "chatClosed", agentId: "a", sessionId: "s2", reason: "archived" }));
+    expect(toasts()).toEqual(["Archived · Undo"]);
+  });
+
+  it("doesn't take you home from a chat you went to while it archived", async () => {
+    let release = () => {};
+    archiveGate = new Promise((r) => (release = r));
+    show();
+    await go("a", "s2");
+    act(() => button("More for this chat")!.click());
+    act(() => button("Archive")!.click());
+    await flush();
+    await go("a", "s3");
+    release();
+    await flush();
+    expect(visibleChat.value.get("a")).toBe("s3");
+    expect(bannerEl()?.textContent).toContain("Server logs");
     expect(toasts()).toEqual(["Archived · Undo"]);
   });
 

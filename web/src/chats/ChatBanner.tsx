@@ -67,8 +67,9 @@ export function ChatBanner() {
       toast(failure(e, "Couldn't archive"));
       return;
     }
-    // Home first: the server's chatClosed then finds it gone, and adds no toast.
-    goHome(agentId);
+    // Home first, if it's still shown (not if you went elsewhere meanwhile):
+    // the server's chatClosed then finds it gone, and adds no toast.
+    if (visibleChat.peek().get(agentId) === sessionId) goHome(agentId);
     // As the menu's Archive: Undo for a few seconds, which also comes back here.
     toast("Archived", UNDO_MS, async () => {
       try {

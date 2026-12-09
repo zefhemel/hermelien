@@ -72,9 +72,10 @@ function wrap(v: any): any {
 
 /**
  * Opens (and if needed upgrades) a database, as idb's openDB. Unlike idb's,
- * it never waits on a connection that blocks it (another tab, of a build
- * that doesn't close on versionchange): it rejects at once, and the open,
- * should it complete later, closes.
+ * it never waits on a connection that blocks it (another tab holding an
+ * older version open, which no build closes on versionchange): it rejects
+ * at once (the app then runs without a cache), and the open, should it
+ * complete later, closes.
  */
 export function openDB<S extends DBSchema>(
   name: string,

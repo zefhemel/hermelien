@@ -242,21 +242,6 @@ describe("db", () => {
     }
   });
 
-  it("closes its connection when a newer build opens the cache, so that open isn't blocked", async () => {
-    const name = `${dbName}-newer`;
-    const mine = await openDB(name);
-    expect(cache).toBe(mine);
-    let blocked = false;
-    const newer = await idbOpen(name, 5, { blocked: () => (blocked = true) });
-    try {
-      expect(blocked).toBe(false);
-      expect(cache).toBeNull();
-    } finally {
-      newer.close();
-      indexedDB.deleteDatabase(name);
-    }
-  });
-
   it("loads each chat's own messages, prompts and tasks", async () => {
     const inS2 = { sessionId: "s2" };
     const p = (id: string, extra: Partial<Prompt> = {}): Event => ({

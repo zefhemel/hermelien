@@ -73,21 +73,13 @@ let upgradeFailed = false;
  */
 export async function openDB(name: string = DB_NAME): Promise<DB> {
   upgradeFailed = false;
-  let db: DB;
   try {
-    db = await openCache(name);
+    return (cache = await openCache(name));
   } catch (err) {
     if (!upgradeFailed) throw err;
     await deleteDB(name);
-    db = await openCache(name);
+    return (cache = await openCache(name));
   }
-  // A newer build (another tab) or a delete wants the database: close, so
-  // that open isn't blocked (idb.ts), and run on without a cache.
-  db.addEventListener("versionchange", () => {
-    db.close();
-    cache = null;
-  });
-  return (cache = db);
 }
 
 /**
