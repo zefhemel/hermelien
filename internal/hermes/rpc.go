@@ -33,10 +33,13 @@ type Frame struct {
 func (f Frame) IsRequest() bool { return len(f.ID) > 0 }
 
 // RPCError is a JSON-RPC error answer from the gateway. Reason is the
-// error's data.reason, which names a refusal ("" when there is none).
+// error's data.reason, which names a refusal ("" when there is none); Data
+// is the whole data object as sent (nil when there is none), for refusals
+// that say more (a revision_conflict's current revision).
 type RPCError struct {
 	Code            int
 	Message, Reason string
+	Data            json.RawMessage
 }
 
 func (e *RPCError) Error() string { return fmt.Sprintf("hermes rpc error %d: %s", e.Code, e.Message) }
@@ -116,7 +119,11 @@ func (r response) decode(out any) error {
 			Reason string `json:"reason"`
 		}
 		_ = json.Unmarshal(r.err.Data, &d)
-		return &RPCError{Code: r.err.Code, Message: r.err.Message, Reason: d.Reason}
+		e := &RPCError{Code: r.err.Code, Message: r.err.Message, Reason: d.Reason}
+		if len(r.err.Data) > 0 && string(r.err.Data) != "null" {
+			e.Data = r.err.Data
+		}
+		return e
 	}
 	if out != nil && len(r.result) > 0 {
 		if err := json.Unmarshal(r.result, out); err != nil {

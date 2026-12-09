@@ -48,10 +48,14 @@ func TestSessionTitleLooksUpTheSessionList(t *testing.T) {
 
 	// The Bot Chat lookup's params are unchanged; the title lookup is one
 	// list of up to 200 sessions, hidden ones included, for all four calls
-	// (one cached answer; the miss came right after a refresh).
+	// (one cached answer; the miss came right after a refresh). The miss
+	// then looks in the stored sessions, once.
 	list := requests(s, "session.list")
-	if len(list) != 2 {
-		t.Fatalf("session.list called %d times, want 2 (Bot Chat, titles)", len(list))
+	if len(list) != 3 {
+		t.Fatalf("session.list called %d times, want 3 (Bot Chat, titles, stored lookup)", len(list))
+	}
+	if got := string(list[2].Params); got != `{"limit":5,"scope":"stored","picker":true,"query":"nope"}` {
+		t.Errorf("stored lookup params = %s", got)
 	}
 	if got := string(list[0].Params); got != `{"title":"Bot Chat","include_hidden":true}` {
 		t.Errorf("Bot Chat session.list params = %s", got)

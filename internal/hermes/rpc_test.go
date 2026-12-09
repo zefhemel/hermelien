@@ -56,7 +56,7 @@ func miniGateway(t *testing.T, gotOrigin *string, gotReply chan<- json.RawMessag
 			case req.Method == "boom":
 				write(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": 4022, "message": "nope"}})
 			case req.Method == "refuse":
-				write(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": 4090, "message": "already running", "data": map[string]any{"reason": "admission_started"}}})
+				write(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": 4090, "message": "already running", "data": map[string]any{"reason": "admission_started", "revision": 7}}})
 			case req.Method == "notify":
 				write(map[string]any{"jsonrpc": "2.0", "method": "event", "params": map[string]any{"type": "message.delta", "session_id": "s1", "seq": 7, "payload": map[string]any{"text": "hi"}}})
 				write(map[string]any{"jsonrpc": "2.0", "id": "srv-1", "method": "approval", "params": map[string]any{"session_id": "s1"}})
@@ -102,14 +102,18 @@ func TestConnCallNotifyServerRequest(t *testing.T) {
 
 	err = c.Call(ctx, "boom", nil, nil)
 	var rerr *RPCError
-	if !errors.As(err, &rerr) || rerr.Code != 4022 || rerr.Message != "nope" || rerr.Reason != "" {
+	if !errors.As(err, &rerr) || rerr.Code != 4022 || rerr.Message != "nope" || rerr.Reason != "" || rerr.Data != nil {
 		t.Fatalf("boom err = %v", err)
 	}
 
-	// A refusal's data.reason is decoded with the error.
+	// A refusal's data.reason is decoded with the error, and its whole data
+	// is kept.
 	err = c.Call(ctx, "refuse", nil, nil)
 	if !errors.As(err, &rerr) || rerr.Code != 4090 || rerr.Reason != "admission_started" {
 		t.Fatalf("refuse err = %#v", err)
+	}
+	if got := string(rerr.Data); got != `{"reason":"admission_started","revision":7}` {
+		t.Errorf("refuse data = %s", got)
 	}
 	if !rerr.HasReason("not_found", "admission_started") || rerr.HasReason("not_found") || rerr.HasReason() {
 		t.Errorf("HasReason does not match reason %q", rerr.Reason)

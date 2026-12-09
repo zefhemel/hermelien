@@ -404,3 +404,67 @@ func TestRecordingsCoverQueue(t *testing.T) {
 		})
 	}
 }
+
+// TestRecordingsCoverCatalog decodes the catalog probes' answers through
+// the catalog's own types: picker session.list answers (both scopes) give
+// summaries, and an archive's revision_conflict names the revision to
+// retry with. It skips when either recording is missing.
+func TestRecordingsCoverCatalog(t *testing.T) {
+	type frame struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Params struct {
+			Scope  string `json:"scope"`
+			Picker bool   `json:"picker"`
+		} `json:"params"`
+		Result json.RawMessage `json:"result"`
+		Error  *wireError      `json:"error"`
+	}
+	var summaries, conflicts int
+	scopes := map[string]bool{}
+	for _, name := range []string{"list-scopes", "archive-roundtrip"} {
+		sent := map[string]frame{} // conn/id → request
+		for _, l := range loadRecording(t, "testdata/recordings/"+name+".jsonl") {
+			var f frame
+			if err := json.Unmarshal(l.Frame, &f); err != nil {
+				t.Fatal(err)
+			}
+			key := fmt.Sprintf("%d/%s", l.Conn, f.ID)
+			if l.Dir == "out" {
+				sent[key] = f
+				continue
+			}
+			req, ok := sent[key]
+			if !ok || f.Method != "" {
+				continue
+			}
+			switch {
+			case req.Method == "session.list" && req.Params.Picker && f.Error == nil:
+				var res sessionPickerResult
+				if err := json.Unmarshal(f.Result, &res); err != nil {
+					t.Fatalf("%s: picker list: %v", name, err)
+				}
+				for _, r := range res.Sessions {
+					s := r.summary()
+					if s.ID == "" || s.RootID == "" || s.Title == "" || s.LastActiveAt.IsZero() || s.StartedAt.IsZero() {
+						t.Errorf("%s: %s row summary lacks fields: %+v", name, req.Params.Scope, s)
+					}
+					summaries++
+					scopes[req.Params.Scope] = true
+				}
+			case req.Method == "session.mutate" && f.Error != nil:
+				rev, ok := conflictRevision(response{err: f.Error}.decode(nil))
+				if !ok || rev <= 0 {
+					t.Errorf("%s: mutate refusal %+v: revision %d, %v; want a revision to retry with", name, f.Error, rev, ok)
+				}
+				conflicts++
+			}
+		}
+	}
+	if summaries == 0 || !scopes["live"] || !scopes["stored"] {
+		t.Errorf("%d summaries from scopes %v, want some from live and stored", summaries, scopes)
+	}
+	if conflicts == 0 {
+		t.Error("no revision_conflict in archive-roundtrip")
+	}
+}

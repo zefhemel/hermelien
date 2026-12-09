@@ -354,5 +354,5 @@ func (a *Agent) History(ctx context.Context, before string, limit int) ([]RawMes
 	if err != nil {
 		return nil, fmt.Errorf("hermes history: %w", err)
 	}
-	return a.pager.history(ctx, sessionOn(c, sid), before, limit)
+	return a.pager.history(ctx, c, sid, before, limit)
 }

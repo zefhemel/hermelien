@@ -27,12 +27,53 @@ type clientInfo struct {
 }
 
 // sessionListParams: Title filters by exact title (the Bot Chat lookup);
-// Limit caps the answer (the title lookup). Both are left out when zero, so
-// the Bot Chat lookup sends what the recordings hold.
+// Limit caps the answer. Scope is "live" (mounted now) or "stored" (closed);
+// Picker asks for the picker fields (last_active_at, preview, last_reply);
+// Query searches titles; Cursor is a stored page's next_cursor. Zero fields
+// are left out, so the Bot Chat lookup sends what the recordings hold.
 type sessionListParams struct {
 	Title         string `json:"title,omitempty"`
-	IncludeHidden bool   `json:"include_hidden"`
+	IncludeHidden bool   `json:"include_hidden,omitempty"`
 	Limit         int    `json:"limit,omitempty"`
+	Scope         string `json:"scope,omitempty"`
+	Picker        bool   `json:"picker,omitempty"`
+	Query         string `json:"query,omitempty"`
+	Cursor        string `json:"cursor,omitempty"`
+}
+
+// sessionPickerResult is a picker session.list answer (the catalog).
+// NextCursor is null (so "") when the stored scope is exhausted.
+type sessionPickerResult struct {
+	Sessions   []sessionRow `json:"sessions"`
+	NextCursor string       `json:"next_cursor"`
+}
+
+// sessionRow is one picker row. ID is the lineage root; ResolvedID (else
+// SessionID) is the tip, the id a chat is named by. Running means "a turn
+// is executing" only in the live scope.
+type sessionRow struct {
+	ID           string      `json:"id"`
+	SessionID    string      `json:"session_id"`
+	ResolvedID   string      `json:"resolved_id"`
+	Title        string      `json:"title"`
+	Preview      string      `json:"preview"`    // string or null
+	LastReply    string      `json:"last_reply"` // string or null
+	Source       string      `json:"source"`
+	StartedAt    unixSeconds `json:"started_at"`
+	LastActiveAt unixSeconds `json:"last_active_at"`
+	MessageCount int         `json:"message_count"`
+	Running      bool        `json:"running"`
+	Hidden       bool        `json:"hidden"`
+}
+
+// sessionMutateParams is a session.mutate (archive: Payload
+// {"archived": bool}). ExpectedRevision is required, so never left out.
+type sessionMutateParams struct {
+	SessionID        string `json:"session_id"`
+	RequestID        string `json:"request_id"`
+	ExpectedRevision int64  `json:"expected_revision"`
+	Operation        string `json:"operation"`
+	Payload          any    `json:"payload"`
 }
 
 type sessionListResult struct {

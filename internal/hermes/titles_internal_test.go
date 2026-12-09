@@ -149,3 +149,32 @@ func TestTitlesByEveryID(t *testing.T) {
 		t.Fatalf("titles = %v", got)
 	}
 }
+
+func TestTitleCacheFindKeepsTitlesLongerThanMisses(t *testing.T) {
+	c, now := newTestTitles()
+	var calls int
+	answers := map[string]string{"zz9": "Closed chat"}
+	var fail error
+	find := func(_ context.Context, id string) (string, error) {
+		calls++
+		return answers[id], fail
+	}
+	get := func(id string) string {
+		t.Helper()
+		got, _ := c.find(context.Background(), id, find)
+		return got
+	}
+	if get("zz9") != "Closed chat" || get("gone") != "" || calls != 2 {
+		t.Fatalf("first lookups: %d calls", calls)
+	}
+	*now = now.Add(titleMissRefresh)
+	answers["gone"] = "Back again"
+	if get("zz9") != "Closed chat" || get("gone") != "Back again" || calls != 3 {
+		t.Fatalf("a minute later: %d calls, want a miss looked up again and the title cached", calls)
+	}
+	*now = now.Add(titleTTL)
+	fail = errors.New("not connected")
+	if got, err := c.find(context.Background(), "zz9", find); got != "Closed chat" || err == nil || calls != 4 {
+		t.Fatalf("stale title, failed lookup: %q, %v after %d calls; want the old title and the error", got, err, calls)
+	}
+}

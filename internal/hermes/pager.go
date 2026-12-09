@@ -19,9 +19,10 @@ var errNotFound = errors.New("hermes transcript message not found")
 
 var errCursorReset = errors.New("hermes transcript cursor was reset")
 
-// transcriptPager pages the Bot Chat's transcript backwards in time. It
-// remembers the transcript cursor that continues before each page it
-// returned, so the next older page needs no seek. It is safe for concurrent
+// transcriptPager pages a session's transcript backwards in time (the Bot
+// Chat's, or any other's: reading never attaches). It remembers the
+// transcript cursor that continues before each page it returned, per
+// session, so the next older page needs no seek. It is safe for concurrent
 // use.
 type transcriptPager struct {
 	pages *boundedMap[string, string] // sid\x00message id → transcript cursor
@@ -31,11 +32,12 @@ func newTranscriptPager() transcriptPager {
 	return transcriptPager{pages: newBoundedMap[string, string](historyCacheMax)}
 }
 
-// history returns up to limit chat bubbles of session sid on c, oldest
+// history returns up to limit chat bubbles of session sid, read on c, oldest
 // first: the latest with before == "", otherwise those older than the
 // message with ID before. A remembered cursor that Hermes reset is dropped
 // and the page sought again.
-func (p transcriptPager) history(ctx context.Context, s *Session, before string, limit int) ([]RawMessage, error) {
+func (p transcriptPager) history(ctx context.Context, c *Conn, sid, before string, limit int) ([]RawMessage, error) {
+	s := sessionOn(c, sid)
 	msgs, err := p.page(ctx, s, before, limit, true)
 	if errors.Is(err, errCursorReset) {
 		msgs, err = p.page(ctx, s, before, limit, false)

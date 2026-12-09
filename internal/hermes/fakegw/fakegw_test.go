@@ -488,3 +488,57 @@ func sessionID(f hermes.Frame) string {
 	_ = json.Unmarshal(f.Params, &p)
 	return p.SessionID
 }
+
+// The fallback answers a method by its params too: a recorded response to
+// a request with the same scope, query, session_id and cursor wins over the
+// method's first recorded response.
+const paramsRecording = `{"dir":"in","t_ms":0,"conn":1,"frame":{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{}}}}
+{"dir":"out","t_ms":1,"conn":2,"frame":{"jsonrpc":"2.0","id":1,"method":"session.list","params":{"scope":"live","picker":true,"limit":200}}}
+{"dir":"in","t_ms":2,"conn":2,"frame":{"jsonrpc":"2.0","id":1,"result":{"answer":"live"}}}
+{"dir":"out","t_ms":3,"conn":2,"frame":{"jsonrpc":"2.0","id":2,"method":"session.list","params":{"scope":"stored","picker":true,"limit":50}}}
+{"dir":"in","t_ms":4,"conn":2,"frame":{"jsonrpc":"2.0","id":2,"result":{"answer":"stored"}}}
+{"dir":"out","t_ms":5,"conn":2,"frame":{"jsonrpc":"2.0","id":3,"method":"session.list","params":{"scope":"stored","picker":true,"limit":50,"cursor":"c1"}}}
+{"dir":"in","t_ms":6,"conn":2,"frame":{"jsonrpc":"2.0","id":3,"result":{"answer":"stored c1"}}}
+{"dir":"out","t_ms":7,"conn":2,"frame":{"jsonrpc":"2.0","id":4,"method":"session.list","params":{"scope":"stored","picker":true,"limit":5,"query":"tax"}}}
+{"dir":"in","t_ms":8,"conn":2,"frame":{"jsonrpc":"2.0","id":4,"result":{"answer":"stored tax"}}}
+{"dir":"out","t_ms":9,"conn":2,"frame":{"jsonrpc":"2.0","id":5,"method":"session.transcript","params":{"session_id":"s1"}}}
+{"dir":"in","t_ms":10,"conn":2,"frame":{"jsonrpc":"2.0","id":5,"result":{"answer":"s1"}}}
+{"dir":"out","t_ms":11,"conn":2,"frame":{"jsonrpc":"2.0","id":6,"method":"session.transcript","params":{"session_id":"s2"}}}
+{"dir":"in","t_ms":12,"conn":2,"frame":{"jsonrpc":"2.0","id":6,"result":{"answer":"s2"}}}
+`
+
+func TestFakeFallbackMatchesParams(t *testing.T) {
+	path := t.TempDir() + "/params.jsonl"
+	if err := os.WriteFile(path, []byte(paramsRecording), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := New(path)
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c := dial(t, ctx, s) // conn 1: the greeting only, so every call falls back
+
+	for _, tc := range []struct {
+		method string
+		params map[string]any
+		want   string
+	}{
+		{"session.list", map[string]any{"scope": "stored", "picker": true, "limit": 50}, "stored"},
+		{"session.list", map[string]any{"scope": "live", "picker": true, "limit": 200}, "live"},
+		{"session.list", map[string]any{"scope": "stored", "limit": 10, "cursor": "c1"}, "stored c1"},
+		{"session.list", map[string]any{"scope": "stored", "query": "tax"}, "stored tax"},
+		{"session.list", map[string]any{"title": "Bot Chat"}, "live"}, // no match: the method's first
+		{"session.transcript", map[string]any{"session_id": "s2", "order": "latest"}, "s2"},
+		{"session.transcript", map[string]any{"session_id": "s1"}, "s1"},
+	} {
+		var res struct {
+			Answer string `json:"answer"`
+		}
+		if err := c.Call(ctx, tc.method, tc.params, &res); err != nil {
+			t.Fatalf("%s %v: %v", tc.method, tc.params, err)
+		}
+		if res.Answer != tc.want {
+			t.Errorf("%s %v answered %q, want %q", tc.method, tc.params, res.Answer, tc.want)
+		}
+	}
+}

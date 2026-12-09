@@ -29,7 +29,9 @@
 //   - Otherwise (out of order, or past the script's end) the script does not
 //     advance: gateway.ping answers {"ok":true}; any other method that has a
 //     recorded response anywhere in the loaded recordings gets the first such
-//     response (no notifications); anything else gets a JSON-RPC error.
+//     response (no notifications), preferring one recorded for a request
+//     with the same params scope, query, session_id and cursor (see
+//     fallbackKey); anything else gets a JSON-RPC error.
 //
 // Like the real gateway, every attach ticket is single-use: call AttachResult
 // once per connection.
@@ -73,7 +75,7 @@ type Server struct {
 	hs       *httptest.Server
 	scripts  []script
 	greeting []recLine
-	fallback map[string]json.RawMessage // method → first recorded result/error frame
+	fallback map[string]json.RawMessage // fallbackKey or method → first recorded result/error frame
 
 	mu       sync.Mutex
 	next     int // next unused script
@@ -150,9 +152,9 @@ func (s *Server) load(path string) error {
 	defer f.Close()
 	byConn := map[int]*script{}
 	var order []int
-	// Outstanding requests per conn: recorded id → method, to find responses
-	// for the fallback table.
-	pendingMethod := map[int]map[string]string{}
+	// Outstanding requests per conn: recorded id → method and fallbackKey,
+	// to find responses for the fallback table.
+	pendingMethod := map[int]map[string][2]string{}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
 	for n := 1; sc.Scan(); n++ {
@@ -172,21 +174,23 @@ func (s *Server) load(path string) error {
 			cur = &script{}
 			byConn[l.Conn] = cur
 			order = append(order, l.Conn)
-			pendingMethod[l.Conn] = map[string]string{}
+			pendingMethod[l.Conn] = map[string][2]string{}
 		}
 		switch l.Dir {
 		case "out":
 			id := jsonrpc.IDKey(fr.ID)
 			cur.steps = append(cur.steps, step{method: fr.Method, id: id, t: l.TMs, submission: submissionID(fr.Params)})
 			if fr.Method != "" {
-				pendingMethod[l.Conn][id] = fr.Method
+				pendingMethod[l.Conn][id] = [2]string{fr.Method, fallbackKey(fr.Method, fr.Params)}
 			}
 		case "in":
 			if fr.Method == "" && len(fr.ID) > 0 {
 				id := jsonrpc.IDKey(fr.ID)
-				if m, ok := pendingMethod[l.Conn][id]; ok {
-					if _, seen := s.fallback[m]; !seen {
-						s.fallback[m] = l.Frame
+				if keys, ok := pendingMethod[l.Conn][id]; ok {
+					for _, k := range keys {
+						if _, seen := s.fallback[k]; !seen {
+							s.fallback[k] = l.Frame
+						}
 					}
 					delete(pendingMethod[l.Conn], id)
 				}
@@ -411,6 +415,9 @@ func (s *Server) fallbackFrame(req jsonrpc.Envelope) []byte {
 	if req.Method == "gateway.ping" {
 		return mustJSON(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]bool{"ok": true}})
 	}
+	if rec, ok := s.fallback[fallbackKey(req.Method, req.Params)]; ok {
+		return jsonrpc.WithID(rec, req.ID)
+	}
 	if rec, ok := s.fallback[req.Method]; ok {
 		return jsonrpc.WithID(rec, req.ID)
 	}
@@ -418,6 +425,20 @@ func (s *Server) fallbackFrame(req jsonrpc.Envelope) []byte {
 		"code":    -32601,
 		"message": "fakegw: no recorded response for " + req.Method,
 	}})
+}
+
+// fallbackKey is method with the params that pick one of its recorded
+// answers: scope, query, session_id and cursor (other params, such as
+// limit, don't matter).
+func fallbackKey(method string, params json.RawMessage) string {
+	var p struct {
+		Scope     string `json:"scope"`
+		Query     string `json:"query"`
+		SessionID string `json:"session_id"`
+		Cursor    string `json:"cursor"`
+	}
+	_ = json.Unmarshal(params, &p)
+	return method + "\x00" + p.Scope + "\x00" + p.Query + "\x00" + p.SessionID + "\x00" + p.Cursor
 }
 
 type conn struct {
