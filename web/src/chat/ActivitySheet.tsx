@@ -53,12 +53,15 @@ export function ActivitySheet({ agentId, onClose, onOpenTask, onJump }: Activity
     .filter((t) => !isLiveTask(t) && now - timeOf(t.endedAt ?? t.startedAt) < FINISHED_MS)
     .sort((a, b) => timeOf(b.endedAt ?? b.startedAt) - timeOf(a.endedAt ?? a.startedAt));
   const Chats = chatsModule.value;
-  const others = promptChats()
-    .filter((k) => k !== chat && k.split("/")[0] === agentId && !Chats?.knownClosed(k))
+  // Other chats with live tasks; those known closed are left out when shown,
+  // but still decide the refresh, so a chat open again shows next time.
+  const candidates = promptChats()
+    .filter((k) => k !== chat && k.split("/")[0] === agentId)
     .map((k) => [k, tasks(k).value.filter(isLiveTask)] as const)
     .filter(([, list]) => list.length > 0);
+  const others = candidates.filter(([k]) => !Chats?.knownClosed(k));
   // For the chats' titles, and which are open.
-  const labels = others.length > 0;
+  const labels = candidates.length > 0;
   useEffect(() => {
     if (labels) void loadChats().then(() => chatsModule.peek()?.refreshInfo(agentId));
   }, [labels]);

@@ -543,6 +543,29 @@ describe("Activity", () => {
     }
   });
 
+  it("asks which chats are open even when every other chat with tasks is known closed", async () => {
+    show();
+    act(() => upsertTask(task({ id: "t:home", agentId: "a", title: "Home helper" })));
+    act(() => upsertTask(task({ id: "t:s3", agentId: "a", sessionId: "s3", kind: "process", title: "Tailing the logs" })));
+    let sheet = await openActivity();
+    await flush();
+    expect(titles(sheet)).toEqual(["Home helper"]);
+    act(() => button("Done", sheet)!.click());
+    await act(() => new Promise((r) => setTimeout(r, 200)));
+
+    const s3 = pages.a.sessions[2];
+    pages.a.sessions[2] = { ...s3, open: true };
+    try {
+      const listed = calls.filter((c) => c.path === "/api/agents/a/sessions").length;
+      sheet = await openActivity();
+      await flush();
+      expect(calls.filter((c) => c.path === "/api/agents/a/sessions").length).toBeGreaterThan(listed);
+      expect(titles(sheet)).toEqual(["Home helper", "Tailing the logs"]);
+    } finally {
+      pages.a.sessions[2] = s3;
+    }
+  });
+
   it("lists another chat's running task before the chats chunk is in", async () => {
     chatsModule.value = null;
     show();
