@@ -87,10 +87,13 @@ type notifier struct {
 	// chats maps the chat keys in userSent and streaming to their agent, so
 	// gap clears exactly one agent's chats.
 	chats map[string]string
-	name  func(agentID string) string
-	now   func() time.Time
-	jobs  chan job
-	log   *slog.Logger
+	// sentHere reports whether user message m was sent from Hermelien
+	// (nil: every user message counts as the owner's).
+	sentHere func(m protocol.Message) bool
+	name     func(agentID string) string
+	now      func() time.Time
+	jobs     chan job
+	log      *slog.Logger
 }
 
 // job is a decided notification and who was looking when it was decided.
@@ -310,7 +313,8 @@ func reportRule(n *notifier, _ *batch, _ protocol.Event, v any) (notification, b
 // proactive, or a finished task's follow-up (taking its tag). History rows,
 // reports (reportRule) and notices never push here, nor count as the owner's
 // message; silent replies are never complete, so never push. In a chat other
-// than the Bot Chat only that "it answered you" reply pushes.
+// than the Bot Chat only that "it answered you" reply pushes, to a message
+// sent from Hermelien (sentHere).
 func messageRule(n *notifier, b *batch, _ protocol.Event, v any) (notification, bool) {
 	m, ok := v.(protocol.Message)
 	if !ok || m.Kind != "" {
@@ -324,7 +328,10 @@ func messageRule(n *notifier, b *batch, _ protocol.Event, v any) (notification, 
 		switch {
 		case m.State == protocol.StateComplete && !n.isSeen("u|"+qid(m.SessionID, m.ID)):
 			n.seen.Put("u|"+qid(m.SessionID, m.ID), struct{}{})
-			if n.streaming[chat] == "" { // else steered into that reply
+			// In another chat only a message sent from Hermelien makes
+			// a reply (one typed on Desktop doesn't).
+			here := m.SessionID == "" || n.sentHere == nil || n.sentHere(m)
+			if n.streaming[chat] == "" && here { // else steered into that reply
 				n.userSent[chat] = m.ID
 				n.chats[chat] = m.AgentID
 			}

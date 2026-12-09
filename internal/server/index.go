@@ -129,6 +129,9 @@ type sendState struct {
 	status    sendStatus
 	messageID string
 	createdAt time.Time
+	// here: a send frame claimed it (claimSend), not another app's message
+	// journaled from Hermes's queue.
+	here bool
 }
 
 func newMsgIndex() *msgIndex {
@@ -568,6 +571,16 @@ func (x *msgIndex) journaledAsLocked(clientID string) string {
 	return ""
 }
 
+// sentHere reports whether clientID is a send made here (a send frame,
+// claimSend), not a user message another app typed, which the index learns
+// of when it is journaled.
+func (x *msgIndex) sentHere(clientID string) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	st, ok := x.sends.Get(clientID)
+	return ok && st.here
+}
+
 func (x *msgIndex) hasMessageLocked(id string) bool {
 	_, ok := x.msgTimes[id]
 	return ok
@@ -583,11 +596,11 @@ func (x *msgIndex) claimSend(clientID, messageID string, now time.Time) (sendSta
 	st, ok := x.sends.Get(clientID)
 	switch {
 	case !ok:
-		st = &sendState{status: sendSubmitting, messageID: messageID, createdAt: now}
+		st = &sendState{status: sendSubmitting, messageID: messageID, createdAt: now, here: true}
 		x.sends.Put(clientID, st)
 		return *st, true
 	case st.status == sendFailed:
-		st.status = sendSubmitting
+		st.status, st.here = sendSubmitting, true
 		return *st, true
 	}
 	return *st, false

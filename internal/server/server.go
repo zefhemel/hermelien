@@ -157,6 +157,7 @@ func New(cfg Config, ports map[string]AgentPort, j *journal.Journal) *Server {
 	s.initSnap = snap
 	if cfg.Push != nil {
 		s.notifier = newNotifier(snap, func(id string) string { return s.looks.get(id).Name }, log)
+		s.notifier.sentHere = func(m protocol.Message) bool { return m.ClientID != "" && s.idx.sentHere(m.ClientID) }
 		s.hub.notify = func(events []protocol.Event, p presence) { s.notifier.observe(events, p) }
 	}
 

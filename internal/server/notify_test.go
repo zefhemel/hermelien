@@ -559,3 +559,27 @@ func TestNotifyGapExactAgent(t *testing.T) {
 		t.Error("gap(a/b) kept its state")
 	}
 }
+
+// In a chat other than the Bot Chat only a reply to a message sent from
+// Hermelien pushes: one typed on Desktop (that the translator follows from
+// Hermes's queue) makes no reply. The Bot Chat's rule is unchanged.
+func TestNotifyChatReplyOnlyToHermelienSends(t *testing.T) {
+	n := testNotifier(t, protocol.Snapshot{}, nil)
+	n.sentHere = func(m protocol.Message) bool { return m.ClientID == "c-here" }
+	desk := inChat(nUserMsg("u:c-desk", protocol.StateComplete), "s2")
+	desk.ClientID = "c-desk"
+	observe(n, desk)
+	none(t, observe(n, inChat(nAgentMsg("a:1", protocol.StateComplete, "To Desktop"), "s2")), "reply to a Desktop message")
+	here := inChat(nUserMsg("u:c-here", protocol.StateComplete), "s2")
+	here.ClientID = "c-here"
+	observe(n, here)
+	if got := one(t, observe(n, inChat(nAgentMsg("a:2", protocol.StateComplete, "To you"), "s2"))); got.Tag != "default/chat/s2" {
+		t.Errorf("reply to a Hermelien send: %+v", got)
+	}
+	home := nUserMsg("u:c-desk2", protocol.StateComplete)
+	home.ClientID = "c-desk2"
+	observe(n, home)
+	if got := one(t, observe(n, nAgentMsg("a:3", protocol.StateComplete, "Home"))); got.audience != noneForeground {
+		t.Errorf("bot chat reply: %+v", got)
+	}
+}

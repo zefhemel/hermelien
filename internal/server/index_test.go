@@ -354,3 +354,17 @@ func TestHistoryDropsTranscriptCopiesOfJournaledReplies(t *testing.T) {
 		t.Errorf("another chat's row with a known text dropped")
 	}
 }
+
+// The index tells a send made here (claimSend) from a user message another
+// app typed, which the translator follows from Hermes's queue.
+func TestIndexKnowsSendsMadeHere(t *testing.T) {
+	idx := newMsgIndex()
+	at := time.Now().UTC()
+	idx.claimSend("c-here", translate.UserMessageID("c-here"), at)
+	idx.index(userMsg("c-here", protocol.StateComplete, at))
+	idx.finishSend("c-here", sendDone)
+	idx.index(userMsg("c-desk", protocol.StateComplete, at))
+	if !idx.sentHere("c-here") || idx.sentHere("c-desk") || idx.sentHere("never") {
+		t.Errorf("sentHere: here %v, desk %v, never %v", idx.sentHere("c-here"), idx.sentHere("c-desk"), idx.sentHere("never"))
+	}
+}
