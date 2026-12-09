@@ -173,6 +173,13 @@ describe("the shortcut", () => {
     expectNewChat("Hermie");
   });
 
+  it("leaves a Latin layout's own letter in O's place alone (⌘⇧R on Dvorak)", () => {
+    loaded();
+    platform("MacIntel");
+    show();
+    expect(press({ key: "R", code: "KeyO", metaKey: true, shiftKey: true }).defaultPrevented).toBe(false);
+  });
+
   it("is Ctrl+Shift+O off a Mac, ⌘⇧O on one; never during an IME composition", async () => {
     loaded();
     platform("Win32");
