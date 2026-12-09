@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"hermelien/internal/hermes"
 	"hermelien/internal/hermes/fakegw"
@@ -505,4 +506,153 @@ func requestsIn(t *testing.T, rec, method string) []string {
 		}
 	}
 	return out
+}
+
+// pacedRecording writes a recording from (dir, t_ms, frame) triples, all on
+// conn 1. With Server.Speed 1 the fake waits out the recorded gap between
+// a request and the frames after it.
+func pacedRecording(t *testing.T, triples ...any) string {
+	t.Helper()
+	var b strings.Builder
+	for i := 0; i+2 < len(triples); i += 3 {
+		fmt.Fprintf(&b, `{"dir":%q,"t_ms":%d,"conn":1,"frame":%s}`+"\n", triples[i], triples[i+1], triples[i+2])
+	}
+	p := t.TempDir() + "/paced.jsonl"
+	if err := os.WriteFile(p, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// pacedHandshake opens the Bot Chat bc1 at once, then steps follow.
+func pacedHandshake(t *testing.T, steps ...any) string {
+	t.Helper()
+	return pacedRecording(t, append([]any{
+		"in", 0, `{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{}}}`,
+		"out", 0, call(1, "client.capabilities"), "in", 0, reply(1, `{}`),
+		"out", 0, call(2, "session.list"), "in", 0, reply(2, `{"sessions":[{"id":"bc1","title":"Bot Chat"}]}`),
+		"out", 0, call(3, "session.resume"), "in", 0, reply(3, resumeOf(homeSID, "e1", 0, 1)),
+	}, steps...)...)
+}
+
+func noChatEvents(t *testing.T, es []hermes.Event, sid string) {
+	t.Helper()
+	for _, e := range es {
+		if e.SessionID == sid {
+			t.Errorf("%s event after CloseChat: %s %+v", sid, kind(e), e.Body)
+		}
+	}
+}
+
+func detaches(t *testing.T, s *fakegw.Server, sid string) int {
+	t.Helper()
+	n := 0
+	for _, f := range requests(s, "session.detach") {
+		if paramsOf(t, f)["session_id"] == sid {
+			n++
+		}
+	}
+	return n
+}
+
+// An OpenChat whose caller gave up mid-resume still opens; a CloseChat
+// then closes it: nothing of the chat is emitted, and it is detached once.
+func TestCloseChatRacingCancelledOpen(t *testing.T) {
+	s := fakegw.New(pacedHandshake(t,
+		"out", 1000, call(4, "session.resume"),
+		"in", 1400, reply(4, resumeOf("s2", "e2", 0, 3)),
+		"in", 1400, chatEvent("s2", "e2", 1, "message.delta", `{"text":"late"}`),
+		"in", 1400, homeDone(1),
+	), chatAnswers(t))
+	s.Speed = 1
+	t.Cleanup(s.Close)
+	a, ctx := startAgent(t, s)
+
+	octx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	if err := a.OpenChat(octx, "s2"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("OpenChat = %v, want its deadline (the resume takes 400ms)", err)
+	}
+	if err := a.CloseChat(ctx, "s2"); err != nil {
+		t.Fatal(err)
+	}
+	got := collect(t, ctx, a, homeDoneSeen)
+	noChatEvents(t, got, "s2")
+	if got := a.OpenChats(); len(got) != 0 {
+		t.Errorf("OpenChats = %v, want none", got)
+	}
+	if n := detaches(t, s, "s2"); n != 1 {
+		t.Errorf("s2 detached %d times, want 1", n)
+	}
+}
+
+// A CloseChat while a gap fill pages events.since: the page's events and
+// open requests are not delivered, nor is the live event that started it.
+func TestCloseChatDuringGapFill(t *testing.T) {
+	page := `{"epoch":"e2","latest_seq":5,"events":[` +
+		`{"type":"message.delta","session_id":"s2","seq":2,"replay_epoch":"e2","payload":{"text":"two"}},` +
+		`{"type":"message.delta","session_id":"s2","seq":3,"replay_epoch":"e2","payload":{"text":"three"}}],` +
+		`"open_requests":[{"id":"srq-gap000000001","method":"clarify","params":{"session_id":"s2","questions":[{"qid":"q1","question":"Which?","choices":["a"]}]}}]}`
+	s := fakegw.New(pacedHandshake(t,
+		"out", 0, call(4, "session.resume"),
+		"in", 0, reply(4, resumeOf("s2", "e2", 0, 3)),
+		"in", 0, chatEvent("s2", "e2", 1, "message.delta", `{"text":"one"}`),
+		"in", 0, chatEvent("s2", "e2", 5, "message.delta", `{"text":"five"}`),
+		"out", 1000, call(5, "session.events.since"),
+		"in", 1400, reply(5, page),
+		"in", 1400, homeDone(1),
+	), chatAnswers(t))
+	s.Speed = 1
+	t.Cleanup(s.Close)
+	a, ctx := startAgent(t, s)
+	open(t, ctx, a, "s2")
+	collect(t, ctx, a, func(e hermes.Event) bool { return e.SessionID == "s2" && is[hermes.MessageDelta](e) })
+	for len(requests(s, "session.events.since")) == 0 {
+		if ctx.Err() != nil {
+			t.Fatal("no gap fill")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := a.CloseChat(ctx, "s2"); err != nil {
+		t.Fatal(err)
+	}
+	got := collect(t, ctx, a, homeDoneSeen)
+	noChatEvents(t, got, "s2")
+	if n := detaches(t, s, "s2"); n != 1 {
+		t.Errorf("s2 detached %d times, want 1", n)
+	}
+}
+
+// An open chat whose resume stalls on a reconnect neither fails nor holds
+// up the Bot Chat: it is closed as unreachable after its own timeout.
+func TestSlowOpenChatOnReconnect(t *testing.T) {
+	second := pacedRecording(t,
+		"in", 0, `{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{}}}`,
+		"out", 0, call(1, "client.capabilities"), "in", 0, reply(1, `{}`),
+		"out", 0, call(2, "session.list"), "in", 0, reply(2, `{"sessions":[{"id":"bc1","title":"Bot Chat"}]}`),
+		"out", 0, call(3, "session.events.since"), "in", 0, reply(3, `{"events":[],"epoch":"e1","latest_seq":1}`),
+		"out", 0, call(4, "session.resume"), "in", 0, reply(4, resumeOf(homeSID, "e1", 1, 1)),
+		"out", 0, call(5, "session.events.since"), "in", 0, reply(5, `{"events":[],"epoch":"e2","latest_seq":2}`),
+		"out", 0, call(6, "session.resume"), "in", 2000, reply(6, resumeOf("s2", "e2", 2, 4)),
+	)
+	s := fakegw.New(firstConn(t), second, chatAnswers(t))
+	t.Cleanup(s.Close)
+	a, ctx := startAgentWith(t, s, func(a *hermes.Agent) { a.SetOpenTimeout(200 * time.Millisecond) })
+	open(t, ctx, a, "s2")
+	collect(t, ctx, a, func(e hermes.Event) bool { return e.SessionID == "s2" && is[hermes.MessageComplete](e) })
+	s.Speed = 1 // paces the second connection only
+	s.DropConnections()
+	got := collect(t, ctx, a, func(e hermes.Event) bool { return is[hermes.ChatClosed](e) })
+	if e := got[len(got)-1]; e.SessionID != "s2" || e.Body != (hermes.ChatClosed{Reason: "unreachable"}) {
+		t.Errorf("closed = %+v, want s2 unreachable", e)
+	}
+	if !slices.ContainsFunc(got, func(e hermes.Event) bool { return e.SessionID == "" && is[hermes.ResumeSnapshot](e) }) {
+		t.Error("the Bot Chat was not resumed")
+	}
+	if n := len(requests(s, "client.capabilities")) - 1; n != 1 {
+		t.Errorf("%d reconnects, want 1: the slow chat failed the Bot Chat's setup", n)
+	}
+	if got := a.OpenChats(); len(got) != 0 {
+		t.Errorf("OpenChats = %v, want none", got)
+	}
 }

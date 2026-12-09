@@ -34,8 +34,17 @@ func fakeDialer(s *fakegw.Server) func(context.Context, hermes.AttachMode) (*her
 // Bot Chat is ready.
 func startAgent(t *testing.T, s *fakegw.Server) (*hermes.Agent, context.Context) {
 	t.Helper()
+	return startAgentWith(t, s, nil)
+}
+
+// startAgentWith is startAgent with prep run on the agent before it starts.
+func startAgentWith(t *testing.T, s *fakegw.Server, prep func(*hermes.Agent)) (*hermes.Agent, context.Context) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	a := hermes.NewAgent("default", fakeDialer(s))
+	if prep != nil {
+		prep(a)
+	}
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
 	t.Cleanup(func() {

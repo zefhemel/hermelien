@@ -1,6 +1,9 @@
 package hermes
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // PendingServerRequests reports how many server→client requests wait in the
 // current connection's inbound queue (-1 while disconnected).
@@ -31,3 +34,7 @@ func (a *Agent) RoundTrip(ctx context.Context) error {
 	}
 	return c.Call(ctx, "gateway.ping", nil, nil)
 }
+
+// SetOpenTimeout sets how long an open chat's catch-up and resume may take
+// (call before Run).
+func (a *Agent) SetOpenTimeout(d time.Duration) { a.link.openTimeout = d }

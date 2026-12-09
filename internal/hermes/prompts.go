@@ -356,5 +356,5 @@ func (a *Agent) serverRequest(ctx context.Context, f Frame) {
 		return
 	}
 	ch.asked.remember(p)
-	a.emit(ctx, Event{AgentID: a.id, SessionID: ch.sid, Body: PromptOpened{Prompt: p}})
+	a.emitFor(ch, Event{AgentID: a.id, SessionID: ch.sid, Body: PromptOpened{Prompt: p}})
 }

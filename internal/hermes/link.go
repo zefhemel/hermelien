@@ -20,6 +20,7 @@ type link struct {
 	recoverPerMinute       int
 	pingEvery, pingTimeout time.Duration
 	setupTimeout           time.Duration
+	openTimeout            time.Duration // one open chat's catch-up and resume
 
 	ready     chan struct{}
 	readyOnce sync.Once
@@ -43,6 +44,7 @@ func newLink(dial DialFunc, log *slog.Logger) *link {
 		pingEvery:        15 * time.Second,
 		pingTimeout:      45 * time.Second,
 		setupTimeout:     30 * time.Second,
+		openTimeout:      30 * time.Second,
 		ready:            make(chan struct{}),
 		open:             map[string]*openChat{},
 		held:             newBoundedMap[string, *openChat](heldChats),

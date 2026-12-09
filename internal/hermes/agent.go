@@ -97,8 +97,10 @@ type Agent struct {
 	events chan Event
 
 	link   *link
-	home   *openChat     // the Bot Chat (sid ""); its pos only touched by the Run goroutine
-	opens  chan chatOpen // OpenChat's requests, served by stream
+	home   *openChat       // the Bot Chat (sid ""); its pos only touched by the Run goroutine
+	opens  chan chatOpen   // OpenChat's requests, served by stream
+	closes chan chatClose  // CloseChat's detaches, served by stream
+	stop   <-chan struct{} // Run's ctx.Done(); set before anything emits
 	pager  transcriptPager
 	titles *titleCache
 }
@@ -114,6 +116,7 @@ func NewAgent(id string, dial func(ctx context.Context, mode AttachMode) (*Conn,
 		link:   newLink(dial, log),
 		home:   newOpenChat(""),
 		opens:  make(chan chatOpen),
+		closes: make(chan chatClose),
 		pager:  newTranscriptPager(),
 		titles: newTitleCache(),
 	}
@@ -139,13 +142,17 @@ func (a *Agent) BotChatID() string { return a.link.botChatID() }
 // most 3 times per minute and plain discovery otherwise.
 func (a *Agent) Run(ctx context.Context) error {
 	defer close(a.events)
+	a.stop = ctx.Done()
 	return a.link.run(ctx, a.setup, a.stream)
 }
 
-// stream reads c until it ends, delivering the events of the Bot Chat and
-// the open chats, and serves OpenChat's requests (so every chat's position
-// is only touched here and in setup).
+// stream first resumes the open chats on c (the Bot Chat is ready by
+// then), then reads c until it ends, delivering the events of the Bot Chat
+// and the open chats, and serves OpenChat's and CloseChat's requests (so
+// every chat's position and subscription is only touched here and in
+// setup).
 func (a *Agent) stream(ctx context.Context, c *Conn) {
+	a.reopenChats(ctx, c)
 	in := c.Inbound()
 	for {
 		select {
@@ -156,6 +163,8 @@ func (a *Agent) stream(ctx context.Context, c *Conn) {
 			a.frame(ctx, c, f)
 		case req := <-a.opens:
 			req.done <- a.openOn(ctx, c, req.sid)
+		case req := <-a.closes:
+			req.done <- a.closeOn(ctx, c, req.ch)
 		}
 	}
 }
@@ -175,7 +184,7 @@ func (a *Agent) frame(ctx context.Context, c *Conn, f Frame) {
 		return
 	}
 	if ev.Type == "sessions.changed" {
-		a.emit(ctx, Event{AgentID: a.id, Body: SessionsChanged{}})
+		a.emit(Event{AgentID: a.id, Body: SessionsChanged{}})
 		return
 	}
 	ch := a.chat(ev.SessionID)
@@ -196,9 +205,9 @@ func (a *Agent) frame(ctx context.Context, c *Conn, f Frame) {
 // agentClient is how the Agent announces itself.
 var agentClient = ClientInfo{Name: "hermelien", Version: "0.1.0", Kind: "webapp", ServerRequests: true}
 
-// setup opens (resumes) the Bot Chat on c (OpenSession), then each open
-// chat (a chat that fails is closed, never failing the Bot Chat). On a
-// reconnect each first replays what was missed: the authority treats
+// setup opens (resumes) the Bot Chat on c (OpenSession); the open chats are
+// resumed once it is ready (stream), so they never fail or delay it. On a
+// reconnect it first replays what was missed: the authority treats
 // events.since followed by resume as a reconnect.
 func (a *Agent) setup(ctx context.Context, c *Conn) error {
 	s, snap, err := OpenSession(ctx, c, agentClient, BeforeResume(func(ctx context.Context, s *Session) error {
@@ -214,10 +223,7 @@ func (a *Agent) setup(ctx context.Context, c *Conn) error {
 	if s.CapabilitiesRefused != nil {
 		a.log.Warn("hermes client.capabilities refused", "err", s.CapabilitiesRefused)
 	}
-	if err := a.resumed(ctx, a.home, s, snap); err != nil {
-		return err
-	}
-	return a.reopenChats(ctx, c)
+	return a.resumed(ctx, a.home, s, snap)
 }
 
 // catchUp replays what ch missed before it is resumed on s (nothing before
@@ -258,7 +264,7 @@ func (a *Agent) resumed(ctx context.Context, ch *openChat, s *Session, snap Resu
 	}
 	a.link.noteResume(ch, s.Revision, len(snap.Pending) > 0)
 	snap.Gap = ch.pos.takeGap()
-	a.emit(ctx, Event{AgentID: a.id, SessionID: ch.sid, Generation: s.Generation, Body: snap})
+	a.emitFor(ch, Event{AgentID: a.id, SessionID: ch.sid, Generation: s.Generation, Body: snap})
 	return nil
 }
 
@@ -289,7 +295,7 @@ func (a *Agent) replay(ctx context.Context, ch *openChat, s *Session, gapFill bo
 				}
 				if p, ok := promptFromRequest(or.ID, or.Method, or.Params); ok {
 					ch.asked.remember(p)
-					a.emit(ctx, Event{AgentID: a.id, SessionID: ch.sid, Body: PromptOpened{Prompt: p}})
+					a.emitFor(ch, Event{AgentID: a.id, SessionID: ch.sid, Body: PromptOpened{Prompt: p}})
 				}
 			}
 			gapFill = false // once per gap
@@ -305,35 +311,52 @@ func (a *Agent) replay(ctx context.Context, ch *openChat, s *Session, gapFill bo
 // epoch means "take the position from the next resume".
 func (a *Agent) resync(ctx context.Context, ch *openChat, epoch string, seq int64) {
 	ch.pos.reset(epoch, seq)
-	a.emit(ctx, Event{AgentID: a.id, SessionID: ch.sid, Body: Resync{}})
+	a.emitFor(ch, Event{AgentID: a.id, SessionID: ch.sid, Body: Resync{}})
 }
 
-// deliver emits ev as ch's unless it was already delivered. It reports
+// deliver emits ev as ch's unless it was already delivered or ch was
+// closed meanwhile (a gap fill's page can outlive CloseChat). It reports
 // whether it emitted.
 func (a *Agent) deliver(ctx context.Context, ch *openChat, ev sessionEvent) bool {
-	if ev.Type == "" || (ev.SessionID != "" && ev.SessionID != a.sessionOf(ch)) {
+	if ev.Type == "" || (ev.SessionID != "" && ev.SessionID != a.sessionOf(ch)) || !a.isLive(ch) {
 		return false
 	}
 	e := decodeEvent(ev)
 	ch.asked.note(ev.Type, e)
 	deliver, resync := ch.pos.observe(ev)
 	if resync {
-		a.emit(ctx, Event{AgentID: a.id, SessionID: ch.sid, Body: Resync{}})
+		a.emitFor(ch, Event{AgentID: a.id, SessionID: ch.sid, Body: Resync{}})
 	}
 	if !deliver {
 		return false
 	}
 	a.link.noteEvent(ch, ev, e.Body)
 	e.AgentID, e.SessionID, e.Cursor = a.id, ch.sid, ch.pos.position(ev)
-	a.emit(ctx, e)
+	a.emit(e)
 	return true
 }
 
-func (a *Agent) emit(ctx context.Context, e Event) {
+// emit delivers e, waiting for the consumer until Run ends (not until a
+// call's deadline: an open chat's resume timeout must not lose its events).
+// Only the Run goroutine emits.
+func (a *Agent) emit(e Event) {
 	select {
 	case a.events <- e:
-	case <-ctx.Done():
+	case <-a.stop:
 	}
+}
+
+// emitFor emits e of chat ch unless ch is an open chat that was closed.
+func (a *Agent) emitFor(ch *openChat, e Event) {
+	if a.isLive(ch) {
+		a.emit(e)
+	}
+}
+
+// isLive reports whether ch's events are wanted: the Bot Chat's always,
+// an open chat's while it is open.
+func (a *Agent) isLive(ch *openChat) bool {
+	return ch == a.home || a.link.isOpen(ch)
 }
 
 // noResult discards a call's result, whatever its shape.
