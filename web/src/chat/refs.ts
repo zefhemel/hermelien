@@ -9,7 +9,9 @@
 // marked extension never runs in code spans or fences, and user text
 // (RefText.tsx) treats backtick spans and fences as code too.
 
+import { computed } from "@preact/signals";
 import { Marked, type TokenizerAndRendererExtension, type Tokens } from "marked";
+import { agents } from "../store/chat";
 import { escapeHTML, markdownOptions, safeURL } from "./markdown";
 import { requestSessionTitle, sessionTitles, titleKey } from "./sessionTitles";
 
@@ -95,14 +97,35 @@ export function sessionTitle(agentId: string, r: Ref): string | undefined {
   return t;
 }
 
-/** A chip as HTML: a link for a safe @url, else a span with the full value as its title. */
+/** The agents this server serves, as one string: it changes only when one comes or goes, not with their statuses. */
+const served = computed(() => [...agents.value.keys()].join("\n"));
+
+/**
+ * The chat an @session ref in agentId's chat names, [agent, session], when its
+ * profile is served (a bare id is agentId's); else null. A chip with one is a
+ * button opening it (chipClicks.ts).
+ */
+export function refChat(r: Ref, agentId: string): [string, string] | null {
+  if (r.kind !== "session") return null;
+  const i = r.value.indexOf("/");
+  const a = i < 0 ? agentId : r.value.slice(0, i);
+  const id = r.value.slice(i + 1);
+  return id && agents.peek().has(a) ? [a, id] : null;
+}
+
+/** A chip as HTML: a link for a safe @url, a button for a served chat, else a span with the full value as its title. */
 export function chipHTML(r: Ref, agentId: string): string {
   const label = `<span class="ref-label">${escapeHTML(refLabel(r, sessionTitle(agentId, r)))}</span>`;
   const url = r.kind === "url" ? safeURL(r.value) : null;
   if (url) {
     return `<a class="ref-chip ref-url" href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
   }
-  return `<span class="ref-chip ref-${r.kind}" title="${escapeHTML(r.value)}">${label}</span>`;
+  const title = `title="${escapeHTML(r.value)}"`;
+  const chat = refChat(r, agentId);
+  if (chat) {
+    return `<button type="button" class="ref-chip ref-session" ${title} data-agent="${escapeHTML(chat[0])}" data-session="${escapeHTML(chat[1])}">${label}</button>`;
+  }
+  return `<span class="ref-chip ref-${r.kind}" ${title}>${label}</span>`;
 }
 
 interface RefToken extends Tokens.Generic {
@@ -149,6 +172,8 @@ interface Renderer {
   cache: Map<string, { html: string; refs: string[] }>;
   /** The titles the cache was rendered with. */
   seen: Map<string, string>;
+  /** The served agents it was rendered with. */
+  served: string;
 }
 
 const renderers = new Map<string, Renderer>();
@@ -158,13 +183,15 @@ const renderers = new Map<string, Renderer>();
  * function until a session title one of its texts showed arrives; then only
  * those texts render again. It reads sessionTitles, so a component calling it
  * re-renders on any title, but re-parses nothing unless the function changed.
+ * An agent served or no longer served starts it over (its chips change).
  */
 export function richRenderer(agentId: string): (md: string) => string {
   const titles = sessionTitles.value;
+  const now = served.value;
   let r = renderers.get(agentId);
-  if (!r) {
+  if (!r || r.served !== now) {
     const cache: Renderer["cache"] = new Map();
-    r = { fn: cachedRender(agentId, cache), cache, seen: titles };
+    r = { fn: cachedRender(agentId, cache), cache, seen: titles, served: now };
     renderers.set(agentId, r);
   } else if (r.seen !== titles) {
     const seen = r.seen;

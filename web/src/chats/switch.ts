@@ -19,6 +19,7 @@ import type { ChatClosedReason } from "../protocol";
 import { chatsFrame, currentAgent, mergeMessages, visibleChat } from "../store/chat";
 import { cache } from "../store/db";
 import { readMeta, writeMeta } from "./cache";
+import { homeOf } from "./info";
 import { loadChat } from "./load";
 import { toast } from "./toast";
 import { markViewed } from "./viewed";
@@ -35,6 +36,15 @@ export function switchChat(agentId: string, sessionId: string): void {
     if (!drafts.has(chat)) drafts.set(chat, d ?? "");
     show(agentId, sessionId);
   });
+}
+
+/**
+ * Opens the chat an @session chip names (chat/chipClicks.ts): the agent's
+ * Bot Chat when the chip names it by its own session id.
+ */
+export async function openRef(agentId: string, sessionId: string): Promise<void> {
+  const home = await homeOf(agentId);
+  switchChat(agentId, sessionId === home ? "" : sessionId);
 }
 
 // Reads signals with peek() only: it runs inside watchClosed's effect too.

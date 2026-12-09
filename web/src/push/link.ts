@@ -1,12 +1,18 @@
-// Deep links from notifications: /?agent=<id>&open=<promptId|taskId>. The
-// query is stripped at once; the chat jumps to the card when it is in the
-// store, waiting a while for sync. A gone card just leaves the chat open.
+// Deep links from notifications and Copy link: /?agent=<id>, with
+// &session=<sid> for a chat other than the Bot Chat and &open=<promptId|taskId>
+// for a card. The query is stripped at once. The link's chat is shown
+// (through the chats chunk) unless it already is; then the chat jumps to the
+// card when it is in the store, waiting a while for sync. A gone card just
+// leaves the chat open.
 
 import { effect, untracked } from "@preact/signals";
-import { jumpRequest, prompts, tasks } from "../store/chat";
+import { chatsModule, loadChats } from "../chat/lazyChats";
+import { chatKey } from "../model";
+import { currentAgent, currentChatKey, jumpRequest, prompts, tasks } from "../store/chat";
 
 export interface AppLink {
   agentId: string;
+  session?: string;
   open?: string;
 }
 
@@ -21,8 +27,12 @@ export function parseLink(url: string, origin: string): AppLink | null {
   if (u.origin !== origin) return null;
   const agentId = u.searchParams.get("agent");
   if (!agentId) return null;
+  const link: AppLink = { agentId };
+  const session = u.searchParams.get("session");
+  if (session) link.session = session;
   const open = u.searchParams.get("open");
-  return open ? { agentId, open } : { agentId };
+  if (open) link.open = open;
+  return link;
 }
 
 // requestJump (store/chat.ts), spelled out: calling it from this chunk too
@@ -31,8 +41,10 @@ const jump = (id: string) => {
   jumpRequest.value = { id, n: (jumpRequest.value?.n ?? 0) + 1 };
 };
 
-const has = (link: AppLink, id: string) =>
-  prompts(link.agentId).value.some((p) => p.id === id) || tasks(link.agentId).value.some((t) => t.id === id);
+const has = (link: AppLink, id: string) => {
+  const chat = chatKey(link.agentId, link.session);
+  return prompts(chat).value.some((p) => p.id === id) || tasks(chat).value.some((t) => t.id === id);
+};
 
 /**
  * Jumps to the link's card: at once when it is in the store, else when it
@@ -66,6 +78,10 @@ function open(url: string): void {
   const link = parseLink(url, location.origin);
   if (!link) return;
   following();
+  if (chatKey(link.agentId, link.session) !== untracked(() => currentChatKey(currentAgent.value))) {
+    const { agentId, session = "" } = link;
+    void loadChats().then(() => chatsModule.peek()?.switchChat(agentId, session));
+  }
   following = followLink(link);
 }
 

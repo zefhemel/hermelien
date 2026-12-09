@@ -3,7 +3,7 @@ import { render } from "preact";
 import { AVATAR_CACHE } from "./avatarCache";
 import { ChatView, type ChatViewProps } from "./chat/ChatView";
 import { loadCards } from "./chat/lazyCards";
-import { menuAtLaunch } from "./chat/lazyChats";
+import { loadChats, menuAtLaunch } from "./chat/lazyChats";
 import { ConnectionContext } from "./chat/ConnectionContext";
 import { draftSaver, drafts } from "./chat/drafts";
 import { freshIds } from "./chat/fresh";
@@ -162,8 +162,10 @@ async function boot(): Promise<void> {
     </ConnectionContext.Provider>,
     root,
   );
-  // Opened from a notification on a card: the cards chunk is needed at once.
-  if (/[?&]open=/.test(location.search)) void loadCards();
+  // Opened from a link (push/link.ts, in the cards chunk) to a card or a
+  // chat: the cards chunk is needed at once, and for a chat the chats chunk.
+  if (/[?&](open|session)=/.test(location.search)) void loadCards();
+  if (/[?&]session=/.test(location.search)) void loadChats();
 
   if (db) {
     const cache = db;

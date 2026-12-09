@@ -140,6 +140,16 @@ describe("onNotificationClick", () => {
     expect(hidden.posted).toEqual([]);
   });
 
+  it("opens or posts a chat's link unchanged", async () => {
+    const chat = "/?agent=a&session=s2";
+    const { sw, opened } = fakeSw([]);
+    await onNotificationClick({ data: { url: chat }, close: () => {} }, sw);
+    expect(opened).toEqual([chat]);
+    const w = fakeWindow();
+    await onNotificationClick({ data: { url: ORIGIN + chat }, close: () => {} }, fakeSw([w]).sw);
+    expect(w.posted).toEqual([{ type: "OPEN_LINK", url: chat }]);
+  });
+
   it("opens a window when none is open", async () => {
     const { sw, opened } = fakeSw([]);
     await onNotificationClick({ data: { url: LINK }, close: () => {} }, sw);

@@ -34,6 +34,10 @@ describe("parseLink", () => {
     expect(parseLink("https://h/?agent=default&x=1", "https://h")).toEqual({ agentId: "default" });
   });
 
+  it("reads a chat's session", () => {
+    expect(parseLink("https://h/?agent=a&session=s2", "https://h")).toEqual({ agentId: "a", session: "s2" });
+  });
+
   it("needs an agent", () => {
     expect(parseLink("https://h/?open=p%3A1", "https://h")).toBeNull();
   });

@@ -23,6 +23,10 @@ export { renderRich, richRenderer } from "./refs";
 export { RefText } from "./RefText";
 export { ComposerTop } from "./ComposerTop";
 
+// Taps on @session chips open their chat.
+import { installChipClicks } from "./chipClicks";
+installChipClicks();
+
 // Push (src/push): follows notification links and keeps this device's
 // subscription current once loaded.
 import "../push";

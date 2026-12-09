@@ -1,11 +1,13 @@
 // User text as typed, with refs as chips (refs.ts). Backtick spans and fenced
-// blocks are code: shown as typed in a <code>, never with chips. Part of the
-// cards chunk (cards.ts).
+// blocks are code: shown as typed in a <code>, never with chips. A chip naming
+// a served chat is a button, opened by chipClicks.ts. Part of the cards chunk
+// (cards.ts).
 
 import type { JSX } from "preact";
 import { safeURL } from "./markdown";
-import { findRefs, refLabel, sessionTitle, type Ref } from "./refs";
+import { findRefs, refChat, refLabel, sessionTitle, type Ref } from "./refs";
 import { sessionTitles } from "./sessionTitles";
+import { agents } from "../store/chat";
 
 /** Fenced blocks (``` or ~~~ to a matching line, or the end) and backtick spans. */
 const CODE = /^ {0,3}(`{3,}|~{3,})[^\n`]*(?:\n[\s\S]*?(?:\n {0,3}\1[`~]*[ \t]*(?=\n|$)|(?![\s\S]))|(?![\s\S]))|(`+)[\s\S]*?[^`]\2(?!`)/gm;
@@ -13,10 +15,15 @@ const CODE = /^ {0,3}(`{3,}|~{3,})[^\n`]*(?:\n[\s\S]*?(?:\n {0,3}\1[`~]*[ \t]*(?
 function Chip({ r, agentId }: { r: Ref; agentId: string }) {
   const label = <span class="ref-label">{refLabel(r, sessionTitle(agentId, r))}</span>;
   const url = r.kind === "url" ? safeURL(r.value) : null;
+  const chat = refChat(r, agentId);
   return url ? (
     <a class="ref-chip ref-url" href={url} target="_blank" rel="noopener noreferrer">
       {label}
     </a>
+  ) : chat ? (
+    <button type="button" class="ref-chip ref-session" title={r.value} data-agent={chat[0]} data-session={chat[1]}>
+      {label}
+    </button>
   ) : (
     <span class={`ref-chip ref-${r.kind}`} title={r.value}>
       {label}
@@ -26,6 +33,7 @@ function Chip({ r, agentId }: { r: Ref; agentId: string }) {
 
 export function RefText({ text, agentId }: { text: string; agentId: string }): JSX.Element {
   void sessionTitles.value; // a title arriving re-renders the chips
+  void agents.value; // and an agent served or gone
   const code: [number, number][] = [];
   CODE.lastIndex = 0;
   for (let m; (m = CODE.exec(text)); ) code.push([m.index, m.index + m[0].length]);

@@ -33,7 +33,8 @@ import { ChatComposer } from "./ChatBanner";
 import { resetLists } from "./ChatsSection";
 import { chatTitle, resetInfo } from "./info";
 import { NavMenu } from "./NavMenu";
-import { switchChat, watchClosed } from "./switch";
+import { installLinks } from "../push/link";
+import { openRef, switchChat, watchClosed } from "./switch";
 import { agent, freshCache, stubMedia, stubObserver, summary } from "./testSetup";
 import { resetViewed } from "./viewed";
 
@@ -44,6 +45,7 @@ vi.mock("./chats", async () => ({
   switchChat: (await import("./switch")).switchChat,
   ChatComposer: (await import("./ChatBanner")).ChatComposer,
   chatTitle: (await import("./info")).chatTitle,
+  openRef: (await import("./switch")).openRef,
 }));
 
 const updateApi = {
@@ -133,7 +135,7 @@ beforeEach(async () => {
   menuOpen.value = false;
   connection.value = "online";
   replaceAgents([agent("a", "Hermie"), agent("b", "Ops")]);
-  chatsModule.value = { NavMenu, switchChat, ChatComposer, chatTitle } as never;
+  chatsModule.value = { NavMenu, switchChat, ChatComposer, chatTitle, openRef } as never;
   unwatch = watchClosed();
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -450,5 +452,64 @@ describe("messages in memory", () => {
     act(() => upsert(msg("x", 1, { sessionId: "s2" })));
     expect(messages.value.get("a")).toBeUndefined();
     expect(ids()).toEqual([]);
+  });
+});
+
+describe("chips and links", () => {
+  const chip = async (sessionId: string) => {
+    await vi.waitFor(() => expect(host.querySelector(`button.ref-chip[data-session="${sessionId}"]`)).not.toBeNull(), { timeout: 5000 });
+    return host.querySelector<HTMLButtonElement>(`button.ref-chip[data-session="${sessionId}"]`)!;
+  };
+  const tap = async (b: HTMLButtonElement) => {
+    act(() => b.click());
+    await flush();
+    await flush();
+  };
+
+  it("a chip opens its chat; another profile's switches agent; the Bot Chat's goes home", async () => {
+    upsert(msg("m1", 1, { role: "user", text: "see @session:s2 and @session:b/s9" }));
+    history["a/s2"] = [msg("h1", 1, { sessionId: "s2", text: "Back in **@session:a/home-a**." })];
+    show();
+    await tap(await chip("s2"));
+    expect(currentAgent.value).toBe("a");
+    expect(visibleChat.value.get("a")).toBe("s2");
+    expect(bannerEl()?.textContent).toContain("Trip planning for April");
+
+    // The Bot Chat named by its own id: home, not a chat of its own.
+    await tap(await chip("home-a"));
+    expect(visibleChat.value.get("a")).toBeUndefined();
+    expect(bannerEl()).toBeNull();
+
+    await tap(await chip("s9"));
+    expect(currentAgent.value).toBe("b");
+    expect(visibleChat.value.get("b")).toBe("s9");
+    expect(bannerEl()?.textContent).toContain("Deploy notes");
+  });
+
+  it("a deep link opens its chat and leaves a clean URL; a notification's link too", async () => {
+    const sw = new EventTarget();
+    vi.stubGlobal("navigator", { ...navigator, serviceWorker: sw, onLine: true });
+    show();
+    expect(bannerEl()).toBeNull();
+    window.history.replaceState(null, "", "/?agent=a&session=s2");
+    installLinks();
+    expect(location.search).toBe("");
+    await flush();
+    await flush();
+    expect(visibleChat.value.get("a")).toBe("s2");
+    expect(bannerEl()?.textContent).toContain("Trip planning for April");
+
+    act(() => void sw.dispatchEvent(new MessageEvent("message", { data: { type: "OPEN_LINK", url: "/?agent=b&session=s9" } })));
+    await flush();
+    await flush();
+    expect(currentAgent.value).toBe("b");
+    expect(visibleChat.value.get("b")).toBe("s9");
+
+    // A Bot Chat link (no session) goes home.
+    act(() => void sw.dispatchEvent(new MessageEvent("message", { data: { type: "OPEN_LINK", url: "/?agent=a" } })));
+    await flush();
+    await flush();
+    expect(currentAgent.value).toBe("a");
+    expect(visibleChat.value.get("a")).toBeUndefined();
   });
 });

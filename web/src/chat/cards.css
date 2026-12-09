@@ -392,7 +392,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-a.ref-chip {
+/* A chip naming a served chat opens it (src/chat/chipClicks.ts). */
+button.ref-chip {
+  font-family: inherit;
+  font-weight: inherit;
+  cursor: pointer;
+}
+a.ref-chip,
+button.ref-chip {
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
   text-underline-offset: 2px;

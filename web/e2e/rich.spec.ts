@@ -62,6 +62,8 @@ test.describe("ref chips", () => {
     const session = list.locator(".ref-chip.ref-session");
     await expect(session).toHaveText("Trip planning");
     await expect(session).not.toHaveAttribute("href");
+    // A served profile's chat: a button that opens it.
+    await expect(list.locator("button.ref-chip.ref-session")).toHaveAttribute("data-session", "x1");
     const file = list.locator(".ref-chip.ref-file");
     await expect(file).toHaveText("today.md");
     await expect(file).toHaveAttribute("title", "/home/u/notes/today.md");

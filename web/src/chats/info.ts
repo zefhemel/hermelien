@@ -14,11 +14,32 @@ export const chatInfo = signal<ReadonlyMap<string, SessionSummary>>(new Map());
 /** Agents whose first page was asked for here. */
 const asked = new Set<string>();
 
+/** Each agent's Bot Chat session id, from a page that listed it. */
+const homes = new Map<string, string>();
+
 /** Keeps the rows of a page of the agent's chats. */
 export function remember(agentId: string, rows: readonly SessionSummary[]): void {
   const next = new Map(chatInfo.peek());
-  for (const r of rows) if (!r.home) next.set(chatKey(agentId, r.id), r);
+  for (const r of rows) {
+    if (r.home) homes.set(agentId, r.id);
+    else next.set(chatKey(agentId, r.id), r);
+  }
   chatInfo.value = next;
+}
+
+/**
+ * The agent's Bot Chat session id: known from a page, else from its first
+ * page (the Bot Chat comes first), asked for now. Undefined when that fails.
+ */
+export async function homeOf(agentId: string): Promise<string | undefined> {
+  if (!homes.has(agentId)) {
+    try {
+      remember(agentId, (await listSessions(agentId)).sessions);
+    } catch {
+      // Offline or unreachable: not known.
+    }
+  }
+  return homes.get(agentId);
 }
 
 /** A chat's row, if known; else the agent's first page is asked for (once), and it may come. */
@@ -44,4 +65,5 @@ export function chatTitle(chat: string): string {
 export function resetInfo(): void {
   chatInfo.value = new Map();
   asked.clear();
+  homes.clear();
 }
