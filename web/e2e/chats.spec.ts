@@ -269,6 +269,39 @@ test.describe("menu on load", () => {
     await botChatShown(page);
   });
 
+  test("the title line arriving moves nothing in the list", async ({ page }) => {
+    // Hold the chats chunk back (it brings the title line) until the list is painted.
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    await page.route(/\/assets\/chats-[^/]*\.js$/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto("/");
+    await waitOnline(page);
+    const row = page.locator("main.list .list-content > [data-id]").last();
+    await expect(row).toBeVisible();
+    await expect(chatTitle(page)).toHaveCount(0);
+    await page.waitForTimeout(300);
+    const before = (await row.boundingBox())!.y;
+    // Every frame from here: where the row is.
+    await page.evaluate(() => {
+      const w = window as unknown as { ys: number[] };
+      w.ys = [];
+      const tick = () => {
+        const r = document.querySelectorAll("main.list .list-content > [data-id]");
+        w.ys.push(Math.round(r[r.length - 1].getBoundingClientRect().y));
+        if (w.ys.length < 60) requestAnimationFrame(tick);
+      };
+      tick();
+    });
+    release();
+    await expect(chatTitle(page)).toHaveText("Main chat");
+    await page.waitForFunction(() => (window as unknown as { ys: number[] }).ys.length >= 60);
+    const ys = await page.evaluate(() => (window as unknown as { ys: number[] }).ys);
+    expect(new Set(ys)).toEqual(new Set([Math.round(before)]));
+  });
+
   test("the title line's buttons are big enough to tap (≥ 24 px tall, ⋯ ≥ 32 px wide)", async ({ page }) => {
     await page.goto("/");
     await waitOnline(page);

@@ -387,8 +387,8 @@
 /* The chat's title line (src/chats/ChatTitle.tsx ChatTitle): a small
    line under the agent's name, the title cut short with an ellipsis and a
    chevron after it (it opens the menu, a switcher), "⋯" beside it. The
-   pills that sat under the name move down a line, and the list's top
-   clears it. */
+   pills that sat under the name move down a line (the list's top keeps
+   room for the line from the first paint: --header-h, chrome.css). */
 /* z-index: its ⋯ menu opens over the pills under the line, which come
    later in the header (the backdrop filter makes the line a stacking
    context of its own, so the menu can't rise above them by itself). */
@@ -472,9 +472,6 @@
 }
 .chat-line .chat-line-menu button:hover {
   background: color-mix(in srgb, var(--ink) 6%, transparent);
-}
-#app:has(> .header > .chat-line) {
-  --header-h: 108px;
 }
 .header:has(> .chat-line) :is(.status, .update-pill, .update-pop, .activity-pill) {
   margin-top: 22px;
