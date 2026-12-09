@@ -80,7 +80,7 @@ const pages: Record<string, SessionPage> = {
   b: { sessions: [summary({ id: "s9", title: "Deploy notes" })] },
 };
 
-/** History pages by chat key ("a/s2"), newest first page only. */
+/** History pages by chat key ("a/s2"), the newest page; older pages by chat key and the id they are before ("a/s2<m5"). */
 let history: Record<string, Message[]> = {};
 let calls: { method: string; path: string; params: URLSearchParams; body?: unknown }[] = [];
 let archiveStatus = 204;
@@ -99,7 +99,8 @@ function stubFetch(): void {
       if (u.pathname === "/api/history") {
         const sid = u.searchParams.get("sessionId");
         const key = sid ? `${u.searchParams.get("agentId")}/${sid}` : u.searchParams.get("agentId")!;
-        return json(history[key] ?? []);
+        const before = u.searchParams.get("before");
+        return json(history[before ? `${key}<${before}` : key] ?? []);
       }
       if (call.method === "POST" && archiveGate) await archiveGate;
       if (call.method === "POST") return archiveStatus === 204 ? new Response(null, { status: 204 }) : json({ error: "It's busy." }, archiveStatus);
@@ -209,6 +210,40 @@ describe("switching chats", () => {
     expect(ids()).toEqual(["h0", "c1", "h3", "live"]);
     expect(bannerEl()?.textContent).toContain("Trip planning for April");
     expect(field()?.placeholder).toBe("Reply in Trip planning for April");
+  });
+
+  // More than a page happened while the chat was closed: the newest page
+  // alone would leave a silent gap between it and the cache.
+  it("pages back from the newest page until it reaches the cache", async () => {
+    await applyEvents(db, [{ seq: 1, agentId: "a", type: "message.upserted", data: msg("c1", 2, { sessionId: "s2" }) } as never], 1);
+    const h = (id: string, sec: number) => msg(id, sec, { sessionId: "s2" });
+    history["a/s2"] = [h("m5", 5), h("m6", 6)];
+    history["a/s2<m5"] = [h("m3", 3), h("m4", 4)];
+    history["a/s2<m3"] = [h("h0", 0), h("m1", 1)];
+    show();
+    await go("a", "s2");
+    await flush();
+    expect(ids()).toEqual(["h0", "m1", "c1", "m3", "m4", "m5", "m6"]);
+    // Paged back no further than the cache (the list itself then pages
+    // back from its oldest row, h0, to fill the screen).
+    const befores = calls.filter((c) => c.path === "/api/history" && c.params.get("sessionId") === "s2").map((c) => c.params.get("before"));
+    expect(befores.filter((b) => b !== "h0")).toEqual(["", "m5", "m3"]);
+  });
+
+  it("drops the cached rows older than what it fetched when a few pages don't reach the cache", async () => {
+    await applyEvents(db, [{ seq: 1, agentId: "a", type: "message.upserted", data: msg("c1", 2, { sessionId: "s2" }) } as never], 1);
+    const h = (n: number) => msg(`m${n}`, n, { sessionId: "s2" });
+    history["a/s2"] = [h(100), h(101)];
+    for (let n = 100; n > 10; n -= 2) history[`a/s2<m${n}`] = [h(n - 2), h(n - 1)];
+    show();
+    await go("a", "s2");
+    await flush();
+    const got = ids();
+    expect(got).not.toContain("c1");
+    expect(got.length).toBeGreaterThan(2);
+    // What it shows runs without a gap from its oldest to the newest page.
+    const first = Number(got[0]!.slice(1));
+    expect(got).toEqual(Array.from({ length: 102 - first }, (_, i) => `m${first + i}`));
   });
 
   it("“‹ Bot Chat” goes home, and the banner goes", async () => {

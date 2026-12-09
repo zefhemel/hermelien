@@ -7,7 +7,11 @@
 // the chat shown starts from its own, loaded first. Then the chat's cached
 // messages, prompts and tasks come from IndexedDB, and for a chat other than
 // the Bot Chat its newest history page; live events take over from there.
-// Everything is merged by id, so whatever came first stays (load.ts).
+// Everything is merged by id, so whatever came first stays (load.ts). When
+// more than a page happened while the chat was closed, it pages back until
+// the pages reach the cache (GAP_PAGES at most); if they don't, the cached
+// rows older than what it fetched leave memory, so no silent gap is left
+// (scrolling up pages back from there).
 //
 // A chat the server closes (chatClosed) while it's shown goes home, with a
 // toast; so does a chat archived here.
@@ -16,7 +20,9 @@ import { effect } from "@preact/signals";
 import { drafts } from "../chat/drafts";
 import { chatKey } from "../model";
 import type { ChatClosedReason } from "../protocol";
-import { chatsFrame, currentAgent, mergeMessages, visibleChat } from "../store/chat";
+import type { Message } from "../protocol";
+import { chatsFrame, currentAgent, mergeMessages, messages, visibleChat } from "../store/chat";
+import { timeOf } from "../time";
 import { cache } from "../store/db";
 import { readMeta, writeMeta } from "./cache";
 import { homeOf, knownHome } from "./info";
@@ -74,7 +80,10 @@ function show(agentId: string, sessionId: string): void {
   void fill(to, !!sessionId);
 }
 
-/** Brings in a chat's cache and, for a chat other than the Bot Chat, its newest history page. */
+/** How many history pages a switch fetches at most to reach the chat's cache. */
+export const GAP_PAGES = 4;
+
+/** Brings in a chat's cache and, for a chat other than the Bot Chat, its newest history (see the top). */
 async function fill(chat: string, newest: boolean): Promise<void> {
   try {
     if (cache) await loadChat(cache, chat);
@@ -86,7 +95,28 @@ async function fill(chat: string, newest: boolean): Promise<void> {
     // Its own chunk, as for paging (chat/MessageList.tsx, which recovers
     // from a chunk gone after a deploy): kept out of the first screen's preloads.
     const { fetchHistory, PAGE } = await import("../sync/history");
-    mergeMessages(chat, await fetchHistory(chat, "", PAGE));
+    const cached = messages.peek().get(chat) ?? [];
+    const have = new Set(cached.map((m) => m.id));
+    let rows: Message[] = [];
+    for (let i = 0; ; i++) {
+      const page = await fetchHistory(chat, rows[0]?.id ?? "", PAGE);
+      if (page.length === 0) return;
+      const top = rows.at(-1) ?? page.at(-1)!;
+      rows = [...page, ...rows];
+      mergeMessages(chat, page);
+      // The newest cached row the fetched span should reach (rows after it
+      // came live meanwhile): reached when the oldest fetched is no newer,
+      // or a page has a row the cache has.
+      const reach = cached.findLast((m) => timeOf(m.createdAt) <= timeOf(top.createdAt));
+      if (!reach || timeOf(page[0].createdAt) <= timeOf(reach.createdAt) || page.some((m) => have.has(m.id))) return;
+      if (i + 1 === GAP_PAGES) {
+        const from = timeOf(rows[0].createdAt);
+        // Waiting messages (queued, steering) stay: the up next tray has them.
+        const kept = (messages.peek().get(chat) ?? []).filter((m) => timeOf(m.createdAt) >= from || m.state === "queued" || m.state === "steering");
+        messages.value = new Map(messages.peek()).set(chat, kept);
+        return;
+      }
+    }
   } catch {
     // Offline or unreachable: scrolling up asks again (sync/history.ts).
   }
