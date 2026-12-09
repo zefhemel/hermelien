@@ -431,6 +431,19 @@ describe("the title line's ⋯", () => {
     expect(writeText).toHaveBeenCalledWith(`${location.origin}/?agent=a`);
   });
 
+  it("never offers Archive for the Bot Chat shown by its own id; it reads Main chat", async () => {
+    show();
+    await go("a", "home-a");
+    expect(title()).toBe("Main chat");
+    act(() => button("More for this chat")!.click());
+    expect(button("Archive")).toBeUndefined();
+    expect(button("Copy link")).toBeDefined();
+  });
+
+  it("labels the Bot Chat Main chat elsewhere too (Activity)", () => {
+    expect(chatTitle("a")).toBe("Main chat");
+  });
+
   it("closes on Escape (back to ⋯) and on a tap outside, not on one inside", async () => {
     show();
     await go("a", "s2");

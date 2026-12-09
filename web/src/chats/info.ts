@@ -69,10 +69,13 @@ export function refreshInfo(agentId: string): void {
 /** Whether the chat's row says the server no longer holds it open. */
 export const knownClosed = (chat: string): boolean => chatInfo.value.get(chat)?.open === false;
 
-/** A chat's title for labels: "Bot Chat" for the Bot Chat, "Untitled" while none is known. */
+/** The Bot Chat's label in the menu, above the chat and in Activity (Hermelien's word; the session keeps its name). */
+export const MAIN_CHAT = "Main chat";
+
+/** A chat's title for labels: Main chat for the Bot Chat, "Untitled" while none is known. */
 export function chatTitle(chat: string): string {
   const [agentId, sessionId] = chat.split("/");
-  return sessionId ? infoOf(agentId, sessionId)?.title || "Untitled" : "Bot Chat";
+  return sessionId ? infoOf(agentId, sessionId)?.title || "Untitled" : MAIN_CHAT;
 }
 
 /** For tests. */

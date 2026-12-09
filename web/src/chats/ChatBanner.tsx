@@ -18,8 +18,8 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { Composer, type ComposerProps } from "../chat/Composer";
 import { connection, currentAgent, menuOpen, visibleChat } from "../store/chat";
 import { archiveSession } from "./api";
-import { failure, MAIN_CHAT, sourceWords, UNDO_MS } from "./ChatsSection";
-import { infoOf } from "./info";
+import { failure, sourceWords, UNDO_MS } from "./ChatsSection";
+import { infoOf, knownHome, MAIN_CHAT } from "./info";
 import { goHome, newChatFor, switchChat } from "./switch";
 import { toast } from "./toast";
 
@@ -58,7 +58,9 @@ export function ChatTitle() {
   }, [more]);
   const fresh = newChatFor.value === agentId;
   const info = sessionId ? infoOf(agentId, sessionId) : undefined;
-  const title = fresh ? "New chat" : !sessionId ? MAIN_CHAT : info ? info.title || "Untitled" : "…";
+  // The Bot Chat by its own id too (a chip or link before its home id was known).
+  const main = !sessionId || !!info?.home || sessionId === knownHome(agentId);
+  const title = fresh ? "New chat" : main ? MAIN_CHAT : info ? info.title || "Untitled" : "…";
   const online = connection.value === "online";
 
   const archive = async () => {
@@ -104,7 +106,7 @@ export function ChatTitle() {
       )}
       {more && !fresh && (
         <div class="chat-line-menu">
-          {sessionId && online && !info?.running && (
+          {!main && online && !info?.running && (
             <button type="button" onClick={() => void archive()}>
               Archive
             </button>

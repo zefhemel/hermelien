@@ -16,7 +16,7 @@ import type { SessionSummary } from "../protocol";
 import { chatsFrame, connection, visibleChat } from "../store/chat";
 import { timeOf } from "../time";
 import { archiveSession, listSessions } from "./api";
-import { remember } from "./info";
+import { MAIN_CHAT, remember } from "./info";
 import { goHome } from "./switch";
 import { isUnread, loadViewed } from "./viewed";
 
@@ -62,9 +62,6 @@ interface List {
   /** The Bot Chat's row, from a first page that listed it. */
   home?: SessionSummary;
 }
-
-/** The Bot Chat's label in the menu and above the chat. */
-export const MAIN_CHAT = "Main chat";
 
 /** Whether any of the agent's chats known here is unread (a collapsed agent's dot), but `shown`, the key of the chat on screen. */
 export function anyUnread(agentId: string, shown: string): boolean {
