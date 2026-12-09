@@ -389,8 +389,12 @@
    chevron after it (it opens the menu, a switcher), "⋯" beside it. The
    pills that sat under the name move down a line, and the list's top
    clears it. */
+/* z-index: its ⋯ menu opens over the pills under the line, which come
+   later in the header (the backdrop filter makes the line a stacking
+   context of its own, so the menu can't rise above them by itself). */
 .chat-line {
   position: relative;
+  z-index: 2;
   display: flex;
   align-items: center;
   max-width: min(100%, 20rem);
@@ -448,10 +452,8 @@
   color: var(--muted);
   font-size: 15px;
 }
-/* Over the pills under the line (they come later in the header). */
 .chat-line-menu {
   position: absolute;
-  z-index: 2;
   top: calc(100% + 6px);
   right: 0;
   min-width: 170px;
