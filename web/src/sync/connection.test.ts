@@ -9,6 +9,7 @@ import {
   messages,
   prompts,
   resetChat,
+  sessionsChanged,
   status,
   setStatus,
   tasks,
@@ -766,6 +767,23 @@ describe("chats", () => {
       if (withDB) expect((await loadRecent(db, "default/s2")).map((x) => x.id)).toEqual(["x2"]);
     });
   }
+});
+
+describe("sessionsChanged", () => {
+  it("is passed on to the menu, which refetches that agent's chats", async () => {
+    sessionsChanged.value = null;
+    start();
+    const s = last();
+    s.serverOpen();
+    await until(() => s.sent.length === 1, "hello");
+    s.serverSend({ t: "sessionsChanged", agentId: "default" });
+    await until(() => sessionsChanged.value !== null, "frame");
+    const first = sessionsChanged.value;
+    expect(first).toEqual({ t: "sessionsChanged", agentId: "default" });
+    // Each frame is a new value, so the same agent twice still refetches twice.
+    s.serverSend({ t: "sessionsChanged", agentId: "default" });
+    await until(() => sessionsChanged.value !== first, "second frame");
+  });
 });
 
 describe("IndexedDB and memory agree", () => {

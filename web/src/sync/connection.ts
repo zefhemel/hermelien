@@ -55,6 +55,7 @@ import {
   messages,
   promptChats,
   replaceAgents,
+  sessionsChanged,
   setStatus,
   status,
   upsert,
@@ -415,6 +416,9 @@ export function createConnection(opts: ConnectOptions): Connection {
         if (failed) upsert(failed);
         break;
       }
+      case "sessionsChanged":
+        sessionsChanged.value = f;
+        break;
       case "live":
       case "pong":
         break;

@@ -4,11 +4,11 @@
 // while it types. A small dot on it says whether we're connected (steady),
 // connecting (pulsing) or offline (grey, with a word under the name). When
 // something needs you or runs, a pill under the name says so and opens
-// Activity.
+// Activity. The burger at the left opens the navigation menu.
 
 import type { ComponentChildren, Ref } from "preact";
 import { useId } from "preact/hooks";
-import type { ConnectionState } from "../store/chat";
+import { menuOpen, type ConnectionState } from "../store/chat";
 import type { Attention } from "./attention";
 import type { Look } from "./look";
 
@@ -152,6 +152,14 @@ export function Header({ look, status, connection, innerRef, onOpen, hideStatus,
   const pill = pillText(attention);
   return (
     <header class={`header is-${connection}`} data-connection={connection} ref={innerRef}>
+      {/* The navigation menu (its slot and chunk: ChatView). */}
+      <button
+        type="button"
+        class="header-menu"
+        aria-label="Menu"
+        aria-expanded={menuOpen.value}
+        onClick={() => (menuOpen.value = !menuOpen.value)}
+      />
       <button type="button" class="header-face" onClick={onOpen} aria-label={`${look.title} settings`}>
         <BotFace mood={mood} picture={look.avatar} shape={look.shape} />
         <span

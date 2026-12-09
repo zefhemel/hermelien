@@ -3,12 +3,21 @@ import { render } from "preact";
 import { AVATAR_CACHE } from "./avatarCache";
 import { ChatView, type ChatViewProps } from "./chat/ChatView";
 import { loadCards } from "./chat/lazyCards";
+import { menuAtLaunch } from "./chat/lazyChats";
 import { ConnectionContext } from "./chat/ConnectionContext";
 import { freshIds } from "./chat/fresh";
 import { LOOK_KEY } from "./chat/look";
 import { setHeightStore } from "./chat/heightCache";
 import { installViewport } from "./chat/viewport";
-import { hydrate, hydratePrompts, hydrateTasks, prependHistory, replaceAgents } from "./store/chat";
+import {
+  currentAgent,
+  hydrate,
+  hydratePrompts,
+  hydrateTasks,
+  menuOpen,
+  prependHistory,
+  replaceAgents,
+} from "./store/chat";
 import { fetchSession, logout, needsLogin, session } from "./server";
 import {
   deleteDB,
@@ -49,13 +58,13 @@ effect(() => {
   }
 });
 
-/** The chat, or the login form while the server wants a login. */
-function App(props: ChatViewProps) {
+/** The chat of the current agent, or the login form while the server wants a login. */
+function App(props: Omit<ChatViewProps, "agentId">) {
   if (needsLogin.value) {
     const LoginView = loginView.value;
     return LoginView ? <LoginView onLoggedIn={() => location.reload()} /> : null;
   }
-  return <ChatView {...props} onLogout={session.value?.auth ? props.onLogout : undefined} />;
+  return <ChatView {...props} agentId={currentAgent.value} onLogout={session.value?.auth ? props.onLogout : undefined} />;
 }
 
 /** Forgets this device's copy of the chat (on logout). */
@@ -84,13 +93,15 @@ async function boot(): Promise<void> {
   try {
     db = await openDB();
     agentId = (await getMeta(db, "lastAgent")) ?? DEFAULT_AGENT;
-    const [recent, cachedAgents, cachedPrompts, cachedTasks, savedDraft] = await Promise.all([
+    const [recent, cachedAgents, cachedPrompts, cachedTasks, savedDraft, pinned] = await Promise.all([
       loadRecent(db, agentId),
       getAgents(db),
       loadPrompts(db, agentId),
       loadTasks(db, agentId),
       draft === null ? getMeta(db, draftKey(agentId)) : Promise.resolve(undefined),
+      getMeta(db, "menuPinned"),
     ]);
+    menuOpen.value = menuAtLaunch(pinned);
     replaceAgents(cachedAgents);
     hydrate(agentId, recent);
     hydratePrompts(agentId, cachedPrompts);
@@ -102,8 +113,10 @@ async function boot(): Promise<void> {
     db = null;
   }
 
+  // From here on the agent shown can change (the menu: chats/switch.ts).
+  currentAgent.value = agentId;
   let conn: Connection | null = null;
-  const saveDraft = (text: string) => (db ? setMeta(db, draftKey(agentId), text) : undefined);
+  const saveDraft = (text: string) => (db ? setMeta(db, draftKey(currentAgent.peek()), text) : undefined);
   let draftTimer: ReturnType<typeof setTimeout> | undefined;
   const onDraft = (text: string) => {
     clearTimeout(draftTimer);
@@ -112,7 +125,7 @@ async function boot(): Promise<void> {
   const onSend = (text: string) => {
     clearTimeout(draftTimer);
     void saveDraft("");
-    const m = conn?.send(agentId, text);
+    const m = conn?.send(currentAgent.peek(), text);
     if (m) freshIds.add(m.id);
   };
 
@@ -138,7 +151,6 @@ async function boot(): Promise<void> {
   render(
     <ConnectionContext.Provider value={link}>
       <App
-        agentId={agentId}
         onSend={onSend}
         onRetry={(m) => conn?.retry(m)}
         initialDraft={draft ?? ""}

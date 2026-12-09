@@ -406,10 +406,20 @@ export interface Meta {
   cursor: number;
   /** The agent shown last. */
   lastAgent: string;
+  /** The navigation menu is shown as a sidebar (wide screens; src/chats/menu.ts). */
+  menuPinned: boolean;
+  /** When this device last viewed each chat, by chat key, for the unread dot (src/chats/viewed.ts). */
+  viewed: Viewed;
   /** The composer draft per agent (main.tsx). */
   [draft: `draft:${string}`]: string;
   /** Measured row heights per agent (chat/heightCache.ts). */
   [heights: `heights:${string}`]: Record<string, number>;
+}
+
+/** Last-viewed times (ms) per chat key; chats never viewed count from `since`. */
+export interface Viewed {
+  since: number;
+  at: Record<string, number>;
 }
 
 export type MetaKey = keyof Meta;

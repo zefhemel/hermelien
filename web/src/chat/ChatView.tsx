@@ -6,11 +6,12 @@
 import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Message } from "../protocol";
-import { agents, connection, currentChatKey, jumpRequest, prompts, requestJump, status, tasks, upNext } from "../store/chat";
+import { agents, connection, currentChatKey, jumpRequest, menuOpen, prompts, requestJump, status, tasks, upNext } from "../store/chat";
 import { attentionOf } from "./attention";
 import { Composer } from "./Composer";
 import { Header } from "./Header";
 import { cardModule, loadCards } from "./lazyCards";
+import { chatsModule, loadChats } from "./lazyChats";
 import { applyTint, lookOf, readLook, saveLook } from "./look";
 import type { FetchHistory } from "../sync/history";
 import { importWithRecovery } from "../update";
@@ -88,6 +89,13 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
     if (!cards && waiting) void loadCards().catch(() => {});
   }, [cards, waiting, online]);
   useEffect(loadUpdate, [online]);
+  // The menu's chunk loads once it opens: right after the first paint when
+  // it's pinned open on a wide screen.
+  const menu = menuOpen.value;
+  const Chats = chatsModule.value;
+  useEffect(() => {
+    if (menu) loadChats();
+  }, [menu]);
   const taskList = tasks(chat).value;
   const shownTask = openTask ? taskList.find((t) => t.id === openTask) : undefined;
   const [activity, setActivity] = useState(false);
@@ -146,6 +154,8 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
 
   return (
     <>
+      {/* The menu's slot: beside the chat on wide screens (chrome.css), else an overlay. */}
+      {menu && <aside class="nav">{Chats && <Chats.NavMenu />}</aside>}
       <Header
         innerRef={header}
         look={look}

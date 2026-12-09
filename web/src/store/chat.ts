@@ -7,7 +7,7 @@
 
 import { computed, signal, type ReadonlySignal, type Signal } from "@preact/signals";
 import { chatKey, isWaitingMessage, keyOf } from "../model";
-import type { Agent, Live, Message, Prompt, Task } from "../protocol";
+import type { Agent, Live, Message, Prompt, SessionsChangedFrame, Task } from "../protocol";
 import { timeOf } from "../time";
 import { lastShown } from "../chat/timeline";
 import { replaceOptimistic } from "./apply";
@@ -41,6 +41,15 @@ export const visibleChat: Signal<Map<string, string>> = signal(new Map());
 
 /** The key of the chat shown for an agent. */
 export const currentChatKey = (agentId: string) => chatKey(agentId, visibleChat.value.get(agentId));
+
+/** The agent shown: lastAgent at boot (main.tsx), then chats/switch.ts. */
+export const currentAgent = signal("default");
+
+/** The navigation menu (src/chats/) is open: a sidebar on wide screens, an overlay otherwise. */
+export const menuOpen = signal(false);
+
+/** The last sessionsChanged frame (sync/connection.ts): the menu refetches that agent's chats. */
+export const sessionsChanged: Signal<SessionsChangedFrame | null> = signal(null);
 
 export const agents: Signal<Map<string, Agent>> = signal(new Map());
 
