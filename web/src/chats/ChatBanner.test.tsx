@@ -381,7 +381,7 @@ describe("chatClosed", () => {
   it.each([
     ["unreachable", "Couldn't keep this chat open"],
     ["archived", "Chat archived"],
-    ["limit", "Too many chats open"],
+    ["limit", "Close another chat first"],
   ] as const)("for the visible chat (%s) shows a toast and switches home", async (reason, text) => {
     show();
     await go("a", "s2");

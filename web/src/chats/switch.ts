@@ -95,7 +95,7 @@ async function fill(chat: string, newest: boolean): Promise<void> {
 const CLOSED: Record<ChatClosedReason, string> = {
   unreachable: "Couldn't keep this chat open",
   archived: "Chat archived",
-  limit: "Too many chats open",
+  limit: "Close another chat first",
 };
 
 /**
