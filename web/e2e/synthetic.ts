@@ -175,7 +175,15 @@ export const WAKE_REPLY = "The photo archive is ready.";
  * - archive: archive (a revision conflict, then the retry), then unarchive
  *   (the same), then sessions.changed.
  */
-export type ChatsFlow = "turn" | "wake" | "archive";
+export type ChatsFlow = "turn" | "wake" | "archive" | "new";
+
+/** The chat a New chat makes (the new flow): Hermes titles it from its first message. */
+export const NEW_CHAT = {
+  id: "n1",
+  title: "Weekend in Porto",
+  first: "Plan a weekend in Porto",
+  reply: "Day one: the Ribeira and a boat on the Douro. Day two: Serralves.",
+};
 
 const TRIP_EPOCH = "e2";
 const PROC = "proc_5ca1ab1e";
@@ -323,6 +331,65 @@ export function chatsScript(flow: ChatsFlow): string {
       trip("message.delta", { offset: 0, segment: 0, text: WAKE_REPLY }, adm);
       trip("message.complete", { admission_id: adm, text: WAKE_REPLY, content: WAKE_REPLY, outcome: "completed", status: "complete" }, adm);
       trip("session.info", { pending: [], running: false, revision: 5, execution_generation: 1 }, adm);
+      break;
+    }
+    case "new": {
+      // The first message of a New chat: the chat is created (untitled),
+      // opened, and the message runs its turn there. Its replay epoch: e3.
+      const adm = "adm-n1";
+      const sub = "sub-n1";
+      const chat = (type: string, payload: unknown, admission?: string) => r.event(NEW_CHAT.id, "e3", type, payload, admission);
+      const pending = (status: string, generation: number | null) => [
+        { admission_id: adm, input_id: sub, status, automation: false, display_kind: null, execution_generation: generation, text: "(the prompt)" },
+      ];
+      r.call("session.create", { session_id: "rt-n1", stored_session_id: NEW_CHAT.id }, { source: "gui" });
+      r.call(
+        "session.resume",
+        { session_id: NEW_CHAT.id, replay_epoch: "e3", last_sequence: 0, revision: 1, running: false, pending: [], prompts: [], open_requests: [] },
+        { session_id: NEW_CHAT.id },
+      );
+      r.call(
+        "prompt.submit",
+        { admission_id: adm, status: "queued", outcome: null, execution_generation: null, ref: { session_id: NEW_CHAT.id } },
+        { session_id: NEW_CHAT.id, submission_id: sub },
+      );
+      chat("session.info", { pending: pending("queued", null), running: false, revision: 1, execution_generation: 0 });
+      chat("message.start", {}, adm);
+      chat("session.info", { pending: pending("started", 1), running: true, revision: 1, execution_generation: 1 }, adm);
+      chat("message.delta", { offset: 0, segment: 0, text: "Day one: " }, adm);
+      chat("message.delta", { offset: 9, segment: 0, text: NEW_CHAT.reply.slice(9) }, adm);
+      chat(
+        "message.complete",
+        { admission_id: adm, text: NEW_CHAT.reply, content: NEW_CHAT.reply, outcome: "completed", status: "complete", persisted_turn: { complete: true, submission_id: sub } },
+        adm,
+      );
+      chat("session.info", { pending: [], running: false, revision: 2, execution_generation: 1 }, adm);
+      // Titled during the turn: the lists after it name the chat. Recorded
+      // with a cursor of their own, so they match in order only: the lists
+      // before (the fake's fallbacks, chatsAnswers) don't have it.
+      r.sessionsChanged();
+      const row = (id: string, title: string, source: string, ago: number, preview: string) => ({
+        id,
+        session_id: id,
+        resolved_id: id,
+        title,
+        source,
+        started_at: now - 86_400,
+        last_active_at: now - ago,
+        message_count: 2,
+        preview,
+        last_reply: null,
+        running: false,
+      });
+      const live = [row(NEW_CHAT.id, NEW_CHAT.title, "gui", 0, NEW_CHAT.first)];
+      const stored = [row(TRIP.id, TRIP.title, "desktop", 300, TRIP_ROWS.user), row(GARDEN.id, GARDEN.title, "desktop", 7200, "Tomatoes or beans?")];
+      for (let i = 0; i < 4; i++) {
+        r.call("session.list", { scope: "live", sessions: live }, { cursor: "after-new-chat" });
+        r.call("session.list", { scope: "stored", next_cursor: null, sessions: stored }, { cursor: "after-new-chat" });
+      }
+      // Its transcript, whenever it's read (the open's reconcile, the
+      // switch's history page): still empty then.
+      r.call("session.transcript", { rows: [], next_cursor: null }, { session_id: NEW_CHAT.id });
       break;
     }
     case "archive": {

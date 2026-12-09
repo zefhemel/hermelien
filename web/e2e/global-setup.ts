@@ -126,7 +126,7 @@ function writeRichFixtures(): void {
 /** chats.spec.ts's scripts (synthetic.ts). */
 function writeChatsFixtures(): void {
   mkdirSync(FIXTURES, { recursive: true });
-  for (const flow of ["turn", "wake", "archive"] as const) writeFileSync(path.join(FIXTURES, chatsFixture(flow)), chatsScript(flow));
+  for (const flow of ["turn", "wake", "archive", "new"] as const) writeFileSync(path.join(FIXTURES, chatsFixture(flow)), chatsScript(flow));
   writeFileSync(path.join(FIXTURES, CHATS_ANSWERS), chatsAnswers());
 }
 

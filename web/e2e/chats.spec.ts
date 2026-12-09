@@ -7,7 +7,7 @@ import type { Page } from "@playwright/test";
 import { bubbles, composer, expect, sendButton, test, waitOnline } from "./fixtures";
 import { CHATS_ANSWERS, chatsFixture } from "./global-setup";
 import { FIXTURES } from "./server";
-import { BOT_AFTER, BOT_ROWS, GARDEN, TRIP, TRIP_LATER, TRIP_ROWS, TRIP_TURN, WAKE_REPLY, type ChatsFlow } from "./synthetic";
+import { BOT_AFTER, BOT_ROWS, GARDEN, NEW_CHAT, TRIP, TRIP_LATER, TRIP_ROWS, TRIP_TURN, WAKE_REPLY, type ChatsFlow } from "./synthetic";
 
 const recordings = (flow: ChatsFlow) => ({
   serverOptions: { recordings: [path.join(FIXTURES, chatsFixture(flow)), path.join(FIXTURES, CHATS_ANSWERS)] },
@@ -207,6 +207,46 @@ test.describe("archive", () => {
     await expect(menu(page).locator(".nav-note.is-error")).toHaveCount(0);
     await expect(row).toBeVisible();
     await expect(chatRow(page, TRIP.title)).toBeVisible();
+  });
+});
+
+test.describe("new chat", () => {
+  test.use(recordings("new"));
+
+  test("+ on the agent's header, type, send: the reply streams into the new chat, which then shows in the menu", async ({ page }) => {
+    await page.goto("/");
+    await waitOnline(page);
+    await botChatShown(page);
+    await showMenu(page);
+    await expect(chatRow(page, TRIP.title)).toBeVisible();
+    await expect(chatRow(page, NEW_CHAT.title)).toHaveCount(0);
+
+    await menu(page).getByRole("button", { name: /^New chat with / }).click();
+    if (page.viewportSize()!.width < 900) await expect(menu(page)).toBeHidden();
+    await expect(banner(page).locator(".chat-banner-title")).toHaveText("New chat");
+    await expect(bubbles(page)).toHaveCount(0);
+    await expect(composer(page)).toHaveAttribute("placeholder", /^Message /);
+    await expect(composer(page)).toBeFocused();
+
+    const created = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/agents/default/sessions" && r.request().method() === "POST");
+    await composer(page).fill(NEW_CHAT.first);
+    await sendButton(page).click();
+    expect((await created).status()).toBe(201);
+    await expect(page.locator(".bubble-user", { hasText: NEW_CHAT.first })).toBeVisible();
+    await expect(page.locator(".bubble-agent", { hasText: NEW_CHAT.reply })).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator(".bubble-user", { hasText: BOT_ROWS.user })).toHaveCount(0);
+    await expect(composer(page)).toHaveAttribute("placeholder", `Reply in ${NEW_CHAT.title}`);
+    await expect(banner(page).locator(".chat-banner-title")).toHaveText(NEW_CHAT.title);
+
+    await showMenu(page);
+    await expect(chatRow(page, NEW_CHAT.title)).toBeVisible();
+    await expect(chatRow(page, NEW_CHAT.title)).toHaveClass(/is-open/);
+    await expect(chatRow(page, TRIP.title)).toBeVisible();
+
+    // The Bot Chat is as it was.
+    await menu(page).locator(".nav-agent-pick").click();
+    await botChatShown(page);
+    await expect(page.locator(".bubble-agent", { hasText: NEW_CHAT.reply })).toHaveCount(0);
   });
 });
 
