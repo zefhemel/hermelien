@@ -15,7 +15,14 @@ const recordings = (flow: ChatsFlow) => ({
 
 const menu = (page: Page) => page.getByRole("navigation", { name: "Menu" });
 const chatRow = (page: Page, title: string) => menu(page).locator("button.nav-row", { hasText: title });
-const banner = (page: Page) => page.locator(".chat-banner");
+/** The chat's title line under the agent's name ("Main chat" for the Bot Chat). */
+const chatTitle = (page: Page) => page.locator("header .chat-title");
+/** Home: the menu's Main chat row. */
+async function goMain(page: Page): Promise<void> {
+  await showMenu(page);
+  await menu(page).locator(".nav-main").first().click();
+  await expect(chatTitle(page)).toHaveText("Main chat");
+}
 const approvalCard = (page: Page) => page.locator(".prompt-card.prompt-approval");
 /** The Bot Chat's history as the list shows it (its reply's chip shows the chat's title). */
 const botChatShown = async (page: Page) => {
@@ -61,7 +68,7 @@ async function showMenu(page: Page): Promise<void> {
 async function openTrip(page: Page): Promise<void> {
   await showMenu(page);
   await chatRow(page, TRIP.title).click();
-  await expect(banner(page).locator(".chat-banner-title")).toHaveText(TRIP.title);
+  await expect(chatTitle(page)).toHaveText(TRIP.title);
   await expect(page.locator(".bubble-agent", { hasText: TRIP_ROWS.reply })).toBeVisible();
   await expect(page.locator(".bubble-user", { hasText: BOT_ROWS.user })).toHaveCount(0);
 }
@@ -98,8 +105,8 @@ test.describe("a turn in another chat", () => {
     await expect(page.locator(".prompt-card.is-closed")).toContainText("You allowed this once");
     await expect(page.locator(".bubble-agent", { hasText: TRIP_TURN.last })).toBeVisible({ timeout: 15_000 });
 
-    await banner(page).getByRole("button", { name: "‹ Bot Chat" }).click();
-    await expect(banner(page)).toHaveCount(0);
+    await expect(page.locator(".chat-banner")).toHaveCount(0);
+    await goMain(page);
     await botChatShown(page);
     await expect(afterTurn(page)).toBeVisible({ timeout: 15_000 });
     await expect(approvalCard(page)).toHaveCount(0);
@@ -133,7 +140,7 @@ test.describe("a turn in another chat", () => {
       // that follows it shows, the second device has had all of the turn's
       // events, and it still shows its Bot Chat only.
       await expect(afterTurn(second)).toBeVisible({ timeout: 15_000 });
-      await expect(banner(second)).toHaveCount(0);
+      await expect(chatTitle(second)).toHaveText("Main chat");
       await botChatShown(second);
       expect(await bubbles(second).allTextContents()).toEqual([...before, `${BOT_AFTER}\n`]);
       for (const text of tripText) await expect(second.locator("main.list", { hasText: text })).toHaveCount(0);
@@ -155,7 +162,7 @@ test.describe("a turn in another chat", () => {
     const chip = page.locator("main.list button.ref-chip.ref-session");
     await expect(chip).toHaveText(TRIP.title);
     await chip.click();
-    await expect(banner(page).locator(".chat-banner-title")).toHaveText(TRIP.title);
+    await expect(chatTitle(page)).toHaveText(TRIP.title);
     await expect(page.locator(".bubble-agent", { hasText: TRIP_ROWS.reply })).toBeVisible();
     await expect(page.locator(".bubble-user", { hasText: BOT_ROWS.user })).toHaveCount(0);
   });
@@ -223,7 +230,7 @@ test.describe("new chat", () => {
 
     await menu(page).getByRole("button", { name: /^New chat with / }).click();
     if (page.viewportSize()!.width < 900) await expect(menu(page)).toBeHidden();
-    await expect(banner(page).locator(".chat-banner-title")).toHaveText("New chat");
+    await expect(chatTitle(page)).toHaveText("New chat");
     await expect(bubbles(page)).toHaveCount(0);
     await expect(composer(page)).toHaveAttribute("placeholder", /^Message /);
     await expect(composer(page)).toBeFocused();
@@ -236,7 +243,7 @@ test.describe("new chat", () => {
     await expect(page.locator(".bubble-agent", { hasText: NEW_CHAT.reply })).toBeVisible({ timeout: 15_000 });
     await expect(page.locator(".bubble-user", { hasText: BOT_ROWS.user })).toHaveCount(0);
     await expect(composer(page)).toHaveAttribute("placeholder", `Reply in ${NEW_CHAT.title}`);
-    await expect(banner(page).locator(".chat-banner-title")).toHaveText(NEW_CHAT.title);
+    await expect(chatTitle(page)).toHaveText(NEW_CHAT.title);
 
     await showMenu(page);
     await expect(chatRow(page, NEW_CHAT.title)).toBeVisible();
@@ -244,7 +251,7 @@ test.describe("new chat", () => {
     await expect(chatRow(page, TRIP.title)).toBeVisible();
 
     // The Bot Chat is as it was.
-    await menu(page).locator(".nav-agent-pick").click();
+    await menu(page).locator(".nav-main").first().click();
     await botChatShown(page);
     await expect(page.locator(".bubble-agent", { hasText: NEW_CHAT.reply })).toHaveCount(0);
   });
@@ -274,6 +281,6 @@ test.describe("menu on load", () => {
     await expect(menu(page)).toHaveClass(/is-overlay/);
     await chatRow(page, TRIP.title).click();
     await expect(menu(page)).toBeHidden();
-    await expect(banner(page).locator(".chat-banner-title")).toHaveText(TRIP.title);
+    await expect(chatTitle(page)).toHaveText(TRIP.title);
   });
 });

@@ -3,10 +3,11 @@
 // viewport-sized app root (see viewport.ts and src/shell/chrome.css). The sheets (bot
 // settings, Activity, a task) open over it.
 //
-// It shows the agent's visible chat (store/chat.ts visibleChat). A chat other
-// than the Bot Chat gets the chats chunk's composer, which brings the chat's
-// banner (src/chats/ChatBanner.tsx). A New chat (src/chats/newChat.tsx)
-// takes the place of the list and the composer.
+// It shows the agent's visible chat (store/chat.ts visibleChat). Once the
+// chats chunk is in, its title line goes under the name (every chat, the Bot
+// Chat as "Main chat"), and a chat other than the Bot Chat gets its composer
+// (src/chats/ChatBanner.tsx). A New chat (src/chats/newChat.tsx) takes the
+// place of the list and the composer.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Message } from "../protocol";
@@ -88,14 +89,14 @@ export function ChatView({ agentId, onSend, onDraft, loadHistory, onRetry, onLog
   useEffect(() => {
     void loadUpdate();
   }, [online]);
-  // The chats chunk loads once the menu opens: right after the first paint
-  // when it's pinned open on a wide screen. A failed load is tried again
-  // when back online. (Only that chunk switches to another chat, so it's in
-  // by then.)
+  // The chats chunk loads right after the first paint: it brings the title
+  // line under the name, and the menu. A failed load is tried again when
+  // back online or when the menu opens. (Only that chunk switches to another
+  // chat, so it's in by then.)
   const menu = menuOpen.value;
   const Chats = chatsModule.value;
   useEffect(() => {
-    if (menu) void loadChats();
+    void loadChats();
   }, [menu, online]);
   const Bottom = (chat !== agentId && Chats?.ChatComposer) || Composer;
   const New = Chats?.newChatFor.value == agentId && Chats.NewChat;
@@ -174,6 +175,7 @@ export function ChatView({ agentId, onSend, onDraft, loadHistory, onRetry, onLog
           void loadCards();
         }}
       >
+        {Chats && <Chats.ChatTitle />}
         {Update && <Update connection={connection.value} api={updateApi} onUpdating={setUpdating} />}
       </Header>
       {New ? (

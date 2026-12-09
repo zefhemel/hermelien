@@ -11,19 +11,20 @@ import { connection, currentAgent, menuOpen, replaceAgents, resetChat, visibleCh
 import { deleteDB, getMeta, setMeta, type DB } from "../store/db";
 import { resetLists } from "./ChatsSection";
 import { installMenu } from "./menu";
-import { ChatComposer } from "./ChatBanner";
+import { ChatComposer, ChatTitle } from "./ChatBanner";
 import { NavMenu, SEARCH_MS, SWIPE_PX } from "./NavMenu";
 import { newChatFor, switchChat } from "./switch";
 import { NewChat } from "./newChat";
 import { agent, freshCache, setWide, stubApi, stubMedia, stubObserver, summary } from "./testSetup";
 import { loadViewed, resetViewed } from "./viewed";
 
-// ChatView loads the chunk when the menu opens: without installMenu() at
+// ChatView loads the chunk after its first paint: without installMenu() at
 // import, which would outlive the test that loaded it.
 vi.mock("./chats", async () => ({
   NavMenu: (await import("./NavMenu")).NavMenu,
   switchChat: (await import("./switch")).switchChat,
   ChatComposer: (await import("./ChatBanner")).ChatComposer,
+  ChatTitle: (await import("./ChatBanner")).ChatTitle,
   NewChat: (await import("./newChat")).NewChat,
   newChatFor: (await import("./switch")).newChatFor,
 }));
@@ -107,7 +108,7 @@ describe("wide screens (≥ 900 px)", () => {
 
   it("show the menu as a sidebar beside the chat, and remember the burger's toggle", async () => {
     stubApi(pages);
-    chatsModule.value = { NavMenu, switchChat, ChatComposer, NewChat, newChatFor } as never;
+    chatsModule.value = { NavMenu, switchChat, ChatComposer, ChatTitle, NewChat, newChatFor } as never;
     menuOpen.value = true;
     uninstall = installMenu();
     act(() => render(<ChatView agentId="a" onSend={() => {}} updateApi={updateApi as never} />, host));

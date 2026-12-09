@@ -14,7 +14,7 @@ import type { SessionPage } from "../protocol";
 import { chatsFrame, connection, currentAgent, currentChatKey, menuOpen, replaceAgents, resetChat, visibleChat } from "../store/chat";
 import { needsLogin } from "../api";
 import { deleteDB, type DB } from "../store/db";
-import { ChatComposer } from "./ChatBanner";
+import { ChatComposer, ChatTitle } from "./ChatBanner";
 import { resetLists } from "./ChatsSection";
 import { chatTitle, knownClosed, refreshInfo, resetInfo } from "./info";
 import { NavMenu } from "./NavMenu";
@@ -28,6 +28,7 @@ vi.mock("./chats", async () => ({
   NavMenu: (await import("./NavMenu")).NavMenu,
   switchChat: (await import("./switch")).switchChat,
   ChatComposer: (await import("./ChatBanner")).ChatComposer,
+  ChatTitle: (await import("./ChatBanner")).ChatTitle,
   NewChat: (await import("./newChat")).NewChat,
   newChatFor: (await import("./newChat")).newChatFor,
   startNewChat: (await import("./newChat")).startNewChat,
@@ -127,7 +128,8 @@ function App() {
 const showApp = () => act(() => render(<App />, host));
 const button = (label: string, root: ParentNode = host) =>
   [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === label || b.getAttribute("aria-label") === label);
-const bannerTitle = () => host.querySelector(".chat-banner-title")?.textContent;
+/** The chat's title under the agent's name. */
+const bannerTitle = () => host.querySelector(".header .chat-title")?.textContent;
 const field = () => host.querySelector<HTMLTextAreaElement>(".composer textarea");
 const ids = () => [...host.querySelectorAll<HTMLElement>(".list [data-id]")].map((r) => r.dataset.id);
 const toasts = () => [...document.querySelectorAll(".chat-toast")].map((t) => t.textContent).filter(Boolean);
@@ -137,7 +139,7 @@ const type = (v: string) =>
     field()!.dispatchEvent(new Event("input", { bubbles: true }));
   });
 const sendKey = () => act(() => button("Send")!.click());
-const loaded = () => (chatsModule.value = { NavMenu, switchChat, ChatComposer, chatTitle, openRef, knownClosed, refreshInfo, NewChat, newChatFor, startNewChat, newChat } as never);
+const loaded = () => (chatsModule.value = { NavMenu, switchChat, ChatComposer, ChatTitle, chatTitle, openRef, knownClosed, refreshInfo, NewChat, newChatFor, startNewChat, newChat } as never);
 function press(init: KeyboardEventInit): KeyboardEvent {
   const e = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
   act(() => void window.dispatchEvent(e));
@@ -150,7 +152,9 @@ function platform(p: string): void {
 /** Expects the New chat view of agent `name` on screen, empty, nothing created. */
 function expectNewChat(name: string): void {
   expect(bannerTitle()).toBe("New chat");
-  expect(button("‹ Bot Chat")).toBeDefined();
+  // Nothing to link or archive yet: no ⋯; no banner.
+  expect(button("More for this chat")).toBeUndefined();
+  expect(host.querySelector(".chat-banner")).toBeNull();
   expect(ids()).toEqual([]);
   expect(field()?.placeholder).toBe(`Message ${name}`);
   expect(document.activeElement).toBe(field());
@@ -225,7 +229,7 @@ describe("the shortcut", () => {
     await flush();
     sheet.remove();
     expect(newChatFor.value).toBeNull();
-    expect(bannerTitle()).toBeUndefined();
+    expect(bannerTitle()).not.toBe("New chat");
   });
 
   it("works from another chat, with the menu closed, on a narrow screen", async () => {
@@ -301,7 +305,7 @@ describe("the first message", () => {
       { chat: "a/n1", text: "hello" },
       { chat: "a/n1", text: "and more" },
     ]);
-    expect(host.querySelector(".chat-banner-title")?.textContent).not.toBe("New chat");
+    expect(bannerTitle()).toBe("Untitled");
   });
 
   it("finishing after you left doesn't take you there: it goes into the new chat by its key", async () => {
@@ -405,11 +409,13 @@ describe("leaving the New chat", () => {
     act(() => startNewChat("a"));
     await flush();
     type("never sent");
-    act(() => button("‹ Bot Chat")!.click());
+    act(() => void (menuOpen.value = true));
+    await flush();
+    act(() => host.querySelector<HTMLButtonElement>(".nav-main")!.click());
     await flush();
     expect(newChatFor.value).toBeNull();
     expect(visibleChat.value.get("a")).toBeUndefined();
-    expect(bannerTitle()).toBeUndefined();
+    expect(bannerTitle()).toBe("Main chat");
     expect(field()!.value).toBe("home draft");
     expect(drafts.get("a")).toBe("home draft");
     expect(creates()).toEqual([]);

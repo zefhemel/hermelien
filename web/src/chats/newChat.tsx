@@ -124,12 +124,6 @@ function NewChatView({ agentId, onSend }: NewChatProps) {
       <div class="list-wrap">
         <main class="list" aria-label="Conversation" />
       </div>
-      <div class="chat-banner">
-        <button type="button" class="chat-banner-home" onClick={() => switchChat(agentId, "")}>
-          ‹ Bot Chat
-        </button>
-        <span class="chat-banner-title">New chat</span>
-      </div>
       <Composer
         key={restored}
         onSend={(v) => void send(v)}

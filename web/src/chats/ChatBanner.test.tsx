@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // Switching between chats (spec "Switching"): the chat view shows the chat
-// picked, its banner and composer; sends, prompts, tasks and statuses stay in
+// picked, its title line under the name and its composer; sends, prompts, tasks and statuses stay in
 // their chat; a closed chat goes home.
 import "fake-indexeddb/auto";
 import { render } from "preact";
@@ -33,7 +33,7 @@ import {
 import { applyEvents, deleteDB, getMeta, setMeta, type DB } from "../store/db";
 import type { Requests } from "../sync/actions";
 import { hasMore, loadOlder, resetHistory } from "../sync/history";
-import { ChatComposer } from "./ChatBanner";
+import { ChatComposer, ChatTitle } from "./ChatBanner";
 import { resetLists } from "./ChatsSection";
 import { chatTitle, knownClosed, refreshInfo, resetInfo } from "./info";
 import { floors } from "./load";
@@ -50,6 +50,7 @@ vi.mock("./chats", async () => ({
   NavMenu: (await import("./NavMenu")).NavMenu,
   switchChat: (await import("./switch")).switchChat,
   ChatComposer: (await import("./ChatBanner")).ChatComposer,
+  ChatTitle: (await import("./ChatBanner")).ChatTitle,
   NewChat: (await import("./newChat")).NewChat,
   newChatFor: (await import("./switch")).newChatFor,
   chatTitle: (await import("./info")).chatTitle,
@@ -150,7 +151,7 @@ beforeEach(async () => {
   menuOpen.value = false;
   connection.value = "online";
   replaceAgents([agent("a", "Hermie"), agent("b", "Ops")]);
-  chatsModule.value = { NavMenu, switchChat, ChatComposer, NewChat, newChatFor, chatTitle, openRef, knownClosed, refreshInfo } as never;
+  chatsModule.value = { NavMenu, switchChat, ChatComposer, ChatTitle, NewChat, newChatFor, chatTitle, openRef, knownClosed, refreshInfo } as never;
   unwatch = watchClosed();
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -181,14 +182,15 @@ function App() {
   );
 }
 const show = () => act(() => render(<App />, host));
-// Twice: act renders the banner at its end, and the banner then asks for the chat's row.
+// Twice: act renders the title line at its end, and it then asks for the chat's row.
 const go = async (agentId: string, sessionId: string) => {
   act(() => switchChat(agentId, sessionId));
   await flush();
   await flush();
 };
 const ids = () => [...host.querySelectorAll<HTMLElement>(".list [data-id]")].map((r) => r.dataset.id);
-const bannerEl = () => host.querySelector(".chat-banner");
+/** The chat's title under the agent's name ("Main chat" for the Bot Chat). */
+const title = () => host.querySelector(".header .chat-title")?.textContent;
 const button = (label: string, root: ParentNode = host) =>
   [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === label || b.getAttribute("aria-label") === label);
 const toasts = () =>
@@ -196,7 +198,7 @@ const toasts = () =>
 const field = () => host.querySelector<HTMLTextAreaElement>(".composer textarea");
 
 describe("switching chats", () => {
-  it("shows that chat: its cached messages, then its newest page de-duped against live ones, and its banner", async () => {
+  it("shows that chat: its cached messages, then its newest page de-duped against live ones, and its title", async () => {
     upsert(msg("home1", 1));
     await applyEvents(db, [{ seq: 1, agentId: "a", type: "message.upserted", data: msg("c1", 2, { sessionId: "s2" }) } as never], 1);
     // As the server serves it: the transcript's copy of the journaled reply
@@ -205,7 +207,7 @@ describe("switching chats", () => {
     history["a/s2"] = [msg("h0", 0, { sessionId: "s2" }), msg("h3", 3, { sessionId: "s2" })];
     show();
     expect(ids()).toEqual(["home1"]);
-    expect(bannerEl()).toBeNull();
+    expect(title()).toBe("Main chat");
     await go("a", "s2");
     expect(visibleChat.value.get("a")).toBe("s2");
     expect(ids()).toEqual(["h0", "c1", "h3"]);
@@ -215,7 +217,7 @@ describe("switching chats", () => {
     act(() => upsert(msg("live", 4, { sessionId: "s2" })));
     act(() => upsert(msg("home2", 5)));
     expect(ids()).toEqual(["h0", "c1", "h3", "live"]);
-    expect(bannerEl()?.textContent).toContain("Trip planning for April");
+    expect(title()).toBe("Trip planning for April");
     expect(field()?.placeholder).toBe("Reply in Trip planning for April");
   });
 
@@ -317,23 +319,32 @@ describe("switching chats", () => {
     expect(streaming.value).toBe(true);
   });
 
-  it("“‹ Bot Chat” goes home, and the banner goes", async () => {
+  it("has no banner: the title line under the name says which chat, Main chat for the Bot Chat", async () => {
     upsert(msg("home1", 1));
     show();
+    expect(title()).toBe("Main chat");
     await go("a", "s2");
-    expect(bannerEl()).not.toBeNull();
-    act(() => button("‹ Bot Chat")!.click());
+    expect(host.querySelector(".chat-banner")).toBeNull();
+    expect(button("‹ Bot Chat")).toBeUndefined();
+    expect(title()).toBe("Trip planning for April");
+    // Home again through the menu's Main chat row.
+    act(() => void (menuOpen.value = true));
+    await flush();
+    act(() => host.querySelector<HTMLButtonElement>(".nav-main")!.click());
     await flush();
     expect(visibleChat.value.get("a")).toBeUndefined();
-    expect(bannerEl()).toBeNull();
+    expect(title()).toBe("Main chat");
     expect(ids()).toEqual(["home1"]);
     expect(field()?.placeholder).toBe("Message");
   });
 
-  it("the banner's title opens the menu", async () => {
+  it("the title line opens the menu, named for it", async () => {
     show();
+    act(() => button("Chats: Main chat")!.click());
+    expect(menuOpen.value).toBe(true);
+    act(() => void (menuOpen.value = false));
     await go("a", "s2");
-    act(() => button("Trip planning for April")!.click());
+    act(() => button("Chats: Trip planning for April")!.click());
     expect(menuOpen.value).toBe(true);
   });
 
@@ -343,7 +354,7 @@ describe("switching chats", () => {
     await go("b", "s9");
     expect(currentAgent.value).toBe("b");
     expect(visibleChat.value.get("a")).toBe("s2");
-    expect(bannerEl()?.textContent).toContain("Deploy notes");
+    expect(title()).toBe("Deploy notes");
     await go("b", "");
     expect(visibleChat.value.get("a")).toBe("s2");
     expect(visibleChat.value.get("b")).toBeUndefined();
@@ -401,14 +412,25 @@ describe("switching chats", () => {
 
   it("a read-only chat shows a note instead of the composer", async () => {
     show();
-    // Its row came with the list (the menu, or the banner's own fetch).
+    // Its row came with the list (the menu, or the title line's own fetch).
     await go("a", "tg");
     expect(field()).toBeNull();
     expect(host.querySelector(".chat-readonly")?.textContent).toBe("Read-only · reply in Telegram");
   });
 });
 
-describe("the banner's ⋯", () => {
+describe("the title line's ⋯", () => {
+  it("offers Main chat only Copy link, its link the agent's", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    show();
+    act(() => button("More for this chat")!.click());
+    expect(button("Archive")).toBeUndefined();
+    act(() => button("Copy link")!.click());
+    await flush();
+    expect(writeText).toHaveBeenCalledWith(`${location.origin}/?agent=a`);
+  });
+
   it("closes on Escape (back to ⋯) and on a tap outside, not on one inside", async () => {
     show();
     await go("a", "s2");
@@ -418,7 +440,7 @@ describe("the banner's ⋯", () => {
     expect(button("Copy link")).toBeUndefined();
     expect(document.activeElement).toBe(more);
     act(() => more.click());
-    act(() => void host.querySelector(".chat-banner-menu")!.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+    act(() => void host.querySelector(".chat-line-menu")!.dispatchEvent(new Event("pointerdown", { bubbles: true })));
     expect(button("Copy link")).toBeDefined();
     act(() => void document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })));
     expect(button("Copy link")).toBeUndefined();
@@ -452,7 +474,7 @@ describe("the banner's ⋯", () => {
     expect(post.path).toBe("/api/agents/a/sessions/s2/archive");
     expect(post.body).toMatchObject({ archived: true });
     expect(visibleChat.value.get("a")).toBeUndefined();
-    expect(bannerEl()).toBeNull();
+    expect(title()).toBe("Main chat");
     expect(toasts()).toEqual(["Archived · Undo"]);
     // The server's chatClosed for it comes after: no second toast.
     act(() => void (chatsFrame.value = { t: "chatClosed", agentId: "a", sessionId: "s2", reason: "archived" }));
@@ -471,7 +493,7 @@ describe("the banner's ⋯", () => {
     release();
     await flush();
     expect(visibleChat.value.get("a")).toBe("s3");
-    expect(bannerEl()?.textContent).toContain("Server logs");
+    expect(title()).toBe("Server logs");
     expect(toasts()).toEqual(["Archived · Undo"]);
   });
 
@@ -487,7 +509,7 @@ describe("the banner's ⋯", () => {
     const posts = calls.filter((c) => c.method === "POST");
     expect(posts.map((c) => c.body)).toMatchObject([{ archived: true }, { archived: false }]);
     expect(visibleChat.value.get("a")).toBe("s2");
-    expect(bannerEl()).not.toBeNull();
+    expect(title()).toBe("Trip planning for April");
     expect(toasts()).toEqual([]);
   });
 
@@ -514,7 +536,7 @@ describe("the menu's Archive", () => {
     act(() => button("Archive", row)!.click());
     await flush();
     expect(visibleChat.value.get("a")).toBeUndefined();
-    expect(bannerEl()).toBeNull();
+    expect(title()).toBe("Main chat");
     act(() => void (chatsFrame.value = { t: "chatClosed", agentId: "a", sessionId: "s2", reason: "archived" }));
     expect(toasts()).toEqual([]);
     expect(host.querySelector(".nav-toast")?.textContent).toContain("Archived");
@@ -533,7 +555,7 @@ describe("chatClosed", () => {
     await flush();
     expect(toasts()).toEqual([text]);
     expect(visibleChat.value.get("a")).toBeUndefined();
-    expect(bannerEl()).toBeNull();
+    expect(title()).toBe("Main chat");
   });
 
   it("for a chat not shown changes nothing; another agent's visible chat goes home quietly", async () => {
@@ -675,31 +697,31 @@ describe("chips and links", () => {
     await tap(await chip("s2"));
     expect(currentAgent.value).toBe("a");
     expect(visibleChat.value.get("a")).toBe("s2");
-    expect(bannerEl()?.textContent).toContain("Trip planning for April");
+    expect(title()).toBe("Trip planning for April");
 
     // The Bot Chat named by its own id: home, not a chat of its own.
     await tap(await chip("home-a"));
     expect(visibleChat.value.get("a")).toBeUndefined();
-    expect(bannerEl()).toBeNull();
+    expect(title()).toBe("Main chat");
 
     await tap(await chip("s9"));
     expect(currentAgent.value).toBe("b");
     expect(visibleChat.value.get("b")).toBe("s9");
-    expect(bannerEl()?.textContent).toContain("Deploy notes");
+    expect(title()).toBe("Deploy notes");
   });
 
   it("a deep link opens its chat and leaves a clean URL; a notification's link too", async () => {
     const sw = new EventTarget();
     vi.stubGlobal("navigator", { ...navigator, serviceWorker: sw, onLine: true });
     show();
-    expect(bannerEl()).toBeNull();
+    expect(title()).toBe("Main chat");
     window.history.replaceState(null, "", "/?agent=a&session=s2");
     installLinks();
     expect(location.search).toBe("");
     await flush();
     await flush();
     expect(visibleChat.value.get("a")).toBe("s2");
-    expect(bannerEl()?.textContent).toContain("Trip planning for April");
+    expect(title()).toBe("Trip planning for April");
 
     act(() => void sw.dispatchEvent(new MessageEvent("message", { data: { type: "OPEN_LINK", url: "/?agent=b&session=s9" } })));
     await flush();

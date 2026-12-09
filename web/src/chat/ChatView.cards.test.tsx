@@ -256,18 +256,18 @@ describe("ChatView notices that name a task", () => {
 });
 
 describe("ChatView loading the menu's chunk", () => {
-  it("asks when the menu opens, and again when back online", async () => {
+  it("asks right after the first paint (the title line is in it), and again when the menu opens or back online", async () => {
     loadChats.mockClear();
     act(() => {
       connection.value = "offline";
       render(<ChatView agentId="default" onSend={() => {}} updateApi={updateApi as never} />, host);
     });
-    expect(loadChats).not.toHaveBeenCalled();
+    expect(loadChats).toHaveBeenCalledTimes(1);
     act(() => void (menuOpen.value = true));
     expect(host.querySelector("aside.nav")).not.toBeNull();
-    expect(loadChats).toHaveBeenCalledTimes(1);
-    act(() => void (connection.value = "online"));
     expect(loadChats).toHaveBeenCalledTimes(2);
+    act(() => void (connection.value = "online"));
+    expect(loadChats).toHaveBeenCalledTimes(3);
     act(() => void (menuOpen.value = false));
   });
 });

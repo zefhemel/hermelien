@@ -1,14 +1,15 @@
-// The chat's chrome when it isn't the Bot Chat (spec "Switching"):
-// ChatComposer, which ChatView renders in place of its composer for such a
-// chat once the chats chunk is in, brings both parts. One slot on the first
-// screen, not two (its JS budget):
+// The chat's chrome from the chats chunk (spec "Switching"; owner: chats
+// are siblings, so no "‹ Bot Chat" banner):
 //
-// - ChatBanner: "‹ Bot Chat" goes home, the title opens the menu, "⋯"
-//   offers Archive (not for a running chat; "Archived · Undo" after, as in
-//   the menu) and Copy link. Laid out under the header (chats.css), though
-//   it comes after the list in the page.
-// - the composer, its placeholder naming the chat; for a messaging-lane
-//   chat (read-only) a one-line note instead.
+// - ChatTitle, which ChatView renders under the agent's name once the chunk
+//   is in: the chat's title ("Main chat" for the Bot Chat, "New chat" for
+//   one not yet created) with a chevron, opening the menu to switch chats,
+//   and "⋯" beside it: Copy link, and Archive for a chat other than the Bot
+//   Chat (not while it runs; "Archived · Undo" after, as in the menu). A New
+//   chat has no "⋯": nothing to link or archive yet.
+// - ChatComposer, which ChatView renders in place of its composer for a
+//   chat other than the Bot Chat: its placeholder naming the chat; for a
+//   messaging-lane chat (read-only) a one-line note instead.
 //
 // Both read the chat shown from the store (currentAgent, visibleChat) and its
 // row from info.ts.
@@ -17,9 +18,9 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { Composer, type ComposerProps } from "../chat/Composer";
 import { connection, currentAgent, menuOpen, visibleChat } from "../store/chat";
 import { archiveSession } from "./api";
-import { failure, sourceWords, UNDO_MS } from "./ChatsSection";
+import { failure, MAIN_CHAT, sourceWords, UNDO_MS } from "./ChatsSection";
 import { infoOf } from "./info";
-import { goHome, switchChat } from "./switch";
+import { goHome, newChatFor, switchChat } from "./switch";
 import { toast } from "./toast";
 
 /** The chat shown: its agent, and its session ("" for the Bot Chat). */
@@ -28,25 +29,25 @@ function useShown(): [string, string] {
   return [agentId, visibleChat.value.get(agentId) ?? ""];
 }
 
-/** The link that opens this chat (Task 11 reads it at launch). */
+/** The link that opens this chat (push/link.ts reads it at launch); the Bot Chat's names no session. */
 export function chatLink(agentId: string, sessionId: string): string {
-  return `${location.origin}/?${new URLSearchParams({ agent: agentId, session: sessionId })}`;
+  return `${location.origin}/?${new URLSearchParams(sessionId ? { agent: agentId, session: sessionId } : { agent: agentId })}`;
 }
 
-export function ChatBanner() {
+export function ChatTitle() {
   const [agentId, sessionId] = useShown();
   const [more, setMore] = useState(false);
-  const banner = useRef<HTMLDivElement>(null);
-  // The ⋯ menu closes on Escape (back to ⋯) and on a tap outside the banner.
+  const line = useRef<HTMLDivElement>(null);
+  // The ⋯ menu closes on Escape (back to ⋯) and on a tap outside the line.
   useEffect(() => {
     if (!more) return;
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       setMore(false);
-      banner.current?.querySelector<HTMLElement>(".chat-banner-more")?.focus();
+      line.current?.querySelector<HTMLElement>(".chat-more")?.focus();
     };
     const tap = (e: Event) => {
-      if (!banner.current?.contains(e.target as Node)) setMore(false);
+      if (!line.current?.contains(e.target as Node)) setMore(false);
     };
     window.addEventListener("keydown", key);
     document.addEventListener("pointerdown", tap);
@@ -55,8 +56,9 @@ export function ChatBanner() {
       document.removeEventListener("pointerdown", tap);
     };
   }, [more]);
-  if (!sessionId) return null;
-  const info = infoOf(agentId, sessionId);
+  const fresh = newChatFor.value === agentId;
+  const info = sessionId ? infoOf(agentId, sessionId) : undefined;
+  const title = fresh ? "New chat" : !sessionId ? MAIN_CHAT : info ? info.title || "Untitled" : "…";
   const online = connection.value === "online";
 
   const archive = async () => {
@@ -91,19 +93,18 @@ export function ChatBanner() {
   };
 
   return (
-    <div class="chat-banner" ref={banner}>
-      <button type="button" class="chat-banner-home" onClick={() => switchChat(agentId, "")}>
-        ‹ Bot Chat
+    <div class="chat-line" ref={line}>
+      <button type="button" class="chat-title" aria-label={`Chats: ${title}`} onClick={() => (menuOpen.value = true)}>
+        <span>{title}</span>
       </button>
-      <button type="button" class="chat-banner-title" onClick={() => (menuOpen.value = true)}>
-        {info ? info.title || "Untitled" : "…"}
-      </button>
-      <button type="button" class="chat-banner-more" aria-label="More for this chat" aria-expanded={more} onClick={() => setMore(!more)}>
-        ⋯
-      </button>
-      {more && (
-        <div class="chat-banner-menu">
-          {online && !info?.running && (
+      {!fresh && (
+        <button type="button" class="chat-more" aria-label="More for this chat" aria-expanded={more} onClick={() => setMore(!more)}>
+          ⋯
+        </button>
+      )}
+      {more && !fresh && (
+        <div class="chat-line-menu">
+          {sessionId && online && !info?.running && (
             <button type="button" onClick={() => void archive()}>
               Archive
             </button>
@@ -121,14 +122,9 @@ export function ChatComposer(props: ComposerProps) {
   const [agentId, sessionId] = useShown();
   const info = sessionId ? infoOf(agentId, sessionId) : undefined;
   const from = info?.readOnly && sourceWords(info.source);
-  return (
-    <>
-      <ChatBanner />
-      {info?.readOnly ? (
-        <p class="chat-readonly">{from ? `Read-only · reply in ${from}` : "Read-only"}</p>
-      ) : (
-        <Composer {...props} placeholder={info ? `Reply in ${info.title || "Untitled"}` : undefined} />
-      )}
-    </>
+  return info?.readOnly ? (
+    <p class="chat-readonly">{from ? `Read-only · reply in ${from}` : "Read-only"}</p>
+  ) : (
+    <Composer {...props} placeholder={info ? `Reply in ${info.title || "Untitled"}` : undefined} />
   );
 }
