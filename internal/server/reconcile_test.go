@@ -312,3 +312,87 @@ func TestReconcileJournaledNoticeIsATurnStart(t *testing.T) {
 		t.Fatalf("journal %v, want %s", got, want)
 	}
 }
+
+// A steer typed in another app during a gap is a user row (no clientId)
+// inside a turn the journal has: it is journaled once, and the reply that
+// went on after it, which the journal has as part of the turn's reply, is
+// not journaled again.
+func TestReconcileSteerFromAnotherApp(t *testing.T) {
+	base := time.Now().Add(-time.Hour)
+	at := func(d time.Duration) time.Time { return base.Add(d).Add(500 * time.Millisecond) }
+	port := newStubPort(0, time.Now())
+	port.rows = []hermes.RawMessage{
+		{ID: "3", Role: "user", Text: "tidy the house", CreatedAt: base.Add(time.Minute), SubmissionID: "c-live"},
+		{ID: "4", Role: "assistant", Text: "Starting with the kitchen.", CreatedAt: base.Add(time.Minute + time.Second)},
+		{ID: "5", Role: "user", Text: "also check the attic", CreatedAt: base.Add(time.Minute + 2*time.Second), DisplayKind: "steer"},
+		{ID: "6", Role: "assistant", Text: "The attic is tidy too.", CreatedAt: base.Add(time.Minute + 3*time.Second)},
+	}
+	e := newStubEnv(t, port, func(j *journal.Journal) {
+		j.Append(
+			protocol.MessageUpserted(protocol.Message{ID: "u:c-live", AgentID: "default", ClientID: "c-live", Role: protocol.RoleUser,
+				Text: "tidy the house", State: protocol.StateComplete, CreatedAt: at(time.Minute - time.Second)}),
+			protocol.MessageUpserted(protocol.Message{ID: "a:x", AgentID: "default", Role: protocol.RoleAgent,
+				Text: "Starting with the kitchen.\n\nThe attic is tidy too.", State: protocol.StateComplete, CreatedAt: at(time.Minute)}),
+		)
+	})
+	want := "u:c-live a:x r:5"
+	port.events <- hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Gap: true}}
+	waitMessages(t, e.j, func(ms []protocol.Message) bool { return byID(ms)["r:5"].ID != "" })
+	time.Sleep(200 * time.Millisecond)
+	if got := ids(journalMessages(t, e.j)); got != strings.ReplaceAll(want, " ", ",") {
+		t.Fatalf("journal %s, want %s", got, want)
+	}
+	if m := byID(journalMessages(t, e.j))["r:5"]; m.Role != protocol.RoleUser || m.Text != "also check the attic" || m.Kind != "" {
+		t.Errorf("steer %+v", m)
+	}
+	// Another gap: nothing twice.
+	port.events <- hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Gap: true}}
+	time.Sleep(300 * time.Millisecond)
+	if got := ids(journalMessages(t, e.j)); got != strings.ReplaceAll(want, " ", ",") {
+		t.Fatalf("journal after a second reconcile %s, want %s", got, want)
+	}
+}
+
+// A steer sent from Hermelien is journaled as u:<clientId>; the transcript's
+// steer row carries that clientId as its submission_id, so history, backfill
+// and reconcile add no second copy of it.
+func TestSteerFromHermelienNotDuplicated(t *testing.T) {
+	base := time.Now().Add(-time.Hour)
+	at := func(d time.Duration) time.Time { return base.Add(d).Add(500 * time.Millisecond) }
+	port := newStubPort(0, time.Now())
+	port.rows = []hermes.RawMessage{
+		{ID: "3", Role: "user", Text: "tidy the house", CreatedAt: base.Add(time.Minute), SubmissionID: "c6"},
+		{ID: "4", Role: "assistant", Text: "Starting with the kitchen.", CreatedAt: base.Add(time.Minute + time.Second)},
+		{ID: "5", Role: "user", Text: "also check the attic", CreatedAt: base.Add(time.Minute + 2*time.Second), SubmissionID: "c7", DisplayKind: "steer"},
+		{ID: "6", Role: "assistant", Text: "The attic is tidy too.", CreatedAt: base.Add(time.Minute + 3*time.Second)},
+	}
+	e := newStubEnv(t, port, func(j *journal.Journal) {
+		j.Append(
+			protocol.MessageUpserted(protocol.Message{ID: "u:c6", AgentID: "default", ClientID: "c6", Role: protocol.RoleUser,
+				Text: "tidy the house", State: protocol.StateComplete, CreatedAt: at(time.Minute - time.Second)}),
+			protocol.MessageUpserted(protocol.Message{ID: "a:x", AgentID: "default", Role: protocol.RoleAgent,
+				Text: "Starting with the kitchen.\n\nThe attic is tidy too.", State: protocol.StateComplete, CreatedAt: at(time.Minute)}),
+			protocol.MessageUpserted(protocol.Message{ID: "u:c7", AgentID: "default", ClientID: "c7", Role: protocol.RoleUser,
+				Text: "also check the attic", State: protocol.StateComplete, CreatedAt: at(time.Minute + time.Second)}),
+		)
+	})
+	// History leaves out the copies of sent messages (the transcript's
+	// reply rows are what an older page shows of the reply).
+	if got := ids(getHistory(t, e.hs.URL, "agentId=default&limit=10")); got != "r:4,r:6" {
+		t.Fatalf("history: %s, want r:4,r:6", got)
+	}
+	// A reconcile journals nothing: the steer is u:c7, the reply a:x.
+	port.events <- hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Gap: true}}
+	time.Sleep(300 * time.Millisecond)
+	if got := ids(journalMessages(t, e.j)); got != "u:c6,a:x,u:c7" {
+		t.Fatalf("journal after a reconcile: %s, want u:c6,a:x,u:c7", got)
+	}
+	// Backfill (run here on a known chat, which it never is) journals no
+	// copy of the sent messages either.
+	e.srv.backfill(e.ctx, e.srv.agents["default"])
+	for _, m := range journalMessages(t, e.j) {
+		if m.ID == "r:3" || m.ID == "r:5" {
+			t.Fatalf("backfill journaled a copy of a sent message: %+v", m)
+		}
+	}
+}

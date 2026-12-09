@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"hermelien/internal/hermes"
 	"hermelien/internal/protocol"
 )
 
@@ -77,9 +78,10 @@ type endedReply struct {
 // after events were missed (the replay ring moved on, the replay epoch
 // changed, Hermelien was not running): docs/hermes-protocol-notes.md row 7,
 // "refetch via session.transcript instead of replaying". rows are the latest
-// transcript messages (FromHistory), oldest first; pending the admissions the
-// resume after the gap lists as running or queued (nil for a resync without
-// a resume); mark what was streaming at the gap; view the journal now.
+// transcript messages (FromHistory), oldest first; steers the ids of those
+// that are steers (Steers); pending the admissions the resume after the gap
+// lists as running or queued (nil for a resync without a resume); mark what
+// was streaming at the gap; view the journal now.
 //
 //   - A reply that was streaming at the gap and is finished in the
 //     transcript (a newer assistant message that starts with what streamed)
@@ -92,15 +94,32 @@ type endedReply struct {
 //     prompt that has no finished reply in the journal (its reply came
 //     during the gap). Replies of a turn the journal has are not: the
 //     transcript splits a reply around its tool calls, the journal does not.
+//   - A steer is handed to the running turn, so it sits among that turn's
+//     replies and starts no turn: one the journal lacks (typed in another
+//     app) is journaled, and the turn's replies stay as known or unknown as
+//     they were.
 //
 // The replies settled here come first, and count as journaled for the
 // transcript's turns.
-func (t *Translator) ReconcileGap(rows []protocol.Message, pending map[string]bool, mark GapMark, view JournalView) []protocol.Event {
+func (t *Translator) ReconcileGap(rows []protocol.Message, steers map[string]bool, pending map[string]bool, mark GapMark, view JournalView) []protocol.Event {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	used := make([]bool, len(rows))
 	events, ended := t.settleGap(rows, used, pending, mark)
-	return append(events, transcriptGaps(rows, used, gapView{view, ended})...)
+	return append(events, transcriptGaps(rows, used, steers, gapView{view, ended})...)
+}
+
+// Steers is the set of message ids (as FromHistory gives them) of the
+// transcript rows that are steers: the owner's words handed to the running
+// turn, from Hermelien or another app.
+func Steers(msgs []hermes.RawMessage) map[string]bool {
+	out := map[string]bool{}
+	for _, m := range msgs {
+		if m.Role == "user" && m.DisplayKind == "steer" {
+			out[historyPrefix+m.ID] = true
+		}
+	}
+	return out
 }
 
 // settleGap ends the replies streaming at the gap that are no longer pending
@@ -180,12 +199,19 @@ func (v gapView) answered(u time.Time) bool {
 
 // transcriptGaps is what ReconcileGap journals from the transcript rows not
 // used to settle replies: the user messages the journal lacks, and the
-// replies of turns whose finished reply the journal lacks.
-func transcriptGaps(rows []protocol.Message, used []bool, view gapView) []protocol.Event {
+// replies of turns whose finished reply the journal lacks. A steer starts
+// no turn.
+func transcriptGaps(rows []protocol.Message, used []bool, steers map[string]bool, view gapView) []protocol.Event {
 	var events []protocol.Event
 	known := false // the current turn's replies are journaled
 	inTurn := false
 	for i, m := range rows {
+		if m.Role == protocol.RoleUser && steers[m.ID] {
+			if _, ok := journaledUser(m, view); !ok {
+				events = append(events, protocol.MessageUpserted(m))
+			}
+			continue
+		}
 		if m.Role == protocol.RoleUser {
 			inTurn = true
 			at, ok := journaledUser(m, view)

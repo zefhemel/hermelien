@@ -41,6 +41,10 @@ type RawMessage struct {
 	// Work is the finished background work a typed wake-up row reports
 	// (RowWorkDone; nil for a legacy untyped one).
 	Work *WakeUp
+	// DisplayKind is the row's display_kind as Hermes wrote it ("" for an
+	// untyped row); a user chat row's is "steer" (the owner's words handed
+	// to the running turn) or "skill_invocation" (a slash skill command).
+	DisplayKind string
 }
 
 // DialFunc attaches to the gateway (a fresh single-use ticket every time) and

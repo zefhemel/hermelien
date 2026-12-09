@@ -98,3 +98,19 @@ func TestBubbleTypedWakeUp(t *testing.T) {
 		t.Errorf("legacy row: %+v %v", m, ok)
 	}
 }
+
+// The owner's own words sent mid-turn (a steer) or as a slash skill command
+// are chat, whichever app sent them; other typed user rows stay dropped.
+func TestBubbleKeepsSteerAndSkillRows(t *testing.T) {
+	m, ok := row(t, `{"role":"user","row_id":20,"row_kind":"message","display_kind":"steer","display_metadata":{"submission_id":"c7"},"text":"also check the attic","timestamp":1796737115.5}`).bubble()
+	if !ok || m.Kind != RowChat || m.Role != "user" || m.Text != "also check the attic" || m.ID != "20" || m.SubmissionID != "c7" {
+		t.Errorf("steer row: %+v %v", m, ok)
+	}
+	m, ok = row(t, `{"role":"user","row_id":21,"row_kind":"message","display_kind":"skill_invocation","text":"/plan trip","timestamp":1796737115.5}`).bubble()
+	if !ok || m.Kind != RowChat || m.Text != "/plan trip" || m.SubmissionID != "" {
+		t.Errorf("skill row: %+v %v", m, ok)
+	}
+	if m, ok := row(t, `{"role":"user","row_id":22,"row_kind":"message","display_kind":"auto_continue","text":"Continue.","timestamp":1796737115.5}`).bubble(); ok {
+		t.Errorf("auto_continue row became a bubble: %+v", m)
+	}
+}

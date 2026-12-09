@@ -53,14 +53,14 @@ func TestReconcileGapJournaledReportIsATurnStart(t *testing.T) {
 		rawRow("10", "assistant", "Watered.", base.Add(31*time.Second), ""),
 	})
 	tr := newTest()
-	if evs := tr.ReconcileGap(rows, resumed, tr.GapMark(), newFakeJournal(live, reply)); len(evs) != 0 {
+	if evs := tr.ReconcileGap(rows, nil, resumed, tr.GapMark(), newFakeJournal(live, reply)); len(evs) != 0 {
 		t.Fatalf("known report journaled %+v", messages(t, evs))
 	}
 	rows = FromHistory("default", []hermes.RawMessage{
 		{ID: "11", Role: "user", Kind: hermes.RowReport, Title: "Plant watering", Text: "## Garden, again", CreatedAt: base.Add(time.Hour)},
 		rawRow("12", "assistant", "Watered again.", base.Add(time.Hour+time.Second), ""),
 	})
-	if got := messages(t, tr.ReconcileGap(rows, resumed, tr.GapMark(), newFakeJournal(live, reply))); ids(got) != "r:11 r:12" {
+	if got := messages(t, tr.ReconcileGap(rows, nil, resumed, tr.GapMark(), newFakeJournal(live, reply))); ids(got) != "r:11 r:12" {
 		t.Fatalf("new report: %+v", got)
 	}
 }

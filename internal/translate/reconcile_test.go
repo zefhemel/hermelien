@@ -127,13 +127,13 @@ func TestReconcileGapDoubleGap(t *testing.T) {
 	})
 	j := newFakeJournal(rows[:2]...)
 	tr := newTest()
-	evs := tr.ReconcileGap(rows, resumed, tr.GapMark(), j)
+	evs := tr.ReconcileGap(rows, nil, resumed, tr.GapMark(), j)
 	got := messages(t, evs)
 	if ids(got) != "r:3 r:4" || got[0].Text != "from desktop" || got[1].Text != "desktop reply" {
 		t.Fatalf("reconciled %+v", got)
 	}
 	j.journal(t, evs)
-	if evs := tr.ReconcileGap(rows, nil, tr.GapMark(), j); len(evs) != 0 {
+	if evs := tr.ReconcileGap(rows, nil, nil, tr.GapMark(), j); len(evs) != 0 {
 		t.Fatalf("second gap journaled %v", evs)
 	}
 }
@@ -152,7 +152,7 @@ func TestReconcileGapKnowsAnotherClientsPrompt(t *testing.T) {
 		protocol.Message{ID: "a:A2", AgentID: "default", Role: protocol.RoleAgent, Text: "desktop reply", State: protocol.StateComplete, CreatedAt: base},
 	)
 	tr := newTest()
-	if evs := tr.ReconcileGap(rows, resumed, tr.GapMark(), j); len(evs) != 0 {
+	if evs := tr.ReconcileGap(rows, nil, resumed, tr.GapMark(), j); len(evs) != 0 {
 		t.Fatalf("journaled %v", evs)
 	}
 }
@@ -184,7 +184,7 @@ func TestReconcileGapSettlesByPrefix(t *testing.T) {
 
 	mark := tr.GapMark()
 	// A resync without a resume: only A settles.
-	evs := tr.ReconcileGap(rows, nil, mark, j)
+	evs := tr.ReconcileGap(rows, nil, nil, mark, j)
 	got := messages(t, evs)
 	if len(got) != 1 || got[0].ID != "a:A" || got[0].State != protocol.StateComplete || got[0].Text != "Half a reply, finished." {
 		t.Fatalf("settled %+v", got)
@@ -192,7 +192,7 @@ func TestReconcileGapSettlesByPrefix(t *testing.T) {
 	j.journal(t, evs)
 	// The resume (its mark still has A, which takes its row again): B is
 	// dropped (fails), P still runs.
-	evs = tr.ReconcileGap(rows, map[string]bool{"P": true}, mark, j)
+	evs = tr.ReconcileGap(rows, nil, map[string]bool{"P": true}, mark, j)
 	got = messages(t, evs)
 	if len(got) != 1 || got[0].ID != "a:B" || got[0].State != protocol.StateFailed {
 		t.Fatalf("abandoned %+v", got)
@@ -201,7 +201,7 @@ func TestReconcileGapSettlesByPrefix(t *testing.T) {
 		t.Errorf("statuses %q while P still runs", st)
 	}
 	// Then P is dropped too: the status goes idle.
-	evs = tr.ReconcileGap(rows, resumed, mark, j)
+	evs = tr.ReconcileGap(rows, nil, resumed, mark, j)
 	if got := messages(t, evs); len(got) != 1 || got[0].ID != "a:P" || got[0].State != protocol.StateFailed {
 		t.Fatalf("abandoned %+v", got)
 	}
@@ -209,7 +209,7 @@ func TestReconcileGapSettlesByPrefix(t *testing.T) {
 		t.Errorf("statuses %q, want idle once no turn is open", st)
 	}
 	// A mark of turns that all ended does nothing; a late delta neither.
-	if evs := tr.ReconcileGap(rows, resumed, mark, j); len(evs) != 0 {
+	if evs := tr.ReconcileGap(rows, nil, resumed, mark, j); len(evs) != 0 {
 		t.Errorf("an old mark ended turns again: %v", evs)
 	}
 	if evs, live := tr.Apply(delta("A", "more", 0, 10)); len(evs) != 0 || len(live) != 0 {
@@ -225,7 +225,7 @@ func TestReconcileGapLeavesTurnsOpenedSince(t *testing.T) {
 	tr.Apply(ev("message.start", "N", 0, `{}`))
 	rows := FromHistory("default", []hermes.RawMessage{rawRow("1", "user", "hi", fixedNow.Add(-time.Minute), "c")})
 	j := newFakeJournal(protocol.Message{ID: "u:c", AgentID: "default", ClientID: "c", Role: protocol.RoleUser, State: protocol.StateComplete, CreatedAt: fixedNow.Add(-time.Minute)})
-	if evs := tr.ReconcileGap(rows, resumed, mark, j); len(evs) != 0 {
+	if evs := tr.ReconcileGap(rows, nil, resumed, mark, j); len(evs) != 0 {
 		t.Fatalf("journaled %v", evs)
 	}
 	if open := tr.GapMark().open; len(open) != 1 {
@@ -258,7 +258,7 @@ func TestReconcileGapAnsweredTurn(t *testing.T) {
 		j.put(m)
 	}
 	tr := newTest()
-	if got := ids(messages(t, tr.ReconcileGap(rows, resumed, tr.GapMark(), j))); got != "r:7" {
+	if got := ids(messages(t, tr.ReconcileGap(rows, nil, resumed, tr.GapMark(), j))); got != "r:7" {
 		t.Fatalf("journaled %q, want r:7", got)
 	}
 }
@@ -280,7 +280,7 @@ func TestReconcileGapIgnoresUnsentMessagesInTurns(t *testing.T) {
 		protocol.Message{ID: "a:x", AgentID: "default", Role: protocol.RoleAgent, Text: "Let me check.\n\nIt is noon.", State: protocol.StateComplete, CreatedAt: at(time.Minute)},
 	)
 	tr := newTest()
-	if evs := tr.ReconcileGap(rows, map[string]bool{"W": true}, tr.GapMark(), j); len(evs) != 0 {
+	if evs := tr.ReconcileGap(rows, nil, map[string]bool{"W": true}, tr.GapMark(), j); len(evs) != 0 {
 		t.Fatalf("journaled %v", evs)
 	}
 }
@@ -313,7 +313,7 @@ func TestReconcileGapCountsItsOwnEndedReplies(t *testing.T) {
 				protocol.Message{ID: "u:c-live", AgentID: "default", ClientID: "c-live", Role: protocol.RoleUser, State: protocol.StateComplete, CreatedAt: prompt},
 				protocol.Message{ID: "a:A", AgentID: "default", Role: protocol.RoleAgent, State: protocol.StateStreaming, CreatedAt: fixedNow},
 			)
-			got := messages(t, tr.ReconcileGap(rows, tc.pending, tr.GapMark(), j))
+			got := messages(t, tr.ReconcileGap(rows, nil, tc.pending, tr.GapMark(), j))
 			if len(got) != 1 || got[0].ID != "a:A" || got[0].State != tc.want {
 				t.Fatalf("journaled %+v, want only a:A %s", got, tc.want)
 			}
@@ -333,7 +333,7 @@ func TestReconcileGapKnowsItsOwnEndedReplyText(t *testing.T) {
 		rawRow("9", "assistant", "Done.", fixedNow.Add(2*time.Second), ""),
 	})
 	j := newFakeJournal(protocol.Message{ID: "a:A", AgentID: "default", Role: protocol.RoleAgent, State: protocol.StateStreaming, CreatedAt: fixedNow})
-	if got := ids(messages(t, tr.ReconcileGap(rows, nil, tr.GapMark(), j))); got != "a:A r:8" {
+	if got := ids(messages(t, tr.ReconcileGap(rows, nil, nil, tr.GapMark(), j))); got != "a:A r:8" {
 		t.Fatalf("journaled %q, want the unknown prompt and the settled reply", got)
 	}
 }
@@ -351,7 +351,57 @@ func TestReconcileSilentReplyIsNotAnAnswer(t *testing.T) {
 		protocol.Message{ID: "a:S", AgentID: "default", Role: protocol.RoleAgent, State: protocol.StateSilent, CreatedAt: t0.Add(time.Second)},
 	)
 	tr := newTest()
-	if got := ids(messages(t, tr.ReconcileGap(rows, resumed, tr.GapMark(), j))); got != "r:4" {
+	if got := ids(messages(t, tr.ReconcileGap(rows, nil, resumed, tr.GapMark(), j))); got != "r:4" {
 		t.Fatalf("journaled %q, want the real reply r:4", got)
+	}
+}
+
+// A steer is handed to the running turn, so the transcript has it between
+// that turn's replies. A steer row the journal lacks (typed in another app)
+// is journaled, and one it has (Hermelien's own, u:<clientId>) is not; either
+// way the turn's reply, which the journal has whole, is not journaled again.
+// A steer row only continues the turn: an unknown turn's replies are still
+// journaled.
+func TestReconcileGapSteerContinuesTheTurn(t *testing.T) {
+	t0 := fixedNow.Add(-time.Hour)
+	steer := func(sub string) hermes.RawMessage {
+		r := rawRow("5", "user", "also check the attic", t0.Add(2*time.Second), sub)
+		r.DisplayKind = "steer"
+		return r
+	}
+	turn := func(sub string) []hermes.RawMessage {
+		return []hermes.RawMessage{
+			rawRow("3", "user", "tidy the house", t0, "c6"),
+			rawRow("4", "assistant", "Starting with the kitchen.", t0.Add(time.Second), ""),
+			steer(sub),
+			rawRow("6", "assistant", "The attic is tidy too.", t0.Add(3*time.Second), ""),
+		}
+	}
+	known := []protocol.Message{
+		{ID: "u:c6", AgentID: "default", ClientID: "c6", Role: protocol.RoleUser, Text: "tidy the house", State: protocol.StateComplete, CreatedAt: t0.Add(-time.Second)},
+		{ID: "a:x", AgentID: "default", Role: protocol.RoleAgent, Text: "Starting with the kitchen.\n\nThe attic is tidy too.", State: protocol.StateComplete, CreatedAt: t0.Add(500 * time.Millisecond)},
+	}
+	tr := newTest()
+
+	raw := turn("")
+	j := newFakeJournal(known...)
+	evs := tr.ReconcileGap(FromHistory("default", raw), Steers(raw), resumed, tr.GapMark(), j)
+	if got := messages(t, evs); ids(got) != "r:5" || got[0].Text != "also check the attic" || got[0].Role != protocol.RoleUser {
+		t.Fatalf("steer from another app: journaled %+v, want r:5", got)
+	}
+	j.journal(t, evs)
+	if evs := tr.ReconcileGap(FromHistory("default", raw), Steers(raw), resumed, tr.GapMark(), j); len(evs) != 0 {
+		t.Fatalf("second reconcile journaled %+v", messages(t, evs))
+	}
+
+	raw = turn("c7")
+	own := protocol.Message{ID: "u:c7", AgentID: "default", ClientID: "c7", Role: protocol.RoleUser, Text: "also check the attic", State: protocol.StateComplete, CreatedAt: t0.Add(1500 * time.Millisecond)}
+	if evs := tr.ReconcileGap(FromHistory("default", raw), Steers(raw), resumed, tr.GapMark(), newFakeJournal(append(known, own)...)); len(evs) != 0 {
+		t.Fatalf("Hermelien's own steer: journaled %+v", messages(t, evs))
+	}
+
+	raw = turn("")
+	if got := ids(messages(t, tr.ReconcileGap(FromHistory("default", raw), Steers(raw), resumed, tr.GapMark(), newFakeJournal()))); got != "r:3 r:4 r:5 r:6" {
+		t.Fatalf("unknown turn: journaled %q, want r:3 r:4 r:5 r:6", got)
 	}
 }

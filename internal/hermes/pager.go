@@ -145,7 +145,8 @@ func transcriptPage(ctx context.Context, s *Session, cursor string, limit int) (
 // markers, assistant rows without text (tool calls) and the other machine
 // user rows Hermes writes are not bubbles. A wake-up after background work
 // (typed, with its Work, or untyped legacy) and a scheduled job's report are
-// bubbles of their kind (workEnd, userKind).
+// bubbles of their kind (workEnd, userKind). The owner's own typed rows, a
+// steer and a slash skill command (from any app), are chat.
 func (r transcriptRow) bubble() (RawMessage, bool) {
 	if (r.Role != "user" && r.Role != "assistant") || (r.RowKind != "" && r.RowKind != "message") {
 		return RawMessage{}, false
@@ -157,7 +158,7 @@ func (r transcriptRow) bubble() (RawMessage, bool) {
 	if r.RowID == "" {
 		return RawMessage{}, false
 	}
-	m := RawMessage{ID: string(r.RowID), Role: r.Role, Text: text, CreatedAt: time.Time(r.Timestamp)}
+	m := RawMessage{ID: string(r.RowID), Role: r.Role, Text: text, CreatedAt: time.Time(r.Timestamp), DisplayKind: r.DisplayKind}
 	var displayText string
 	if r.DisplayMetadata != nil {
 		m.SubmissionID, displayText = r.DisplayMetadata.SubmissionID, r.DisplayMetadata.DisplayText
@@ -165,6 +166,9 @@ func (r transcriptRow) bubble() (RawMessage, bool) {
 	if r.Role == "user" {
 		if w, ok := workEnd(r.DisplayKind, displayText, text); ok {
 			m.Kind, m.Work = RowWorkDone, &w
+			return m, true
+		}
+		if r.DisplayKind == "steer" || r.DisplayKind == "skill_invocation" {
 			return m, true
 		}
 		var ok bool

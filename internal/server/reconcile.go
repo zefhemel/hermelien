@@ -69,7 +69,7 @@ func (s *Server) reconcile(ctx context.Context, a *agent, g gap) {
 		}
 	}
 	added := a.commit(s, func(tr *translate.Translator) []protocol.Event {
-		return tr.ReconcileGap(rows, pending, g.mark, s.idx.view(agentID))
+		return tr.ReconcileGap(rows, translate.Steers(raw), pending, g.mark, s.idx.view(agentID))
 	})
 	if len(added) > 0 {
 		s.log.Info("reconciled the chat with the transcript", "agent", agentID, "events", len(added))
