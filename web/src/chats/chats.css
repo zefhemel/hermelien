@@ -473,7 +473,7 @@
 .chat-line .chat-line-menu button:hover {
   background: color-mix(in srgb, var(--ink) 6%, transparent);
 }
-#app:has(.chat-line) {
+#app:has(> .header > .chat-line) {
   --header-h: 108px;
 }
 .header:has(> .chat-line) :is(.status, .update-pill, .update-pop, .activity-pill) {
