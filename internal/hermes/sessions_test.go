@@ -330,3 +330,67 @@ func TestSessionTranscriptFirstPageReset(t *testing.T) {
 		t.Errorf("transcript params = %v", p)
 	}
 }
+
+func createParams(t *testing.T, s *fakegw.Server) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, f := range requests(s, "session.create") {
+		var p map[string]any
+		if err := json.Unmarshal(f.Params, &p); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func TestCreateChat(t *testing.T) {
+	s, a := startCatalog(t,
+		"out", `{"jsonrpc":"2.0","id":9,"method":"session.create","params":{}}`,
+		"in", `{"jsonrpc":"2.0","id":9,"result":{"session_id":"rt1","stored_session_id":"n1"}}`,
+	)
+	id, err := a.CreateChat(t.Context(), "req-1")
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	if id != "n1" {
+		t.Errorf("id = %q, want the stored id n1", id)
+	}
+	p := createParams(t, s)
+	if len(p) != 1 {
+		t.Fatalf("%d session.create calls, want 1", len(p))
+	}
+	want := map[string]any{"hidden": false, "follow_profile_config": true, "source": "gui", "request_id": "req-1"}
+	for k, v := range want {
+		if p[0][k] != v {
+			t.Errorf("session.create %s = %v, want %v", k, p[0][k], v)
+		}
+	}
+	if _, ok := p[0]["title"]; ok {
+		t.Errorf("session.create sent a title (%v); Hermes titles it", p[0]["title"])
+	}
+}
+
+func TestCreateChatMakesARequestID(t *testing.T) {
+	s, a := startCatalog(t,
+		"out", `{"jsonrpc":"2.0","id":9,"method":"session.create","params":{}}`,
+		"in", `{"jsonrpc":"2.0","id":9,"result":{"session_id":"rt1"}}`,
+	)
+	id, err := a.CreateChat(t.Context(), "")
+	if err != nil || id != "rt1" {
+		t.Fatalf("CreateChat = %q, %v; want rt1 (the runtime id when no stored id)", id, err)
+	}
+	if p := createParams(t, s); len(p) != 1 || p[0]["request_id"] == "" || p[0]["request_id"] == nil {
+		t.Errorf("session.create params = %v, want a request_id", p)
+	}
+}
+
+func TestCreateChatFails(t *testing.T) {
+	_, a := startCatalog(t,
+		"out", `{"jsonrpc":"2.0","id":9,"method":"session.create","params":{}}`,
+		"in", `{"jsonrpc":"2.0","id":9,"error":{"code":5000,"message":"boom"}}`,
+	)
+	if _, err := a.CreateChat(t.Context(), "req-2"); err == nil {
+		t.Fatal("CreateChat succeeded on a gateway error")
+	}
+}

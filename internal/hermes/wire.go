@@ -87,11 +87,15 @@ type listedSession struct {
 	Title      string `json:"title"`
 }
 
+// sessionCreateParams: an empty Title is left out (Hermes titles the
+// session from its first message); RequestID makes a retried create answer
+// with the session the first attempt made.
 type sessionCreateParams struct {
-	Title               string `json:"title"`
+	Title               string `json:"title,omitempty"`
 	Hidden              bool   `json:"hidden"`
 	FollowProfileConfig bool   `json:"follow_profile_config"`
 	Source              string `json:"source"`
+	RequestID           string `json:"request_id,omitempty"`
 }
 
 type sessionCreateResult struct {

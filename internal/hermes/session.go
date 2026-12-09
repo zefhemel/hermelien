@@ -125,10 +125,16 @@ func ensureBotChat(ctx context.Context, c *Conn) (string, error) {
 	// session.create resolves the title first under a lock, so concurrent
 	// creators (Hermes Desktop) converge on one Bot Chat. source "gui" gives
 	// the session the desktop platform hint (rich output).
-	var res sessionCreateResult
-	if err := c.Call(ctx, "session.create", sessionCreateParams{
+	return createSession(ctx, c, sessionCreateParams{
 		Title: botChatTitle, Hidden: true, FollowProfileConfig: true, Source: botChatSource,
-	}, &res); err != nil {
+	})
+}
+
+// createSession sends session.create and returns the id chats are named by
+// (the stored id, else the runtime one).
+func createSession(ctx context.Context, c *Conn, p sessionCreateParams) (string, error) {
+	var res sessionCreateResult
+	if err := c.Call(ctx, "session.create", p, &res); err != nil {
 		return "", fmt.Errorf("session.create: %w", err)
 	}
 	if res.StoredSessionID != "" {
