@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"hermelien/internal/hermes"
 	"hermelien/internal/httpx"
@@ -22,6 +23,8 @@ import (
 const (
 	sessionsTimeout = 30 * time.Second
 	sessionsMax     = 200
+	// maxRequestID is the longest create requestId Hermes takes.
+	maxRequestID = 256
 )
 
 // serveSessions answers GET /api/agents/{id}/sessions?q=&cursor=&limit=
@@ -135,9 +138,10 @@ func (s *Server) serveArchive(w http.ResponseWriter, r *http.Request) {
 // serveCreateChat answers POST /api/agents/{id}/sessions {requestId} with
 // 201 {id}: a new chat, created in Hermes (untitled: Hermes titles it from
 // its first message). requestId is passed on as the create's idempotency
-// key, so a retried POST gets the same chat. It is refused (409, before
-// anything is created) when it couldn't be opened, every open chat being
-// viewed or busy; 502 when Hermes can't be reached. The new chat is known
+// key (at most maxRequestID characters, else 400), so a retried POST gets
+// the same chat. It is refused (409, before anything is created) when it
+// couldn't be opened, every open chat being viewed or busy; 502 when
+// Hermes can't be reached. The new chat is known
 // writable, so its first send needs no lookup (Hermes may not list it
 // before its first message).
 func (s *Server) serveCreateChat(w http.ResponseWriter, r *http.Request) {
@@ -149,7 +153,9 @@ func (s *Server) serveCreateChat(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		RequestID string `json:"requestId"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body)
+	// Hermes takes a request_id of at most 256 characters.
+	if err != nil && !errors.Is(err, io.EOF) || utf8.RuneCountInString(body.RequestID) > maxRequestID {
 		httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request."})
 		return
 	}

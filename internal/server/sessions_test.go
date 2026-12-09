@@ -200,6 +200,9 @@ func TestCreateChatEndpoint(t *testing.T) {
 	if got, _ := postCreate(t, url, `{`); got != 400 {
 		t.Errorf("bad body: %d", got)
 	}
+	if got, _ := postCreate(t, url, `{"requestId":"`+strings.Repeat("x", 257)+`"}`); got != 400 {
+		t.Errorf("requestId over 256 chars: %d", got)
+	}
 	e.port.chats.mu.Lock()
 	e.port.chats.createErr = hermes.ErrNotConnected
 	e.port.chats.mu.Unlock()

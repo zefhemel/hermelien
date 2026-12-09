@@ -278,7 +278,10 @@ func (a *Agent) ArchiveSession(ctx context.Context, sid string, archived bool, r
 // from its first message) and returns its id. Its source is the Bot Chat's,
 // so it gets rich output too. requestID is the create's idempotency key
 // ("" makes one): a retry with the same key answers with the same session.
-// It is not opened: the first view or send of it does that.
+// Hermes subscribes the connection to it as it creates it, but the Agent
+// doesn't hold it open (its events are dropped) until OpenChat, which the
+// first view or send of it does (Hermes reuses the subscription). A chat
+// created but never opened stays subscribed until the connection drops.
 func (a *Agent) CreateChat(ctx context.Context, requestID string) (string, error) {
 	c, _, err := a.link.conn(ctx, waitConn, nil)
 	if err != nil {
