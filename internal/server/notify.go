@@ -76,13 +76,17 @@ type notifier struct {
 	seen *bounded.FIFO[string, struct{}]
 	// class maps an agent message id to its push class, set on first sight.
 	class *bounded.FIFO[string, msgClass]
-	// userSent: a user message of the agent was sent since its previous
-	// agent message appeared (the next one is a reply).
-	userSent map[string]bool
-	name     func(agentID string) string
-	now      func() time.Time
-	jobs     chan job
-	log      *slog.Logger
+	// userSent: the id of a user message of the agent sent since its
+	// previous agent message appeared, while no reply was streaming (the
+	// next agent message is a reply).
+	userSent map[string]string
+	// streaming: the id of the agent's agent message that is streaming (a
+	// user message sent meanwhile is steered into it, and makes no reply).
+	streaming map[string]string
+	name      func(agentID string) string
+	now       func() time.Time
+	jobs      chan job
+	log       *slog.Logger
 }
 
 // job is a decided notification and who was looking when it was decided.
@@ -95,13 +99,14 @@ type job struct {
 // startup) already shows, so nothing is pushed again after a restart.
 func newNotifier(seed protocol.Snapshot, name func(string) string, log *slog.Logger) *notifier {
 	n := &notifier{
-		seen:     bounded.New[string, struct{}](notifySeenMax),
-		class:    bounded.New[string, msgClass](notifySeenMax),
-		userSent: map[string]bool{},
-		name:     name,
-		now:      time.Now,
-		jobs:     make(chan job, notifyQueue),
-		log:      log,
+		seen:      bounded.New[string, struct{}](notifySeenMax),
+		class:     bounded.New[string, msgClass](notifySeenMax),
+		userSent:  map[string]string{},
+		streaming: map[string]string{},
+		name:      name,
+		now:       time.Now,
+		jobs:      make(chan job, notifyQueue),
+		log:       log,
 	}
 	for _, p := range seed.Prompts {
 		if p.State == protocol.PromptOpen {
@@ -124,7 +129,7 @@ func newNotifier(seed protocol.Snapshot, name func(string) string, log *slog.Log
 		case protocol.RoleUser:
 			if m.State == protocol.StateComplete {
 				n.seen.Put("u|"+m.ID, struct{}{})
-				n.userSent[m.AgentID] = true
+				n.userSent[m.AgentID] = m.ID
 			}
 		case protocol.RoleAgent:
 			n.classify(b, m)
@@ -254,7 +259,8 @@ func taskRule(n *notifier, _ *batch, _ protocol.Event, v any) (notification, boo
 }
 
 // messageRule: a user message sent makes the agent's next message a reply
-// (pushed only when nothing is in front); other agent messages are
+// (pushed only when nothing is in front), unless it was steered into a reply
+// already streaming or then failed or was cancelled; other agent messages are
 // proactive, or a finished task's follow-up (taking its tag). History rows
 // never push.
 func messageRule(n *notifier, b *batch, _ protocol.Event, v any) (notification, bool) {
@@ -266,14 +272,26 @@ func messageRule(n *notifier, b *batch, _ protocol.Event, v any) (notification, 
 		return notification{}, false
 	}
 	if m.Role == protocol.RoleUser {
-		if m.State == protocol.StateComplete && !n.isSeen("u|"+m.ID) {
+		switch {
+		case m.State == protocol.StateComplete && !n.isSeen("u|"+m.ID):
 			n.seen.Put("u|"+m.ID, struct{}{})
-			n.userSent[m.AgentID] = true
+			if n.streaming[m.AgentID] == "" { // else steered into that reply
+				n.userSent[m.AgentID] = m.ID
+			}
+		case m.State == protocol.StateFailed || m.State == protocol.StateCancelled:
+			if n.userSent[m.AgentID] == m.ID { // it never ran
+				delete(n.userSent, m.AgentID)
+			}
 		}
 		return notification{}, false
 	}
 	if m.Role != protocol.RoleAgent {
 		return notification{}, false
+	}
+	if m.State == protocol.StateStreaming {
+		n.streaming[m.AgentID] = m.ID
+	} else if n.streaming[m.AgentID] == m.ID {
+		delete(n.streaming, m.AgentID)
 	}
 	c := n.classify(b, m)
 	if m.State != protocol.StateComplete || n.isSeen("m|"+m.ID) {
@@ -303,10 +321,20 @@ func (n *notifier) classify(b *batch, m protocol.Message) msgClass {
 	switch {
 	case b.endedTask[m.AgentID] != "":
 		c.tag = b.endedTask[m.AgentID] // follow-up
-	case n.userSent[m.AgentID]:
+	case n.userSent[m.AgentID] != "":
 		c.audience = noneForeground // reply
 		delete(n.userSent, m.AgentID)
 	}
 	n.class.Put(m.ID, c)
 	return c
+}
+
+// gap forgets what the agent's live messages implied before events were
+// missed: the messages a gap settles as sent ran unseen (their replies
+// arrive as history rows), and a streaming message's end may be lost.
+func (n *notifier) gap(agentID string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	delete(n.userSent, agentID)
+	delete(n.streaming, agentID)
 }

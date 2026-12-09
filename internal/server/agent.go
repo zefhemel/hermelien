@@ -43,8 +43,9 @@ func (a *agent) commit(s *Server, fn func(tr *translate.Translator) []protocol.E
 // apply translates one Hermes event under the agent's lock: its events are
 // journaled (user message upserts merged with the journal's, see
 // hub.upsertUser), then its live deltas are broadcast. A resume after a gap
-// then settles the waiting messages it no longer lists, and the completion of
-// a turn Hermes never listed as pending looks for its report (fetchReports).
+// then settles the waiting messages it no longer lists (and the notifier
+// forgets the replies they implied), and the completion of a turn Hermes never
+// listed as pending looks for its report (fetchReports).
 func (a *agent) apply(s *Server, ev hermes.Event) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -54,6 +55,9 @@ func (a *agent) apply(s *Server, ev hermes.Event) {
 	}
 	if r, ok := ev.Body.(hermes.ResumeSnapshot); ok && r.Gap {
 		a.journal(s, s.settleStaleWaiting(a.id, r.Pending))
+		if s.notifier != nil {
+			s.notifier.gap(a.id)
+		}
 	}
 	if _, ok := ev.Body.(hermes.MessageComplete); ok && a.tr.TakeUnannounced(ev.AdmissionID) {
 		// Perhaps a scheduled job's report Hermes never listed as pending.

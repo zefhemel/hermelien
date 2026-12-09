@@ -200,6 +200,60 @@ func TestNotifyReplyVsProactive(t *testing.T) {
 	none(t, observe(n, nAgentMsg("a:3", protocol.StateFailed, "partial")), "failed")
 }
 
+// A user message that makes no new agent message leaves the next one
+// proactive: one steered into the reply that is streaming, one whose submit
+// failed, and ones settled after a gap (their replies arrive as history).
+func TestNotifyReplyFlagCleared(t *testing.T) {
+	proactive := func(t *testing.T, n *notifier, id, what string) {
+		t.Helper()
+		if got := one(t, observe(n, nAgentMsg(id, protocol.StateComplete, "Your flight is delayed"))); got.audience != notForeground {
+			t.Errorf("%s: want proactive: %+v", what, got)
+		}
+	}
+	t.Run("steered", func(t *testing.T) {
+		n := testNotifier(t, protocol.Snapshot{}, nil)
+		observe(n, nUserMsg("u:1", protocol.StateComplete), nAgentMsg("a:1", protocol.StateStreaming, "Look"))
+		observe(n, nUserMsg("u:2", protocol.StateComplete)) // steered in
+		one(t, observe(n, nAgentMsg("a:1", protocol.StateComplete, "Looked")))
+		proactive(t, n, "a:2", "after a steered message")
+	})
+	t.Run("submit failed", func(t *testing.T) {
+		n := testNotifier(t, protocol.Snapshot{}, nil)
+		observe(n, nUserMsg("u:1", protocol.StateComplete))
+		observe(n, nUserMsg("u:1", protocol.StateFailed))
+		proactive(t, n, "a:1", "after a failed send")
+	})
+	t.Run("cancelled", func(t *testing.T) {
+		n := testNotifier(t, protocol.Snapshot{}, nil)
+		observe(n, nUserMsg("u:1", protocol.StateComplete))
+		observe(n, nUserMsg("u:1", protocol.StateCancelled))
+		proactive(t, n, "a:1", "after a cancelled message")
+	})
+	t.Run("another message failing keeps the flag", func(t *testing.T) {
+		n := testNotifier(t, protocol.Snapshot{}, nil)
+		observe(n, nUserMsg("u:1", protocol.StateComplete))
+		observe(n, nUserMsg("u:2", protocol.StateFailed))
+		if got := one(t, observe(n, nAgentMsg("a:1", protocol.StateComplete, "On it"))); got.audience != noneForeground {
+			t.Errorf("want a reply: %+v", got)
+		}
+	})
+	t.Run("settled after a gap", func(t *testing.T) {
+		n := testNotifier(t, protocol.Snapshot{}, nil)
+		observe(n, nUserMsg("u:1", protocol.StateComplete))
+		n.gap("default")
+		proactive(t, n, "a:1", "after a gap")
+	})
+	t.Run("a stuck streaming message", func(t *testing.T) {
+		n := testNotifier(t, protocol.Snapshot{}, nil)
+		observe(n, nAgentMsg("a:1", protocol.StateStreaming, "Look"))
+		n.gap("default") // its end was missed
+		observe(n, nUserMsg("u:1", protocol.StateComplete))
+		if got := one(t, observe(n, nAgentMsg("a:2", protocol.StateComplete, "On it"))); got.audience != noneForeground {
+			t.Errorf("want a reply: %+v", got)
+		}
+	})
+}
+
 func TestNotifyWakeUpReplyTakesTaskTag(t *testing.T) {
 	n := testNotifier(t, protocol.Snapshot{}, nil)
 	got := one(t, observe(n, nAgentMsg("a:9", protocol.StateStreaming, ""), nTask("t:3", protocol.TaskSubagent, protocol.TaskDone)))
