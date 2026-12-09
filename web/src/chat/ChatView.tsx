@@ -6,7 +6,7 @@
 // It shows the agent's visible chat (store/chat.ts visibleChat). Once the
 // chats chunk is in, its title line goes under the name (every chat, the Bot
 // Chat as "Main chat"), and a chat other than the Bot Chat gets its composer
-// (src/chats/ChatBanner.tsx). A New chat (src/chats/newChat.tsx) takes the
+// (src/chats/ChatTitle.tsx). A New chat (src/chats/newChat.tsx) takes the
 // place of the list and the composer.
 
 import { useEffect, useRef, useState } from "preact/hooks";

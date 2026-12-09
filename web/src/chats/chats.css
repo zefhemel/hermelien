@@ -384,7 +384,7 @@
   text-decoration: underline;
   cursor: pointer;
 }
-/* The chat's title line (src/chats/ChatBanner.tsx ChatTitle): a small
+/* The chat's title line (src/chats/ChatTitle.tsx ChatTitle): a small
    line under the agent's name, the title cut short with an ellipsis and a
    chevron after it (it opens the menu, a switcher), "⋯" beside it. The
    pills that sat under the name move down a line, and the list's top

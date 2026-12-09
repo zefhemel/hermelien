@@ -14,7 +14,7 @@ import type { SessionPage } from "../protocol";
 import { chatsFrame, connection, currentAgent, currentChatKey, menuOpen, replaceAgents, resetChat, visibleChat } from "../store/chat";
 import { needsLogin } from "../api";
 import { deleteDB, type DB } from "../store/db";
-import { ChatComposer, ChatTitle } from "./ChatBanner";
+import { ChatComposer, ChatTitle } from "./ChatTitle";
 import { resetLists } from "./ChatsSection";
 import { chatTitle, knownClosed, refreshInfo, resetInfo } from "./info";
 import { NavMenu } from "./NavMenu";
@@ -27,8 +27,8 @@ import { resetViewed } from "./viewed";
 vi.mock("./chats", async () => ({
   NavMenu: (await import("./NavMenu")).NavMenu,
   switchChat: (await import("./switch")).switchChat,
-  ChatComposer: (await import("./ChatBanner")).ChatComposer,
-  ChatTitle: (await import("./ChatBanner")).ChatTitle,
+  ChatComposer: (await import("./ChatTitle")).ChatComposer,
+  ChatTitle: (await import("./ChatTitle")).ChatTitle,
   NewChat: (await import("./newChat")).NewChat,
   newChatFor: (await import("./newChat")).newChatFor,
   startNewChat: (await import("./newChat")).startNewChat,
@@ -129,7 +129,7 @@ const showApp = () => act(() => render(<App />, host));
 const button = (label: string, root: ParentNode = host) =>
   [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === label || b.getAttribute("aria-label") === label);
 /** The chat's title under the agent's name. */
-const bannerTitle = () => host.querySelector(".header .chat-title")?.textContent;
+const titleLine = () => host.querySelector(".header .chat-title")?.textContent;
 const field = () => host.querySelector<HTMLTextAreaElement>(".composer textarea");
 const ids = () => [...host.querySelectorAll<HTMLElement>(".list [data-id]")].map((r) => r.dataset.id);
 const toasts = () => [...document.querySelectorAll(".chat-toast")].map((t) => t.textContent).filter(Boolean);
@@ -151,7 +151,7 @@ function platform(p: string): void {
 
 /** Expects the New chat view of agent `name` on screen, empty, nothing created. */
 function expectNewChat(name: string): void {
-  expect(bannerTitle()).toBe("New chat");
+  expect(titleLine()).toBe("New chat");
   // Nothing to link or archive yet: no ⋯; no banner.
   expect(button("More for this chat")).toBeUndefined();
   expect(host.querySelector(".chat-banner")).toBeNull();
@@ -229,7 +229,7 @@ describe("the shortcut", () => {
     await flush();
     sheet.remove();
     expect(newChatFor.value).toBeNull();
-    expect(bannerTitle()).not.toBe("New chat");
+    expect(titleLine()).not.toBe("New chat");
   });
 
   it("works from another chat, with the menu closed, on a narrow screen", async () => {
@@ -305,7 +305,7 @@ describe("the first message", () => {
       { chat: "a/n1", text: "hello" },
       { chat: "a/n1", text: "and more" },
     ]);
-    expect(bannerTitle()).toBe("Untitled");
+    expect(titleLine()).toBe("Untitled");
   });
 
   it("finishing after you left doesn't take you there: it goes into the new chat by its key", async () => {
@@ -328,7 +328,7 @@ describe("the first message", () => {
     expect(newChatFor.value).toBe("b");
     expect(visibleChat.value.get("a")).toBeUndefined();
     expect(field()!.value).toBe("for Ops");
-    expect(bannerTitle()).toBe("New chat");
+    expect(titleLine()).toBe("New chat");
     expect(sent).toEqual([{ chat: "a/n1", text: "hello" }]);
   });
 
@@ -342,7 +342,7 @@ describe("the first message", () => {
     sendKey();
     await flush();
     expect(sent).toEqual([]);
-    expect(bannerTitle()).toBe("New chat");
+    expect(titleLine()).toBe("New chat");
     expect(field()!.value).toBe("hello");
     expect(toasts()).toEqual(["Close another chat first"]);
     expect(newChatFor.value).toBe("a");
@@ -368,7 +368,7 @@ describe("the first message", () => {
     await flush();
     expect(field()!.value).toBe("hello");
     expect(toasts()).toEqual(["Couldn't start a new chat"]);
-    expect(bannerTitle()).toBe("New chat");
+    expect(titleLine()).toBe("New chat");
   });
 });
 
@@ -382,7 +382,7 @@ describe("its title", () => {
     type("hello");
     sendKey();
     await flush();
-    expect(bannerTitle()).toBe("Untitled");
+    expect(titleLine()).toBe("Untitled");
     const lists = () => calls.filter((c) => c.method === "GET" && c.path === "/api/agents/a/sessions").length;
     const before = lists();
     pages.a = { sessions: [...pages.a.sessions, summary({ id: "n1", title: "Hello there" })] };
@@ -391,7 +391,7 @@ describe("its title", () => {
     expect(lists()).toBe(before);
     act(() => void (chatsFrame.value = { t: "sessionsChanged", agentId: "a" }));
     await flush();
-    expect(bannerTitle()).toBe("Hello there");
+    expect(titleLine()).toBe("Hello there");
     // Titled: no more lists for it.
     act(() => void (chatsFrame.value = { t: "sessionsChanged", agentId: "a" }));
     await flush();
@@ -415,7 +415,7 @@ describe("leaving the New chat", () => {
     await flush();
     expect(newChatFor.value).toBeNull();
     expect(visibleChat.value.get("a")).toBeUndefined();
-    expect(bannerTitle()).toBe("Main chat");
+    expect(titleLine()).toBe("Main chat");
     expect(field()!.value).toBe("home draft");
     expect(drafts.get("a")).toBe("home draft");
     expect(creates()).toEqual([]);

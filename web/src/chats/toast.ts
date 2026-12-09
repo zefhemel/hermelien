@@ -1,6 +1,6 @@
 // A short note at the bottom of the screen ("Link copied", "Archived · Undo").
 // Put straight into the page, not rendered by ChatView: it outlives the
-// banner that shows it (a closed chat's banner goes at once), and ChatView,
+// title line that shows it (a closed chat's goes at once), and ChatView,
 // on the first screen, gets no slot for it. One live region, made once and
 // kept, whose text is set: a screen reader announces a change to a region
 // it already knows, not a new element born with its text. Hidden while

@@ -25,7 +25,7 @@ export interface ComposerProps {
   onDraft?: (text: string) => void;
   /** Set to the text field (the chat blurs it on a swipe down). */
   fieldRef?: MutableRef<HTMLTextAreaElement | null>;
-  /** Names the chat ("Reply in …", src/chats/ChatBanner.tsx). */
+  /** Names the chat ("Reply in …", src/chats/ChatTitle.tsx). */
   placeholder?: string;
 }
 

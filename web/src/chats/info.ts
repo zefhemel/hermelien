@@ -1,5 +1,5 @@
 // What the chats chunk knows of each chat (by chat key): its row from the
-// sessions list, for the banner, the composer and Activity's labels. Filled
+// sessions list, for the title line, the composer and Activity's labels. Filled
 // by every page the menu loads, and, for a chat not seen in one yet (a deep
 // link, or a chat opened before a reload), by the agent's first page, asked
 // once.

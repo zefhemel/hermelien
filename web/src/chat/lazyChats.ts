@@ -1,7 +1,7 @@
-// The navigation menu (src/chats/) is its own chunk, with its CSS, so it
-// stays out of the first-screen budget: loaded when the menu opens, which on a
-// wide screen with the menu pinned is right after the first paint (ChatView).
-// Until then the menu's slot is empty. This loader lives outside src/chats/:
+// The navigation menu and the chat's title line (src/chats/) are their own
+// chunk, with its CSS, so they stay out of the first-screen budget: loaded
+// right after the first paint (ChatView). Until then the menu's slot is
+// empty and the header has no title line. This loader lives outside src/chats/:
 // nothing there may be in the entry's static graph (scripts/check-size.mjs).
 
 import { lazy } from "../lazy";

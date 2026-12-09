@@ -33,7 +33,7 @@ import {
 import { applyEvents, deleteDB, getMeta, setMeta, type DB } from "../store/db";
 import type { Requests } from "../sync/actions";
 import { hasMore, loadOlder, resetHistory } from "../sync/history";
-import { ChatComposer, ChatTitle } from "./ChatBanner";
+import { ChatComposer, ChatTitle } from "./ChatTitle";
 import { resetLists } from "./ChatsSection";
 import { chatTitle, knownClosed, refreshInfo, resetInfo } from "./info";
 import { floors } from "./load";
@@ -44,13 +44,13 @@ import { NewChat } from "./newChat";
 import { agent, freshCache, stubMedia, stubObserver, summary } from "./testSetup";
 import { resetViewed } from "./viewed";
 
-// ChatView loads the chunk when another chat is shown: without its install
+// ChatView loads the chunk after its first paint: without its install
 // (installMenu, watchClosed) at import, which would outlive the test.
 vi.mock("./chats", async () => ({
   NavMenu: (await import("./NavMenu")).NavMenu,
   switchChat: (await import("./switch")).switchChat,
-  ChatComposer: (await import("./ChatBanner")).ChatComposer,
-  ChatTitle: (await import("./ChatBanner")).ChatTitle,
+  ChatComposer: (await import("./ChatTitle")).ChatComposer,
+  ChatTitle: (await import("./ChatTitle")).ChatTitle,
   NewChat: (await import("./newChat")).NewChat,
   newChatFor: (await import("./switch")).newChatFor,
   chatTitle: (await import("./info")).chatTitle,

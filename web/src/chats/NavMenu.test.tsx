@@ -11,7 +11,7 @@ import { connection, currentAgent, menuOpen, replaceAgents, resetChat, upsert, v
 import { deleteDB, getMeta, setMeta, type DB } from "../store/db";
 import { resetLists } from "./ChatsSection";
 import { installMenu } from "./menu";
-import { ChatComposer, ChatTitle } from "./ChatBanner";
+import { ChatComposer, ChatTitle } from "./ChatTitle";
 import { NavMenu, SEARCH_MS, SWIPE_PX } from "./NavMenu";
 import { newChatFor, switchChat } from "./switch";
 import { NewChat } from "./newChat";
@@ -23,8 +23,8 @@ import { loadViewed, resetViewed } from "./viewed";
 vi.mock("./chats", async () => ({
   NavMenu: (await import("./NavMenu")).NavMenu,
   switchChat: (await import("./switch")).switchChat,
-  ChatComposer: (await import("./ChatBanner")).ChatComposer,
-  ChatTitle: (await import("./ChatBanner")).ChatTitle,
+  ChatComposer: (await import("./ChatTitle")).ChatComposer,
+  ChatTitle: (await import("./ChatTitle")).ChatTitle,
   NewChat: (await import("./newChat")).NewChat,
   newChatFor: (await import("./switch")).newChatFor,
 }));

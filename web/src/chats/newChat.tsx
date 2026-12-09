@@ -1,8 +1,9 @@
 // A New chat (owner request): shown by the menu's "+" on an agent's header,
 // or ⌘⇧O / Ctrl+Shift+O (chat/lazyChats.ts) for the agent on screen
 // (switch.ts startNewChat). An empty view, in place of the list and the
-// composer (ChatView): the banner reads "New chat" with "‹ Bot Chat" to go
-// back, and the composer, focused, names the agent.
+// composer (ChatView): the title line under the name reads "New chat"
+// (ChatTitle.tsx; the menu goes elsewhere), and the composer, focused,
+// names the agent.
 //
 // Nothing exists until the first message: then the chat is created (one
 // request id per New chat, so a retry gets the same one), switched to, and
