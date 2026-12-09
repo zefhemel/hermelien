@@ -383,7 +383,10 @@ export function chatsScript(flow: ChatsFlow): string {
       });
       const live = [row(NEW_CHAT.id, NEW_CHAT.title, "gui", 0, NEW_CHAT.first)];
       const stored = [row(TRIP.id, TRIP.title, "desktop", 300, TRIP_ROWS.user), row(GARDEN.id, GARDEN.title, "desktop", 7200, "Tomatoes or beans?")];
-      for (let i = 0; i < 4; i++) {
+      // Enough for every list after the turn: the menu refetches on each
+      // sessionsChanged, and the title watch while the chat is untitled.
+      // Past the last, a list falls back to the first recorded (no new chat).
+      for (let i = 0; i < 12; i++) {
         r.call("session.list", { scope: "live", sessions: live }, { cursor: "after-new-chat" });
         r.call("session.list", { scope: "stored", next_cursor: null, sessions: stored }, { cursor: "after-new-chat" });
       }
