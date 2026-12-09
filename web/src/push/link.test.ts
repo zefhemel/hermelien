@@ -2,8 +2,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Prompt } from "../protocol";
 import { task } from "../chat/testTask";
-import { hydratePrompts, jumpRequest, resetChat, upsertPrompt, upsertTask } from "../store/chat";
+import { currentAgent, hydratePrompts, jumpRequest, replaceAgents, resetChat, upsertPrompt, upsertTask } from "../store/chat";
 import { followLink, installLinks, parseLink } from "./link";
+
+// The chats chunk, whose load a test holds back.
+const chats = vi.hoisted(() => ({ openRef: vi.fn(), release: () => {} }));
+vi.mock("../chat/lazyChats", async () => {
+  const { signal } = await import("@preact/signals");
+  return {
+    chatsModule: signal({ openRef: chats.openRef }),
+    loadChats: () => new Promise<void>((r) => (chats.release = r)),
+  };
+});
 
 const prompt: Prompt = {
   id: "p:1",
@@ -116,5 +126,43 @@ describe("installLinks", () => {
     installLinks();
     expect(location.search).toBe("?x=1");
     expect(jumpRequest.value).toBeUndefined();
+  });
+});
+
+describe("a link superseded or given up", () => {
+  const agent = (id: string) => ({ id, name: id, title: "", avatar: "", status: "", unread: 0 });
+
+  it("never switches after a later link took over", async () => {
+    chats.openRef.mockClear();
+    replaceAgents([agent("default"), agent("b")]);
+    const stop1 = followLink({ agentId: "b", session: "s9" });
+    // Link 2 names the chat already shown: it switches nothing.
+    stop1();
+    followLink({ agentId: "default" });
+    expect(currentAgent.value).toBe("default");
+    chats.release();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(chats.openRef).not.toHaveBeenCalled();
+  });
+
+  it("never switches after giving up", async () => {
+    vi.useFakeTimers();
+    chats.openRef.mockClear();
+    replaceAgents([agent("default"), agent("b")]);
+    followLink({ agentId: "b", session: "s9" });
+    vi.advanceTimersByTime(10_000);
+    chats.release();
+    await vi.runAllTimersAsync();
+    expect(chats.openRef).not.toHaveBeenCalled();
+  });
+
+  it("switches when still followed", async () => {
+    chats.openRef.mockClear();
+    replaceAgents([agent("default"), agent("b")]);
+    const stop = followLink({ agentId: "b", session: "s9" });
+    chats.release();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(chats.openRef).toHaveBeenCalledWith("b", "s9");
+    stop();
   });
 });

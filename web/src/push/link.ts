@@ -72,7 +72,8 @@ export function followLink(link: AppLink, opts: { waitMs?: number } = {}): () =>
       if (!asked && agents.value.has(link.agentId)) {
         asked = true;
         const { agentId, session = "" } = link;
-        void loadChats().then(() => chatsModule.peek()?.openRef(agentId, session));
+        // Not once a later link took over, or after giving up.
+        void loadChats().then(() => done || chatsModule.peek()?.openRef(agentId, session));
       }
       return;
     }
