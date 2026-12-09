@@ -58,6 +58,17 @@ export function infoOf(agentId: string, sessionId: string): SessionSummary | und
   return row;
 }
 
+/** Lists the agent's first page anew (Activity, for which chats are open now). */
+export function refreshInfo(agentId: string): void {
+  listSessions(agentId).then(
+    (p) => remember(agentId, p.sessions),
+    () => {},
+  );
+}
+
+/** Whether the chat's row says the server no longer holds it open. */
+export const knownClosed = (chat: string): boolean => chatInfo.value.get(chat)?.open === false;
+
 /** A chat's title for labels: "Bot Chat" for the Bot Chat, "Untitled" while none is known. */
 export function chatTitle(chat: string): string {
   const [agentId, sessionId] = chat.split("/");

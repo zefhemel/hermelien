@@ -5,7 +5,11 @@
 // in the chat; each task opens its sheet. All of the chat shown; and under
 // Running, the running tasks of every other chat of the agent in the store
 // (whichever device opened it), under the chat's title (from the chats
-// chunk; a placeholder until it's in), so they can still be stopped.
+// chunk; a placeholder until it's in), so they can still be stopped. A chat
+// the server no longer holds open is left out: it no longer follows its
+// tasks (it settles them once the chat is open again) nor stops them, so
+// their state here may be long over. Which chats are open is asked anew
+// each time the sheet opens.
 
 import { useContext, useEffect, useRef } from "preact/hooks";
 import { isLiveTask } from "../model";
@@ -50,13 +54,13 @@ export function ActivitySheet({ agentId, onClose, onOpenTask, onJump }: Activity
     .sort((a, b) => timeOf(b.endedAt ?? b.startedAt) - timeOf(a.endedAt ?? a.startedAt));
   const Chats = chatsModule.value;
   const others = promptChats()
-    .filter((k) => k !== chat && k.split("/")[0] === agentId)
+    .filter((k) => k !== chat && k.split("/")[0] === agentId && !Chats?.knownClosed(k))
     .map((k) => [k, tasks(k).value.filter(isLiveTask)] as const)
     .filter(([, list]) => list.length > 0);
-  // For the chats' titles.
+  // For the chats' titles, and which are open.
   const labels = others.length > 0;
   useEffect(() => {
-    if (labels) void loadChats();
+    if (labels) void loadChats().then(() => chatsModule.peek()?.refreshInfo(agentId));
   }, [labels]);
 
   const taskList = (list: Task[], k = chat) => (

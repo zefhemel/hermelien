@@ -33,7 +33,7 @@ import type { Requests } from "../sync/actions";
 import { resetHistory } from "../sync/history";
 import { ChatComposer } from "./ChatBanner";
 import { resetLists } from "./ChatsSection";
-import { chatTitle, resetInfo } from "./info";
+import { chatTitle, knownClosed, refreshInfo, resetInfo } from "./info";
 import { NavMenu } from "./NavMenu";
 import { installLinks } from "../push/link";
 import { openRef, switchChat, watchClosed } from "./switch";
@@ -48,6 +48,8 @@ vi.mock("./chats", async () => ({
   ChatComposer: (await import("./ChatBanner")).ChatComposer,
   chatTitle: (await import("./info")).chatTitle,
   openRef: (await import("./switch")).openRef,
+  knownClosed: (await import("./info")).knownClosed,
+  refreshInfo: (await import("./info")).refreshInfo,
 }));
 
 const updateApi = {
@@ -70,7 +72,7 @@ const pages: Record<string, SessionPage> = {
   a: {
     sessions: [
       summary({ id: "home-a", home: true, title: "" }),
-      summary({ id: "s2", title: "Trip planning for April" }),
+      summary({ id: "s2", title: "Trip planning for April", open: true }),
       summary({ id: "s3", title: "Server logs", running: true }),
       summary({ id: "tg", title: "From the phone", source: "telegram", readOnly: true }),
     ],
@@ -141,7 +143,7 @@ beforeEach(async () => {
   menuOpen.value = false;
   connection.value = "online";
   replaceAgents([agent("a", "Hermie"), agent("b", "Ops")]);
-  chatsModule.value = { NavMenu, switchChat, ChatComposer, chatTitle, openRef } as never;
+  chatsModule.value = { NavMenu, switchChat, ChatComposer, chatTitle, openRef, knownClosed, refreshInfo } as never;
   unwatch = watchClosed();
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -475,6 +477,35 @@ describe("Activity", () => {
     act(() => button("Stop", taskSheet.querySelector(".task-confirm")!)!.click());
     await flush();
     expect(sent.at(-1)).toMatchObject({ t: "task", taskId: "t:s2", agentId: "a", sessionId: "s2", action: "stop" });
+  });
+
+  // The server no longer follows a closed chat (it settles its tasks once
+  // it's open again, and refuses to stop them meanwhile): its tasks' state
+  // here may be long over, so Activity leaves it out. Which chats are open
+  // is asked anew each time the sheet opens.
+  it("leaves out a chat the server no longer holds open", async () => {
+    show();
+    act(() => upsertTask(task({ id: "t:home", agentId: "a", title: "Home helper" })));
+    act(() => upsertTask(task({ id: "t:s2", agentId: "a", sessionId: "s2", title: "Booking trains" })));
+    act(() => upsertTask(task({ id: "t:s3", agentId: "a", sessionId: "s3", kind: "process", title: "Tailing the logs" })));
+    let sheet = await openActivity();
+    await flush();
+    expect([...sheet.querySelectorAll(".activity-chat")].map((l) => l.textContent)).toEqual(["Trip planning for April"]);
+    expect(titles(sheet)).toEqual(["Home helper", "Booking trains"]);
+    act(() => button("Done", sheet)!.click());
+    await act(() => new Promise((r) => setTimeout(r, 200)));
+    expect(host.querySelector(".activity-sheet")).toBeNull();
+
+    // Open again (viewed on another device): listed again when the sheet next opens.
+    const s3 = pages.a.sessions[2];
+    pages.a.sessions[2] = { ...s3, open: true };
+    try {
+      sheet = await openActivity();
+      await flush();
+      expect(titles(sheet)).toEqual(["Home helper", "Booking trains", "Tailing the logs"]);
+    } finally {
+      pages.a.sessions[2] = s3;
+    }
   });
 
   it("lists another chat's running task before the chats chunk is in", async () => {
