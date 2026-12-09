@@ -15,6 +15,7 @@ import type { ClientFrame, Message, Prompt, SessionPage } from "../protocol";
 import {
   chatsFrame,
   connection,
+  jumpRequest,
   currentAgent,
   menuOpen,
   messages,
@@ -23,6 +24,7 @@ import {
   setStatus,
   upsert,
   upsertPrompt,
+  hydratePrompts,
   upsertTask,
   visibleChat,
 } from "../store/chat";
@@ -510,6 +512,69 @@ describe("chips and links", () => {
     await flush();
     await flush();
     expect(currentAgent.value).toBe("a");
+    expect(visibleChat.value.get("a")).toBeUndefined();
+  });
+
+  const link = async (url: string) => {
+    window.history.replaceState(null, "", url);
+    act(() => installLinks());
+    await flush();
+    await flush();
+  };
+
+  it("a link to a card in another chat jumps once that chat is shown, both ways", async () => {
+    vi.stubGlobal("navigator", { ...navigator, onLine: true });
+    act(() => upsertTask(task({ id: "t:s2", agentId: "a", sessionId: "s2", title: "Booking trains" })));
+    show();
+    window.history.replaceState(null, "", "/?agent=a&session=s2&open=t%3As2");
+    act(() => installLinks());
+    // Not before the chat is shown: the Bot Chat's list would take the jump.
+    expect(jumpRequest.value).toBeUndefined();
+    await flush();
+    await flush();
+    expect(visibleChat.value.get("a")).toBe("s2");
+    expect(jumpRequest.value?.id).toBe("t:s2");
+
+    const n = jumpRequest.value!.n;
+    hydratePrompts("a", [{ id: "p:1", agentId: "a", kind: "approval", state: "open", createdAt: "2026-12-09T10:00:00Z", messageId: "", title: "Run it?", detail: "", cautious: false, answer: "" }]);
+    window.history.replaceState(null, "", "/?agent=a&open=p%3A1");
+    act(() => installLinks());
+    expect(jumpRequest.value?.n).toBe(n);
+    await flush();
+    await flush();
+    expect(visibleChat.value.get("a")).toBeUndefined();
+    expect(jumpRequest.value).toEqual({ id: "p:1", n: n + 1 });
+  });
+
+  it("a link to an agent not served is ignored, and never saved as the last agent", async () => {
+    vi.stubGlobal("navigator", { ...navigator, onLine: true });
+    show();
+    await link("/?agent=zed&session=x1");
+    expect(location.search).toBe("");
+    expect(currentAgent.value).toBe("a");
+    expect(visibleChat.value.get("zed")).toBeUndefined();
+    expect(await getMeta(db, "lastAgent")).toBeUndefined();
+  });
+
+  it("on a first launch, a link waits for the agents (a while)", async () => {
+    vi.stubGlobal("navigator", { ...navigator, onLine: true });
+    act(() => replaceAgents([]));
+    show();
+    await link("/?agent=b&session=s9");
+    expect(currentAgent.value).toBe("a");
+    act(() => replaceAgents([agent("a", "Hermie"), agent("b", "Ops")]));
+    await flush();
+    await flush();
+    expect(currentAgent.value).toBe("b");
+    expect(visibleChat.value.get("b")).toBe("s9");
+  });
+
+  it("a link naming the Bot Chat by its own id goes home", async () => {
+    vi.stubGlobal("navigator", { ...navigator, onLine: true });
+    show();
+    await go("a", "s2");
+    await link("/?agent=a&session=home-a");
+    await flush();
     expect(visibleChat.value.get("a")).toBeUndefined();
   });
 });

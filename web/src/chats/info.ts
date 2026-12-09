@@ -27,6 +27,9 @@ export function remember(agentId: string, rows: readonly SessionSummary[]): void
   chatInfo.value = next;
 }
 
+/** The agent's Bot Chat session id, if a page has listed it. */
+export const knownHome = (agentId: string): string | undefined => homes.get(agentId);
+
 /**
  * The agent's Bot Chat session id: known from a page, else from its first
  * page (the Bot Chat comes first), asked for now. Undefined when that fails.

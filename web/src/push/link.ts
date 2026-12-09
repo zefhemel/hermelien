@@ -1,14 +1,14 @@
 // Deep links from notifications and Copy link: /?agent=<id>, with
 // &session=<sid> for a chat other than the Bot Chat and &open=<promptId|taskId>
 // for a card. The query is stripped at once. The link's chat is shown
-// (through the chats chunk) unless it already is; then the chat jumps to the
-// card when it is in the store, waiting a while for sync. A gone card just
-// leaves the chat open.
+// (through the chats chunk, as an @session chip's) unless it already is; then
+// the chat jumps to the card when it is in the store, waiting a while for
+// sync. A gone card just leaves the chat open.
 
 import { effect, untracked } from "@preact/signals";
 import { chatsModule, loadChats } from "../chat/lazyChats";
 import { chatKey } from "../model";
-import { currentAgent, currentChatKey, jumpRequest, prompts, tasks } from "../store/chat";
+import { agents, currentAgent, currentChatKey, jumpRequest, prompts, tasks } from "../store/chat";
 
 export interface AppLink {
   agentId: string;
@@ -29,7 +29,8 @@ export function parseLink(url: string, origin: string): AppLink | null {
   if (!agentId) return null;
   const link: AppLink = { agentId };
   const session = u.searchParams.get("session");
-  if (session) link.session = session;
+  // An id with "/" is no session id: the link is the Bot Chat's.
+  if (session && !session.includes("/")) link.session = session;
   const open = u.searchParams.get("open");
   if (open) link.open = open;
   return link;
@@ -47,28 +48,40 @@ const has = (link: AppLink, id: string) => {
 };
 
 /**
- * Jumps to the link's card: at once when it is in the store, else when it
- * arrives within waitMs (default 10 s). Returns a disposer.
+ * Shows the link's chat, unless it is shown already, once its agent is served
+ * (a first launch learns the agents from the server), through the chats
+ * chunk; then, with a card in the link, jumps to it once that chat is shown
+ * and the card is in the store. Gives up after waitMs (default 10 s): an agent
+ * not served is never switched to. Returns a disposer.
  */
 export function followLink(link: AppLink, opts: { waitMs?: number } = {}): () => void {
+  const chat = chatKey(link.agentId, link.session);
   const id = link.open;
-  if (!id) return () => {};
-  if (untracked(() => has(link, id))) {
-    jump(id);
-    return () => {};
-  }
+  let asked = false;
+  let done = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let dispose = () => {};
   const stop = () => {
+    done = true;
     clearTimeout(timer);
     dispose();
   };
   dispose = effect(() => {
-    if (!has(link, id)) return;
+    if (done) return;
+    if (currentChatKey(currentAgent.value) !== chat) {
+      if (!asked && agents.value.has(link.agentId)) {
+        asked = true;
+        const { agentId, session = "" } = link;
+        void loadChats().then(() => chatsModule.peek()?.openRef(agentId, session));
+      }
+      return;
+    }
+    if (id && !has(link, id)) return;
     stop();
-    untracked(() => jump(id));
+    if (id) untracked(() => jump(id));
   });
-  timer = setTimeout(stop, opts.waitMs ?? 10_000);
+  if (done) dispose();
+  else timer = setTimeout(stop, opts.waitMs ?? 10_000);
   return stop;
 }
 
@@ -78,10 +91,6 @@ function open(url: string): void {
   const link = parseLink(url, location.origin);
   if (!link) return;
   following();
-  if (chatKey(link.agentId, link.session) !== untracked(() => currentChatKey(currentAgent.value))) {
-    const { agentId, session = "" } = link;
-    void loadChats().then(() => chatsModule.peek()?.switchChat(agentId, session));
-  }
   following = followLink(link);
 }
 

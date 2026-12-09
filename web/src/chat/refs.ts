@@ -110,7 +110,7 @@ export function refChat(r: Ref, agentId: string): [string, string] | null {
   const i = r.value.indexOf("/");
   const a = i < 0 ? agentId : r.value.slice(0, i);
   const id = r.value.slice(i + 1);
-  return id && agents.peek().has(a) ? [a, id] : null;
+  return id && !id.includes("/") && agents.peek().has(a) ? [a, id] : null;
 }
 
 /** A chip as HTML: a link for a safe @url, a button for a served chat, else a span with the full value as its title. */

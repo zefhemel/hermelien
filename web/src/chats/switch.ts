@@ -19,7 +19,7 @@ import type { ChatClosedReason } from "../protocol";
 import { chatsFrame, currentAgent, mergeMessages, visibleChat } from "../store/chat";
 import { cache } from "../store/db";
 import { readMeta, writeMeta } from "./cache";
-import { homeOf } from "./info";
+import { homeOf, knownHome } from "./info";
 import { loadChat } from "./load";
 import { toast } from "./toast";
 import { markViewed } from "./viewed";
@@ -39,12 +39,18 @@ export function switchChat(agentId: string, sessionId: string): void {
 }
 
 /**
- * Opens the chat an @session chip names (chat/chipClicks.ts): the agent's
- * Bot Chat when the chip names it by its own session id.
+ * Opens the chat an @session chip (chat/chipClicks.ts) or a link
+ * (push/link.ts) names: the agent's Bot Chat when it's named by its own
+ * session id. Not knowing that id yet, it switches at once and goes home if
+ * the id turns out to be the Bot Chat's.
  */
-export async function openRef(agentId: string, sessionId: string): Promise<void> {
-  const home = await homeOf(agentId);
+export function openRef(agentId: string, sessionId: string): void {
+  const home = knownHome(agentId);
   switchChat(agentId, sessionId === home ? "" : sessionId);
+  if (!sessionId || home !== undefined) return;
+  void homeOf(agentId).then((h) => {
+    if (h === sessionId && visibleChat.peek().get(agentId) === sessionId) goHome(agentId);
+  });
 }
 
 // Reads signals with peek() only: it runs inside watchClosed's effect too.

@@ -394,8 +394,9 @@
 }
 /* A chip naming a served chat opens it (src/chat/chipClicks.ts). */
 button.ref-chip {
-  font-family: inherit;
-  font-weight: inherit;
+  font: inherit;
+  font-size: 0.875em;
+  line-height: 1.5;
   cursor: pointer;
 }
 a.ref-chip,

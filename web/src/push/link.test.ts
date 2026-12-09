@@ -36,6 +36,8 @@ describe("parseLink", () => {
 
   it("reads a chat's session", () => {
     expect(parseLink("https://h/?agent=a&session=s2", "https://h")).toEqual({ agentId: "a", session: "s2" });
+    // Not a session id: the link is the Bot Chat's.
+    expect(parseLink("https://h/?agent=a&session=b%2Fs2", "https://h")).toEqual({ agentId: "a" });
   });
 
   it("needs an agent", () => {

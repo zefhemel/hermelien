@@ -57,6 +57,7 @@ describe("@session chips", () => {
   });
 
   it("in agent markdown: the same buttons, opened by a tap", async () => {
+    expect(renderRich("@session:b/s9/x", "a")).not.toContain("<button");
     const html = renderRich("see @session:b/s9, @session:s2 and @session:zed/s1", "a");
     expect(html).toContain('<button type="button" class="ref-chip ref-session" title="b/s9" data-agent="b" data-session="s9">');
     expect(html).toContain('data-agent="a" data-session="s2"');
