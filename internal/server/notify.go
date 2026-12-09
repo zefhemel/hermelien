@@ -38,8 +38,8 @@ type notification struct {
 type rule func(n *notifier, b *batch, e protocol.Event, v any) (notification, bool)
 
 // notifyRules are the push rules. Order matters; the first rule that returns
-// true wins. rich-types: the scheduled-report rule goes before messageRule.
-var notifyRules = []rule{promptRule, taskRule, messageRule}
+// true wins.
+var notifyRules = []rule{promptRule, taskRule, reportRule, messageRule}
 
 // batch is what the notifier knows about one append as a whole.
 type batch struct {
@@ -123,6 +123,12 @@ func newNotifier(seed protocol.Snapshot, name func(string) string, log *slog.Log
 	b := &batch{endedTask: map[string]string{}}
 	for _, m := range seed.Messages {
 		if _, hist := translate.HistoryRowID(m.ID); hist {
+			continue
+		}
+		if m.Kind != "" { // a report or notice: never the owner's message
+			if m.Kind == protocol.KindReport && m.State == protocol.StateComplete {
+				n.seen.Put("m|"+m.ID, struct{}{})
+			}
 			continue
 		}
 		switch m.Role {
@@ -258,14 +264,44 @@ func taskRule(n *notifier, _ *batch, _ protocol.Event, v any) (notification, boo
 	}, true
 }
 
+// reportRule: a scheduled report delivered to the chat pushes proactively
+// under the chat tag, so the agent's follow-up replaces it. It is a user row
+// but not the owner's message: the follow-up is proactive, not a reply.
+func reportRule(n *notifier, _ *batch, _ protocol.Event, v any) (notification, bool) {
+	m, ok := v.(protocol.Message)
+	if !ok || m.Kind != protocol.KindReport || m.State != protocol.StateComplete || n.isSeen("m|"+m.ID) {
+		return notification{}, false
+	}
+	if _, hist := translate.HistoryRowID(m.ID); hist {
+		return notification{}, false
+	}
+	text := m.Text
+	if m.Title != "" {
+		text = m.Title + ": " + text
+	}
+	body := push.PlainText(text, bodyRunes)
+	if body == "" {
+		return notification{}, false
+	}
+	return notification{
+		key: "m|" + m.ID,
+		Notification: push.Notification{
+			AgentID: m.AgentID, Title: n.title(m.AgentID), Body: body,
+			Tag: m.AgentID + "/chat", Path: chatPath(m.AgentID),
+		},
+		urgency: push.UrgencyNormal, ttl: itemTTL, audience: notForeground,
+	}, true
+}
+
 // messageRule: a user message sent makes the agent's next message a reply
 // (pushed only when nothing is in front), unless it was steered into a reply
 // already streaming or then failed or was cancelled; other agent messages are
-// proactive, or a finished task's follow-up (taking its tag). History rows
-// never push.
+// proactive, or a finished task's follow-up (taking its tag). History rows,
+// reports (reportRule) and notices never push here, nor count as the owner's
+// message; silent replies are never complete, so never push.
 func messageRule(n *notifier, b *batch, _ protocol.Event, v any) (notification, bool) {
 	m, ok := v.(protocol.Message)
-	if !ok {
+	if !ok || m.Kind != "" {
 		return notification{}, false
 	}
 	if _, hist := translate.HistoryRowID(m.ID); hist {

@@ -346,3 +346,121 @@ func TestPushQueueFullDoesNotBlock(t *testing.T) {
 		t.Errorf("warning lacks the tag:\n%s", log.String())
 	}
 }
+
+func nReport(id, title, text string) protocol.Message {
+	return protocol.Message{ID: id, AgentID: "default", Role: protocol.RoleUser, State: protocol.StateComplete,
+		Kind: protocol.KindReport, Title: title, Text: text}
+}
+
+func nNotice(id string, role protocol.Role, text string) protocol.Message {
+	return protocol.Message{ID: id, AgentID: "default", Role: role, State: protocol.StateComplete,
+		Kind: protocol.KindNotice, Text: text}
+}
+
+// A scheduled report pushes once, proactively, under the chat tag; the agent
+// message that follows it is proactive too, and a silent one pushes nothing.
+func TestNotifyScheduledReport(t *testing.T) {
+	for _, tc := range []struct {
+		name, title, text, body string
+	}{
+		{"titled", "Morning brief", "**Rain** at noon", "Morning brief: Rain at noon"},
+		{"untitled", "", "Rain at noon", "Rain at noon"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := testNotifier(t, protocol.Snapshot{}, nil)
+			r := nReport("rep:1", tc.title, tc.text)
+			got := one(t, observe(n, r))
+			want := push.Notification{AgentID: "default", Title: "Hermes", Body: tc.body,
+				Tag: "default/chat", Path: "/?agent=default"}
+			if got.Notification != want || got.key != "m|rep:1" || got.urgency != push.UrgencyNormal ||
+				got.ttl != 24*time.Hour || got.audience != notForeground {
+				t.Errorf("report: %+v", got)
+			}
+			none(t, observe(n, r), "report again")
+		})
+	}
+	t.Run("then the agent's message", func(t *testing.T) {
+		n := testNotifier(t, protocol.Snapshot{}, nil)
+		one(t, observe(n, nReport("rep:1", "Morning brief", "Rain at noon")))
+		got := one(t, observe(n, nReport("rep:1", "Morning brief", "Rain at noon"),
+			nAgentMsg("a:1", protocol.StateComplete, "Take an umbrella")))
+		if got.key != "m|a:1" || got.Tag != "default/chat" || got.audience != notForeground {
+			t.Errorf("follow-up: want proactive: %+v", got)
+		}
+	})
+	t.Run("then a silent agent message", func(t *testing.T) {
+		n := testNotifier(t, protocol.Snapshot{}, nil)
+		one(t, observe(n, nReport("rep:1", "Morning brief", "Rain at noon")))
+		none(t, observe(n, nAgentMsg("a:1", protocol.StateStreaming, "NO_")), "streaming")
+		none(t, observe(n, nAgentMsg("a:1", protocol.StateSilent, "NO_REPLY")), "silent")
+		if s := n.streaming["default"]; s != "" {
+			t.Errorf("streaming not cleared: %q", s)
+		}
+	})
+	t.Run("history row", func(t *testing.T) {
+		n := testNotifier(t, protocol.Snapshot{}, nil)
+		none(t, observe(n, nReport("r:7", "Morning brief", "Rain at noon")), "history report")
+	})
+}
+
+// A silent reply never pushes, and still answers the user's message.
+func TestNotifySilentReply(t *testing.T) {
+	n := testNotifier(t, protocol.Snapshot{}, nil)
+	observe(n, nUserMsg("u:1", protocol.StateComplete))
+	none(t, observe(n, nAgentMsg("a:1", protocol.StateStreaming, "")), "streaming")
+	none(t, observe(n, nAgentMsg("a:1", protocol.StateSilent, "NO_REPLY")), "silent")
+	if s := n.streaming["default"]; s != "" {
+		t.Errorf("streaming not cleared: %q", s)
+	}
+}
+
+// Notices never push and never count as the owner's message.
+func TestNotifyNotices(t *testing.T) {
+	t.Run("compaction", func(t *testing.T) {
+		n := testNotifier(t, protocol.Snapshot{}, nil)
+		none(t, observe(n, nNotice("n:1", protocol.RoleAgent, "Context compacted")), "agent notice")
+	})
+	t.Run("user notice then the agent's message", func(t *testing.T) {
+		n := testNotifier(t, protocol.Snapshot{}, nil)
+		none(t, observe(n, nNotice("n:2", protocol.RoleUser, "Background task finished")), "user notice")
+		if got := one(t, observe(n, nAgentMsg("a:1", protocol.StateComplete, "Done"))); got.audience != notForeground {
+			t.Errorf("want proactive: %+v", got)
+		}
+	})
+	t.Run("user notice beside a finished task", func(t *testing.T) {
+		n := testNotifier(t, protocol.Snapshot{}, nil)
+		observe(n, nTask("t:3", protocol.TaskSubagent, protocol.TaskDone),
+			nNotice("n:3", protocol.RoleUser, "Background task finished"),
+			nAgentMsg("a:1", protocol.StateStreaming, ""))
+		got := one(t, observe(n, nAgentMsg("a:1", protocol.StateComplete, "The flights are researched")))
+		if got.Tag != "default/t:3" || got.audience != notForeground {
+			t.Errorf("follow-up: %+v", got)
+		}
+	})
+	t.Run("user notice after the owner's message", func(t *testing.T) {
+		n := testNotifier(t, protocol.Snapshot{}, nil)
+		observe(n, nUserMsg("u:1", protocol.StateComplete))
+		observe(n, nNotice("n:4", protocol.RoleUser, "Background task finished"))
+		if got := one(t, observe(n, nAgentMsg("a:1", protocol.StateComplete, "On it"))); got.audience != noneForeground {
+			t.Errorf("want a reply: %+v", got)
+		}
+	})
+}
+
+// Seeded reports are not pushed again, and kinded user rows make no reply.
+func TestNotifySeededKinds(t *testing.T) {
+	r := nReport("rep:1", "Morning brief", "Rain at noon")
+	snap := protocol.Snapshot{Messages: []protocol.Message{
+		nAgentMsg("a:1", protocol.StateComplete, "Hi"),
+		r,
+		nNotice("n:1", protocol.RoleUser, "Background task finished"),
+	}}
+	n := testNotifier(t, snap, nil)
+	if s := n.userSent["default"]; s != "" {
+		t.Errorf("userSent %q, want none", s)
+	}
+	none(t, observe(n, r), "seeded report")
+	if got := one(t, observe(n, nAgentMsg("a:2", protocol.StateComplete, "Take an umbrella"))); got.audience != notForeground {
+		t.Errorf("want proactive: %+v", got)
+	}
+}
