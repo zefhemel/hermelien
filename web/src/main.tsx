@@ -2,7 +2,7 @@ import { effect } from "@preact/signals";
 import { render } from "preact";
 import { ChatView, type ChatViewProps } from "./chat/ChatView";
 import { loadCards } from "./chat/lazyCards";
-import { loadChats, menuAtLaunch } from "./chat/lazyChats";
+import { loadChats, menuAtLaunch, newChatKey } from "./chat/lazyChats";
 import { ConnectionContext } from "./chat/ConnectionContext";
 import { draftSaver, drafts } from "./chat/drafts";
 import { freshIds } from "./chat/fresh";
@@ -80,6 +80,7 @@ async function boot(): Promise<void> {
 
   // Before the first render, so the sidebar's slot paints with the chat.
   menuOpen.value = menuAtLaunch();
+  addEventListener("keydown", newChatKey);
   let db: DB | null = null;
   let agentId = DEFAULT_AGENT;
   let draft = consumeRestoredDraft();

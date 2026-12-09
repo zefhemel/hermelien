@@ -4,8 +4,9 @@
 // narrow one it's an overlay that closes on a tap outside, on Escape and
 // after picking a row. Its first section is Chats: every served agent, each
 // a group headed by its face and name. The header is the agent's Bot Chat:
-// tapping it opens it, and its chevron shows or hides the agent's other chats
-// underneath (ChatsSection.tsx). A swipe to the left closes the overlay too.
+// tapping it opens it, its "+" starts a New chat with the agent (newChat.tsx),
+// and its chevron shows or hides the agent's other chats underneath
+// (ChatsSection.tsx). A swipe to the left closes the overlay too.
 // The current agent's group is open; the others show their header only,
 // until expanded. Search applies to the open groups.
 
@@ -16,7 +17,7 @@ import { lookOf } from "../chat/look";
 import type { Agent } from "../protocol";
 import { agents, currentAgent, currentChatKey, menuOpen } from "../store/chat";
 import { ChatsSection } from "./ChatsSection";
-import { switchChat } from "./switch";
+import { newChatFor, startNewChat, switchChat } from "./switch";
 import { isUnread, loadViewed, markViewed } from "./viewed";
 
 /** The search waits this long after the last keystroke. */
@@ -47,7 +48,8 @@ export function NavMenu() {
   const [text, setText] = useState("");
   const [q, setQ] = useState("");
   const current = currentAgent.value;
-  const visible = currentChatKey(current);
+  // A New chat shows none of the agent's chats.
+  const visible = newChatFor.value === current ? "" : currentChatKey(current);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set([current]));
   const touch = useRef<{ x: number; y: number } | null>(null);
 
@@ -73,6 +75,10 @@ export function NavMenu() {
 
   const pick = (agentId: string, sessionId: string) => {
     switchChat(agentId, sessionId);
+    if (!wide) close();
+  };
+  const startNew = (agentId: string) => {
+    startNewChat(agentId);
     if (!wide) close();
   };
   const toggle = (id: string) =>
@@ -125,6 +131,7 @@ export function NavMenu() {
                 q={q}
                 onToggle={() => toggle(a.id)}
                 onPick={pick}
+                onNew={() => startNew(a.id)}
               />
             ))}
           </section>
@@ -141,9 +148,10 @@ interface AgentGroupProps {
   q: string;
   onToggle: () => void;
   onPick: (agentId: string, sessionId: string) => void;
+  onNew: () => void;
 }
 
-function AgentGroup({ agent, expanded, visible, q, onToggle, onPick }: AgentGroupProps) {
+function AgentGroup({ agent, expanded, visible, q, onToggle, onPick, onNew }: AgentGroupProps) {
   const look = lookOf(agent);
   const open = visible === agent.id;
   return (
@@ -153,6 +161,9 @@ function AgentGroup({ agent, expanded, visible, q, onToggle, onPick }: AgentGrou
           <BotFace mood="idle" picture={look.avatar} shape={look.shape} color={look.color || undefined} />
           <span class="nav-agent-name">{look.title}</span>
           {!open && isUnread(agent.id) && <span class="nav-unread" role="img" aria-label="Unread" />}
+        </button>
+        <button type="button" class="nav-new" aria-label={`New chat with ${look.title}`} onClick={onNew}>
+          <span aria-hidden="true">+</span>
         </button>
         <button type="button" class="nav-toggle" aria-expanded={expanded} aria-label={expanded ? `Hide ${look.title}'s chats` : `Show ${look.title}'s chats`} onClick={onToggle}>
           <span class="nav-chevron" aria-hidden="true" />

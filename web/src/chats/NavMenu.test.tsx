@@ -13,7 +13,8 @@ import { resetLists } from "./ChatsSection";
 import { installMenu } from "./menu";
 import { ChatComposer } from "./ChatBanner";
 import { NavMenu, SWIPE_PX } from "./NavMenu";
-import { switchChat } from "./switch";
+import { newChatFor, switchChat } from "./switch";
+import { NewChat } from "./newChat";
 import { agent, freshCache, setWide, stubApi, stubMedia, stubObserver, summary } from "./testSetup";
 import { resetViewed } from "./viewed";
 
@@ -23,6 +24,8 @@ vi.mock("./chats", async () => ({
   NavMenu: (await import("./NavMenu")).NavMenu,
   switchChat: (await import("./switch")).switchChat,
   ChatComposer: (await import("./ChatBanner")).ChatComposer,
+  NewChat: (await import("./newChat")).NewChat,
+  newChatFor: (await import("./switch")).newChatFor,
 }));
 
 const updateApi = {
@@ -103,7 +106,7 @@ describe("wide screens (≥ 900 px)", () => {
 
   it("show the menu as a sidebar beside the chat, and remember the burger's toggle", async () => {
     stubApi(pages);
-    chatsModule.value = { NavMenu, switchChat, ChatComposer } as never;
+    chatsModule.value = { NavMenu, switchChat, ChatComposer, NewChat, newChatFor } as never;
     menuOpen.value = true;
     uninstall = installMenu();
     act(() => render(<ChatView agentId="a" onSend={() => {}} updateApi={updateApi as never} />, host));

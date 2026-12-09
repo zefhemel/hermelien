@@ -16,8 +16,12 @@
 //
 // A chat the server closes (chatClosed) while it's shown goes home, with a
 // toast; so does a chat archived here.
+//
+// A New chat (newChat.tsx) is shown in place of an agent's chats: its
+// visible chat is the Bot Chat meanwhile (nothing else exists yet), and
+// newChatFor names the agent. Any switch leaves it.
 
-import { effect } from "@preact/signals";
+import { effect, signal } from "@preact/signals";
 import { drafts } from "../chat/drafts";
 import { chatKey } from "../model";
 import type { ChatClosedReason } from "../protocol";
@@ -30,6 +34,17 @@ import { homeOf, knownHome } from "./info";
 import { floors, isLocal, loadChat } from "./load";
 import { toast } from "./toast";
 import { markViewed } from "./viewed";
+
+/** The agent whose New chat is shown, if any. */
+export const newChatFor = signal<string | null>(null);
+
+/** Shows an empty New chat with the agent: nothing is created until its first message (newChat.tsx). */
+export function startNewChat(agentId: string): void {
+  show(agentId, "", true);
+}
+
+/** A New chat with the agent on screen (the shortcut, chat/lazyChats.ts). */
+export const newChat = () => startNewChat(currentAgent.peek());
 
 /** Shows the chat: sessionId "" is the agent's Bot Chat. */
 export function switchChat(agentId: string, sessionId: string): void {
@@ -61,18 +76,21 @@ export function openRef(agentId: string, sessionId: string): void {
 }
 
 // Reads signals with peek() only: it runs inside watchClosed's effect too.
-function show(agentId: string, sessionId: string): void {
+// fresh: a New chat with the agent, whose Bot Chat isn't shown.
+function show(agentId: string, sessionId: string, fresh = false): void {
   const was = currentAgent.peek();
   const from = chatKey(was, visibleChat.peek().get(was));
   const to = chatKey(agentId, sessionId);
   const next = new Map(visibleChat.peek());
   if (sessionId) next.set(agentId, sessionId);
   else next.delete(agentId);
-  // Both in one render: Preact debounces the renders signal writes cause.
+  const wasNew = newChatFor.peek() === was;
+  // All in one render: Preact debounces the renders signal writes cause.
   visibleChat.value = next;
   currentAgent.value = agentId;
-  markViewed(from);
-  markViewed(to);
+  newChatFor.value = fresh ? agentId : null;
+  if (!wasNew) markViewed(from);
+  if (!fresh) markViewed(to);
   if (agentId !== was) writeMeta("lastAgent", agentId);
   if (from === to) return;
   // A keystroke in the new chat's composer cancels the old one's pending save.

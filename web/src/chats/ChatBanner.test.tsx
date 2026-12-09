@@ -39,7 +39,8 @@ import { chatTitle, knownClosed, refreshInfo, resetInfo } from "./info";
 import { floors } from "./load";
 import { NavMenu } from "./NavMenu";
 import { installLinks } from "../push/link";
-import { openRef, switchChat, watchClosed } from "./switch";
+import { newChatFor, openRef, switchChat, watchClosed } from "./switch";
+import { NewChat } from "./newChat";
 import { agent, freshCache, stubMedia, stubObserver, summary } from "./testSetup";
 import { resetViewed } from "./viewed";
 
@@ -49,6 +50,8 @@ vi.mock("./chats", async () => ({
   NavMenu: (await import("./NavMenu")).NavMenu,
   switchChat: (await import("./switch")).switchChat,
   ChatComposer: (await import("./ChatBanner")).ChatComposer,
+  NewChat: (await import("./newChat")).NewChat,
+  newChatFor: (await import("./switch")).newChatFor,
   chatTitle: (await import("./info")).chatTitle,
   openRef: (await import("./switch")).openRef,
   knownClosed: (await import("./info")).knownClosed,
@@ -147,7 +150,7 @@ beforeEach(async () => {
   menuOpen.value = false;
   connection.value = "online";
   replaceAgents([agent("a", "Hermie"), agent("b", "Ops")]);
-  chatsModule.value = { NavMenu, switchChat, ChatComposer, chatTitle, openRef, knownClosed, refreshInfo } as never;
+  chatsModule.value = { NavMenu, switchChat, ChatComposer, NewChat, newChatFor, chatTitle, openRef, knownClosed, refreshInfo } as never;
   unwatch = watchClosed();
   host = document.createElement("div");
   document.body.appendChild(host);

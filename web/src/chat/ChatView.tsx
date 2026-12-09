@@ -5,7 +5,8 @@
 //
 // It shows the agent's visible chat (store/chat.ts visibleChat). A chat other
 // than the Bot Chat gets the chats chunk's composer, which brings the chat's
-// banner (src/chats/ChatBanner.tsx).
+// banner (src/chats/ChatBanner.tsx). A New chat (src/chats/newChat.tsx)
+// takes the place of the list and the composer.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Message } from "../protocol";
@@ -96,6 +97,7 @@ export function ChatView({ agentId, onSend, onDraft, loadHistory, onRetry, onLog
     if (menu) void loadChats();
   }, [menu, online]);
   const Bottom = (chat !== agentId && Chats?.ChatComposer) || Composer;
+  const New = Chats?.newChatFor.value == agentId && Chats.NewChat;
   const taskList = tasks(chat).value;
   const [activity, setActivity] = useState(false);
   const attention = attentionOf(prompts(chat).value, taskList);
@@ -173,17 +175,23 @@ export function ChatView({ agentId, onSend, onDraft, loadHistory, onRetry, onLog
       >
         {Update && <Update connection={connection.value} api={updateApi} onUpdating={setUpdating} />}
       </Header>
-      <MessageList
-        agentId={agentId}
-        loadHistory={loadHistory}
-        onRetry={onRetry}
-        onOpenTask={openTaskSheet}
-        jumpTo={jumpRequest.value}
-        onPinnedChange={(p) => (pinned.current = p)}
-      />
-      {/* In the composer's flow: the list gives it room, as when the composer grows. */}
-      {cards && <cards.ComposerTop key={agentId} agentId={agentId} agentName={look.title} online={connection.value === "online"} />}
-      <Bottom key={chat} onSend={onSend} initialText={drafts.get(chat)} onDraft={onDraft} fieldRef={field} />
+      {New ? (
+        <New agentId={agentId} onSend={onSend} />
+      ) : (
+        <>
+          <MessageList
+            agentId={agentId}
+            loadHistory={loadHistory}
+            onRetry={onRetry}
+            onOpenTask={openTaskSheet}
+            jumpTo={jumpRequest.value}
+            onPinnedChange={(p) => (pinned.current = p)}
+          />
+          {/* In the composer's flow: the list gives it room, as when the composer grows. */}
+          {cards && <cards.ComposerTop key={agentId} agentId={agentId} agentName={look.title} online={connection.value === "online"} />}
+          <Bottom key={chat} onSend={onSend} initialText={drafts.get(chat)} onDraft={onDraft} fieldRef={field} />
+        </>
+      )}
       {editing && cards && (
         <cards.BotSheet
           agentId={agentId}

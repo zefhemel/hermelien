@@ -1,5 +1,5 @@
-// The sessions REST API (internal/server/sessions.go): an agent's chats, and
-// archiving one.
+// The sessions REST API (internal/server/sessions.go): an agent's chats,
+// creating one, and archiving one.
 
 import { apiFetch } from "../api";
 import type { SessionPage } from "../protocol";
@@ -34,4 +34,18 @@ export async function archiveSession(agentId: string, sessionId: string, archive
     body: JSON.stringify({ archived, requestId: newClientId() }),
     fallback: archived ? "Couldn't archive" : "Couldn't restore",
   });
+}
+
+/**
+ * Creates a chat (untitled: Hermes titles it from its first message) and
+ * returns its session id. A retry with the same requestId gets the same chat.
+ */
+export async function createSession(agentId: string, requestId: string): Promise<string> {
+  const { id } = await apiFetch<{ id: string }>(base(agentId), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ requestId }),
+    fallback: "Couldn't start a new chat",
+  });
+  return id;
 }

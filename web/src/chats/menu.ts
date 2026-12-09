@@ -7,6 +7,7 @@
 import { effect } from "@preact/signals";
 import { MENU_KEY, menuAtLaunch } from "../chat/lazyChats";
 import { currentAgent, currentChatKey, menuOpen } from "../store/chat";
+import { newChatFor } from "./switch";
 import { markViewed } from "./viewed";
 
 /** Wide enough for the sidebar: src/chat/lazyChats.ts's, copied so the entry can keep it inlined. */
@@ -27,7 +28,9 @@ export function installMenu(): () => void {
     }
   });
   const onHide = () => {
-    if (document.visibilityState === "hidden") markViewed(currentChatKey(currentAgent.peek()));
+    const a = currentAgent.peek();
+    // A New chat shows none of the agent's chats.
+    if (document.visibilityState === "hidden" && newChatFor.peek() !== a) markViewed(currentChatKey(a));
   };
   document.addEventListener("visibilitychange", onHide);
   return () => {

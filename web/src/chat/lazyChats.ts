@@ -8,6 +8,18 @@ import { lazy } from "../lazy";
 
 export const [chatsModule, loadChats] = lazy(() => import("../chats/chats"));
 
+/**
+ * The window's keydown (main.tsx): ⌘⇧O (Ctrl+Shift+O off a Mac) starts a
+ * New chat with the agent on screen, the chunk loaded first if need be. Not
+ * while an IME composes.
+ */
+export function newChatKey(e: KeyboardEvent): void {
+  if (e.shiftKey && /^o$/i.test(e.key) && !e.isComposing && (/Mac|iP/.test(navigator.platform) ? e.metaKey : e.ctrlKey)) {
+    e.preventDefault();
+    void loadChats().then(() => chatsModule.peek()?.newChat());
+  }
+}
+
 /** Wide enough for the menu to sit beside the chat (also in chrome.css and chats.css). */
 export const WIDE = "(min-width: 900px)";
 

@@ -160,6 +160,24 @@
   text-align: left;
   cursor: pointer;
 }
+/* "+": a New chat with the agent, left of the chevron. */
+.nav-new {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 22px;
+  font-weight: 300;
+  line-height: 1;
+  cursor: pointer;
+}
 .nav-toggle {
   flex: none;
   display: grid;
@@ -234,6 +252,7 @@
   cursor: pointer;
 }
 .nav-agent-pick:hover,
+.nav-new:hover,
 .nav-toggle:hover,
 .nav-row:hover {
   background: color-mix(in srgb, var(--ink) 5%, transparent);
