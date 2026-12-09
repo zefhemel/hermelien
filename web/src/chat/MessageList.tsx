@@ -229,10 +229,12 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
   });
 
   // "Jump to chat" (Activity): bring a card into view just under the header,
-  // and flash it so the eye finds it.
+  // and flash it so the eye finds it. A request made before this list
+  // mounted (an earlier list's) is not one.
+  const mountJump = useRef(jumpTo);
   useLayoutEffect(() => {
     const ctl = parts.current?.ctl;
-    if (!jumpTo || !ctl) return;
+    if (!jumpTo || !ctl || jumpTo === mountJump.current) return;
     const i = model.items.findIndex((m) => cardId(m) === jumpTo.id);
     if (i < 0) return;
     ctl.jumpTo(i);

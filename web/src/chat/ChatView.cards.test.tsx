@@ -8,6 +8,7 @@ import { connection, hydratePrompts, jumpRequest, resetChat, setStatus, upsert }
 import { ChatView } from "./ChatView";
 import { ListRow } from "./list/ListRow";
 import { cardModule } from "./lazyCards";
+import { ScrollController } from "./list/ScrollController";
 
 // The cards chunk can't be fetched (offline, not cached yet).
 const { loadCards } = vi.hoisted(() => ({ loadCards: vi.fn(() => Promise.reject(new Error("offline"))) }));
@@ -177,5 +178,41 @@ describe("ChatView jumping from Activity", () => {
     act(() => host.querySelector<HTMLButtonElement>(".test-jump")!.click());
     expect(jumpRequest.value).toEqual({ id: "p:1", n: 1 });
     expect(host.querySelector(".test-jump")).toBeNull();
+  });
+
+  it("a list mounted later doesn't jump to a card asked for before", async () => {
+    const jump = vi.spyOn(ScrollController.prototype, "jumpTo");
+    const prompt: Prompt = {
+      id: "p:1",
+      agentId: "default",
+      kind: "approval",
+      state: "open",
+      createdAt: "2026-12-08T10:00:00.000Z",
+      messageId: "",
+      title: "Hermes wants to run a command",
+      detail: "",
+      cautious: false,
+      answer: "",
+    };
+    const view = <ChatView agentId="default" onSend={() => {}} updateApi={updateApi as never} />;
+    act(() => {
+      hydratePrompts("default", [prompt]);
+      render(view, host);
+    });
+    act(() => {
+      jumpRequest.value = { id: "p:1", n: 1 };
+    });
+    expect(jump).toHaveBeenCalledTimes(1);
+    // Logged out and in again: a fresh list.
+    act(() => render(null, host));
+    act(() => render(view, host));
+    await act(async () => {});
+    expect(jump).toHaveBeenCalledTimes(1);
+    // A new request still jumps.
+    act(() => {
+      jumpRequest.value = { id: "p:1", n: 2 };
+    });
+    expect(jump).toHaveBeenCalledTimes(2);
+    jump.mockRestore();
   });
 });
