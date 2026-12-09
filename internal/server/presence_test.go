@@ -11,6 +11,13 @@ import (
 	"hermelien/internal/protocol"
 )
 
+// presence is presenceLocked for tests, which don't hold mu.
+func (h *hub) presence() presence {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.presenceLocked()
+}
+
 // waitPresence polls the hub's presence until ok holds (at most 2 s).
 func waitPresence(t *testing.T, e *env, what string, ok func(presence) bool) {
 	t.Helper()
@@ -55,18 +62,22 @@ func TestPresenceDevices(t *testing.T) {
 	waitPresence(t, e, "the device in front", func(p presence) bool { return p.any && p.devices[dev] })
 	before := maps.Clone(e.srv.hub.presence().devices)
 
-	// A client without the cookie counts as foreground but adds no device.
+	// A client without the cookie is given a device of its own at upgrade
+	// (it is a new device, not this one).
 	anon := e.synced()
 	anon.send(protocol.VisibilityFrame{Visible: true})
 	c.send(protocol.VisibilityFrame{Visible: false})
-	waitPresence(t, e, "only the anonymous client in front", func(p presence) bool { return p.any && !p.devices[dev] })
-	if p := e.srv.hub.presence(); len(p.devices) != 0 {
-		t.Errorf("devices %v, want none (had %v)", p.devices, before)
+	waitPresence(t, e, "only the new client in front", func(p presence) bool { return p.any && !p.devices[dev] && len(p.devices) == 1 })
+	anonDevs := maps.Clone(e.srv.hub.presence().devices)
+	if len(anonDevs) != 1 {
+		t.Errorf("devices %v, want the new client's only (had %v)", anonDevs, before)
 	}
 	c.send(protocol.VisibilityFrame{Visible: true})
 	waitPresence(t, e, "both in front", func(p presence) bool { return p.any && p.devices[dev] })
-	if p := e.srv.hub.presence(); !maps.Equal(p.devices, before) {
-		t.Errorf("devices %v, want %v", p.devices, before)
+	want := maps.Clone(before)
+	maps.Copy(want, anonDevs)
+	if p := e.srv.hub.presence(); !maps.Equal(p.devices, want) {
+		t.Errorf("devices %v, want %v", p.devices, want)
 	}
 }
 

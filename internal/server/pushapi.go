@@ -54,6 +54,37 @@ func deviceOf(r *http.Request) string {
 	return c.Value
 }
 
+// newDeviceID is a fresh device id (16 random bytes, base64url).
+func newDeviceID() string {
+	id := make([]byte, 16)
+	rand.Read(id) // never fails (crypto/rand)
+	return base64.RawURLEncoding.EncodeToString(id)
+}
+
+// setDeviceCookie gives r's device the id device, for 400 days.
+func setDeviceCookie(w http.ResponseWriter, r *http.Request, device string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     deviceCookie,
+		Value:    device,
+		Path:     "/",
+		MaxAge:   deviceCookieMaxAge,
+		HttpOnly: true,
+		Secure:   auth.HTTPS(r),
+		SameSite: http.SameSiteStrictMode,
+	})
+}
+
+// deviceFor is r's device: its cookie, or a new id given to it now (the
+// cookie is set on w, which must not have been written yet).
+func deviceFor(w http.ResponseWriter, r *http.Request) string {
+	if d := deviceOf(r); d != "" {
+		return d
+	}
+	d := newDeviceID()
+	setDeviceCookie(w, r, d)
+	return d
+}
+
 // pushServiceSuffixes are the host suffixes of the known push services
 // (Mozilla, Apple, Windows); FCM is one exact host.
 var pushServiceSuffixes = []string{".push.services.mozilla.com", ".push.apple.com", ".notify.windows.com"}
@@ -131,12 +162,11 @@ func (s *Server) putPushSubscription(w http.ResponseWriter, r *http.Request) {
 		badSubscription(w)
 		return
 	}
+	// The socket's upgrade normally gave this device its cookie already.
 	device := deviceOf(r)
 	newDevice := device == ""
 	if newDevice {
-		id := make([]byte, 16)
-		rand.Read(id) // never fails (crypto/rand)
-		device = base64.RawURLEncoding.EncodeToString(id)
+		device = newDeviceID()
 	}
 	origin := "http://" + r.Host
 	if auth.HTTPS(r) {
@@ -156,15 +186,7 @@ func (s *Server) putPushSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if newDevice {
-		http.SetCookie(w, &http.Cookie{
-			Name:     deviceCookie,
-			Value:    device,
-			Path:     "/",
-			MaxAge:   deviceCookieMaxAge,
-			HttpOnly: true,
-			Secure:   auth.HTTPS(r),
-			SameSite: http.SameSiteStrictMode,
-		})
+		setDeviceCookie(w, r, device)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

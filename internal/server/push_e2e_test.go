@@ -1,9 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -200,5 +203,72 @@ func TestPushOffHasNoHook(t *testing.T) {
 	e := newActionEnv(t, newFakeAgent(), Config{}, nil)
 	if e.srv.hub.notify != nil || e.srv.notifier != nil {
 		t.Error("push is off but a notifier is installed")
+	}
+}
+
+// A device that enables notifications while its page is open: the socket
+// was opened before the device had a cookie, so the upgrade gives it one and
+// the subscription stored next carries the same id. A "needs you" push then
+// skips that device while it is in front.
+func TestFirstEnableSkipsTheDeviceInFront(t *testing.T) {
+	svc := pushtest.New(t)
+	e := newActionEnv(t, newFakeAgent(), pushCfg(t, svc), func(j *journal.Journal) { storeSubs(t, svc, j) })
+
+	ws, res, err := websocket.Dial(e.ctx, "ws"+strings.TrimPrefix(e.hs.URL, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ws.CloseNow() })
+	var dev string
+	for _, c := range res.Cookies() {
+		if c.Name == deviceCookie {
+			dev = c.Value
+		}
+	}
+	if len(dev) != deviceIDLen {
+		t.Fatalf("the upgrade set no device cookie: %v", res.Header["Set-Cookie"])
+	}
+	c := &client{t: t, ws: ws, frames: make(chan any, 1000), ctx: e.ctx}
+	go func() {
+		defer close(c.frames)
+		for {
+			_, b, err := ws.Read(e.ctx)
+			if err != nil {
+				return
+			}
+			if f, err := decodeServerFrame(b); err == nil {
+				c.frames <- f
+			}
+		}
+	}()
+	c.send(protocol.HelloFrame{})
+	c.until(isEvents)
+	c.send(protocol.VisibilityFrame{Visible: true})
+
+	// The Enable tap: the PUT carries the cookie from the upgrade.
+	tg := svc.Subscribe(t, "me")
+	b64 := base64.RawURLEncoding.EncodeToString
+	body, _ := json.Marshal(subBody{Endpoint: tg.Endpoint, Keys: subKeys{P256DH: b64(tg.Keys.P256DH), Auth: b64(tg.Keys.Auth)}})
+	req, _ := http.NewRequest("PUT", e.hs.URL+"/api/push/subscription", bytes.NewReader(body))
+	req.Header.Set("Cookie", deviceCookie+"="+dev)
+	put, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put.Body.Close()
+	if put.StatusCode != http.StatusNoContent {
+		t.Fatalf("PUT: %d", put.StatusCode)
+	}
+	if c := deviceSetCookie(put); c != nil {
+		t.Errorf("the PUT minted another device: %v", c.Value)
+	}
+
+	waitPresence(t, e, "this device in front", func(p presence) bool { return p.devices[dev] })
+	approvalN := notification{Notification: push.Notification{AgentID: "default", Title: "Hermes", Body: "Hermes wants to delete a folder",
+		Tag: "default/p:1", Path: "/?agent=default&open=p%3A1", Renotify: true}, urgency: push.UrgencyHigh, ttl: time.Hour, audience: notForeground}
+	e.srv.deliver(e.ctx, job{approvalN, e.srv.hub.presence()})
+	got := names(svc.Received())
+	if len(got) != 2 || got[0] == "me" || got[1] == "me" {
+		t.Errorf("sent to %v, want d1 and d2 only", got)
 	}
 }

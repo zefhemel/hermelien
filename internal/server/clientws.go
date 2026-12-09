@@ -36,7 +36,7 @@ const (
 type session struct {
 	srv    *Server
 	ws     *websocket.Conn
-	device string // the device cookie at upgrade ("" if none); set once
+	device string // the device cookie at upgrade (given one then if it had none); set once
 
 	// visible is whether the client said its page is visible (guarded by
 	// hub.mu, read by hub.presenceLocked).
@@ -50,12 +50,16 @@ type session struct {
 }
 
 func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
+	// A device without a cookie gets one with the upgrade (browsers keep
+	// Set-Cookie from a 101), so a subscription it stores later names the
+	// same device as this socket.
+	device := deviceFor(w, r)
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: s.cfg.OriginPatterns})
 	if err != nil {
 		return // Accept wrote the response
 	}
 	ws.SetReadLimit(maxClientFrame)
-	sess := &session{srv: s, ws: ws, device: deviceOf(r), wake: make(chan struct{}, 1), done: make(chan struct{})}
+	sess := &session{srv: s, ws: ws, device: device, wake: make(chan struct{}, 1), done: make(chan struct{})}
 	defer s.hub.remove(sess) // added on hello
 
 	ctx, cancel := context.WithCancel(r.Context())
