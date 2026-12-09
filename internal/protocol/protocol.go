@@ -495,6 +495,8 @@ func ChatKey(agentID, sessionID string) string {
 }
 
 // SessionSummary is one chat of an agent in the sessions list.
+//
+// protogen:root
 type SessionSummary struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
@@ -516,6 +518,8 @@ type SessionSummary struct {
 
 // SessionPage is one page of an agent's sessions list; Next is the cursor of
 // the following page, nil on the last.
+//
+// protogen:root
 type SessionPage struct {
 	Sessions []SessionSummary `json:"sessions"`
 	Next     *string          `json:"next,omitempty"`

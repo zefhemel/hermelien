@@ -365,6 +365,38 @@ export interface VisibilityFrame {
   visible: boolean;
 }
 
+/** SessionSummary is one chat of an agent in the sessions list. */
+export interface SessionSummary {
+  id: string;
+  title: string;
+  /** Preview is a short line of the chat: Hermes's preview, else the last reply. */
+  preview: string;
+  /** Source is where the chat started (e.g. "desktop", "telegram"). */
+  source: string;
+  /** RFC 3339 timestamp. */
+  lastActiveAt: string;
+  messages: number;
+  running: boolean;
+  /** Home: it is the agent's Bot Chat. */
+  home: boolean;
+  /** Open: the server holds it open now. */
+  open: boolean;
+  /**
+   * ReadOnly: a messaging-lane chat (the server's verdict; the client never
+   * guesses from Source). It has no composer and refuses sends.
+   */
+  readOnly: boolean;
+}
+
+/**
+ * SessionPage is one page of an agent's sessions list; Next is the cursor of
+ * the following page, nil on the last.
+ */
+export interface SessionPage {
+  sessions: SessionSummary[];
+  next?: string;
+}
+
 /**
  * QuestionAnswer is the answer to one question: the picked choices, free
  * text ("Other"), or skipped.
@@ -449,6 +481,8 @@ export interface Wire {
   Question: Question;
   Task: Task;
   Status: Status;
+  SessionSummary: SessionSummary;
+  SessionPage: SessionPage;
   EventsFrame: EventsFrame;
   SnapshotFrame: SnapshotFrame;
   LiveFrame: LiveFrame;
@@ -466,6 +500,8 @@ export const SCHEMAS: Readonly<Record<keyof Wire, Readonly<Record<string, string
   Question: { id: "string", text: "string", choices: "string[]?", recommended: "number", multi: "boolean" },
   Task: { id: "string", agentId: "string", sessionId: "string?", kind: "TaskKind", state: "TaskState", title: "string", summary: "string", steps: "Step[]?", startedAt: "string", endedAt: "string?", canSteer: "boolean", canStop: "boolean", messageId: "string" },
   Status: { status: "string", sessionId: "string?" },
+  SessionSummary: { id: "string", title: "string", preview: "string", source: "string", lastActiveAt: "string", messages: "number", running: "boolean", home: "boolean", open: "boolean", readOnly: "boolean" },
+  SessionPage: { sessions: "SessionSummary[]", next: "string?" },
   EventsFrame: { events: "Event[]", cursor: "number" },
   SnapshotFrame: { cursor: "number", agents: "Agent[]", messages: "Message[]", prompts: "Prompt[]", tasks: "Task[]" },
   LiveFrame: { agentId: "string", messageId: "string", sessionId: "string?", offset: "number", delta: "string" },

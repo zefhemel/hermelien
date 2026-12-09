@@ -67,3 +67,18 @@ func TestUntaggedEventFieldIsAnError(t *testing.T) {
 		t.Fatalf("generate = %v, want an error naming the untagged field", err)
 	}
 }
+
+func TestMarkedRootTypesAreGenerated(t *testing.T) {
+	got, err := generate("../../internal/protocol")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"export interface SessionPage {", "export interface SessionSummary {", "SessionPage: {"} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("generated file lacks %q", want)
+		}
+	}
+	if strings.Contains(string(got), "protogen:root") {
+		t.Error("the marker leaked into the generated file")
+	}
+}

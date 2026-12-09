@@ -10,6 +10,8 @@
 //     (MESSAGE_STATES) and its union type (MessageState);
 //   - the EventType constants, whose "// Data: X" comments name their data,
 //     become the Event union;
+//   - a type whose doc has a line "protogen:root" is generated even though no
+//     frame reaches it (REST bodies, e.g. SessionPage), and counts as received;
 //   - the types a client receives get runtime field specs (SCHEMAS) for the
 //     generic validator in web/src/protocol.ts.
 //
@@ -65,6 +67,7 @@ type pkg struct {
 	enums  map[string][]string
 	events []event
 	frames []frame
+	roots  []string // types marked "protogen:root"
 }
 
 type event struct {
@@ -123,8 +126,13 @@ func (p *pkg) addSpec(gd *ast.GenDecl, s ast.Spec) error {
 		if doc == nil && len(gd.Specs) == 1 {
 			doc = gd.Doc
 		}
+		text := doc.Text()
+		if strings.Contains(text, "protogen:root\n") {
+			text = strings.Replace(text, "protogen:root\n", "", 1)
+			p.roots = append(p.roots, s.Name.Name)
+		}
 		p.types[s.Name.Name] = s
-		p.docs[s.Name.Name] = doc.Text()
+		p.docs[s.Name.Name] = text
 		p.order = append(p.order, s.Name.Name)
 	case *ast.ValueSpec:
 		if gd.Tok == token.CONST {
@@ -360,6 +368,12 @@ func generate(dir string) ([]byte, error) {
 	for _, e := range p.events {
 		roots = append(roots, e.data)
 		if err := p.reach(e.data, received, true); err != nil {
+			return nil, err
+		}
+	}
+	for _, r := range p.roots {
+		roots = append(roots, r)
+		if err := p.reach(r, received, true); err != nil {
 			return nil, err
 		}
 	}
