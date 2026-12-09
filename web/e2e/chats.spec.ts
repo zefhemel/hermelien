@@ -7,7 +7,7 @@ import type { Page } from "@playwright/test";
 import { bubbles, composer, expect, sendButton, test, waitOnline } from "./fixtures";
 import { CHATS_ANSWERS, chatsFixture } from "./global-setup";
 import { FIXTURES } from "./server";
-import { BOT_AFTER, BOT_ROWS, GARDEN, TRIP, TRIP_ROWS, TRIP_TURN, WAKE_REPLY, type ChatsFlow } from "./synthetic";
+import { BOT_AFTER, BOT_ROWS, GARDEN, TRIP, TRIP_LATER, TRIP_ROWS, TRIP_TURN, WAKE_REPLY, type ChatsFlow } from "./synthetic";
 
 const recordings = (flow: ChatsFlow) => ({
   serverOptions: { recordings: [path.join(FIXTURES, chatsFixture(flow)), path.join(FIXTURES, CHATS_ANSWERS)] },
@@ -26,7 +26,7 @@ const botChatShown = async (page: Page) => {
 };
 /** The Bot Chat message scripted after Trip notes' turn: once a device shows it, it has had all of the turn's events. */
 const afterTurn = (page: Page) => page.locator(".bubble-agent", { hasText: BOT_AFTER });
-const tripText = [TRIP_ROWS.user, TRIP_ROWS.reply, TRIP_TURN.first, TRIP_TURN.last, "Pack my bag"];
+const tripText = [TRIP_ROWS.user, TRIP_ROWS.reply, TRIP_TURN.first, TRIP_TURN.last, "Pack my bag", TRIP_LATER.user];
 
 /** Trip notes' newest history page, as the switch to it fetches it. */
 const tripHistory = (page: Page) =>
@@ -34,9 +34,16 @@ const tripHistory = (page: Page) =>
     const u = new URL(r.url());
     return u.pathname === "/api/history" && u.searchParams.get("sessionId") === TRIP.id && !u.searchParams.get("before");
   });
-/** Trip notes' turn shows each of its messages once (its live copies; the transcript's are left out). */
+/**
+ * Trip notes' turn shows each of its messages once (its live copies; the
+ * transcript's are left out). The exchange only the after-turn transcript
+ * has shows too, so this fails, rather than passing with no copies to
+ * leave out, if the page served is an earlier read.
+ */
 async function expectTurnOnce(page: Page): Promise<void> {
   await expect(page.locator(".bubble-agent", { hasText: TRIP_TURN.last })).toBeVisible();
+  await expect(page.locator(".bubble-user", { hasText: TRIP_LATER.user })).toBeVisible();
+  await expect(page.locator(".bubble-agent", { hasText: TRIP_LATER.reply })).toBeVisible();
   // The page's rows are merged after the response: let the list render them.
   await page.waitForTimeout(300);
   await expect(page.locator(".bubble-user", { hasText: "Pack my bag for Lisbon" })).toHaveCount(1);

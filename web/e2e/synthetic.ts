@@ -154,6 +154,12 @@ export const TRIP_TURN = {
   command: "cat ~/trips/lisbon-forecast.txt",
   last: "Pack a rain jacket too.",
 };
+/**
+ * An exchange typed in Trip notes on another app after its turn: only the
+ * transcript read after the turn has it, so it shows only if that answer
+ * is the one served (chats.spec.ts).
+ */
+export const TRIP_LATER = { user: "Any museums open on Monday?", reply: "The tile museum is closed; the Gulbenkian is open." };
 /** A Bot Chat message that comes after Trip notes' turn (the turn flow): its sync point on every device. */
 export const BOT_AFTER = "Reminder: water the plants tonight.";
 /** The reply of Trip notes' wake-up turn after its background command. */
@@ -216,6 +222,12 @@ const tripTurnRows = (now: number, sub: string): Row[] => [
   { role: "assistant", text: TRIP_TURN.first, timestamp: now - 25, row_id: 14 },
   { role: "tool", text: null, timestamp: now - 24, row_id: 15 },
   { role: "assistant", text: TRIP_TURN.last, timestamp: now - 20, row_id: 16 },
+];
+
+/** Trip notes' exchange after its turn, typed in another app (TRIP_LATER). */
+const tripLaterRows = (now: number): Row[] => [
+  { role: "user", text: TRIP_LATER.user, timestamp: now - 15, row_id: 17 },
+  { role: "assistant", text: TRIP_LATER.reply, timestamp: now - 12, row_id: 18 },
 ];
 
 export function chatsScript(flow: ChatsFlow): string {
@@ -292,7 +304,7 @@ export function chatsScript(flow: ChatsFlow): string {
       for (let i = 0; i < 2; i++) {
         r.call(
           "session.transcript",
-          { next_cursor: null, rows: [...tripRows(now), ...tripTurnRows(now, sub)] },
+          { next_cursor: null, rows: [...tripRows(now), ...tripTurnRows(now, sub), ...tripLaterRows(now)] },
           { session_id: TRIP.id, cursor: "after-turn" },
         );
       }
