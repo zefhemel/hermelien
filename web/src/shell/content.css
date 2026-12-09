@@ -497,3 +497,13 @@
   font-size: 15px;
   z-index: 10;
 }
+/* A notice's fallback until the cards chunk loads: the same line height as
+   the notice (src/chat/cards.css), so nothing shifts when it swaps in. */
+.notice-row {
+  flex: 1;
+  padding: 4px 8px;
+  font-size: 13px;
+  line-height: 18px;
+  text-align: center;
+  color: var(--muted);
+}
