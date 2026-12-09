@@ -3,6 +3,7 @@
 // IndexedDB cache (db.ts) stores their results and the in-memory chat
 // (chat.ts) shows them, so the two can't drift apart.
 
+import { chatKey } from "../model";
 import type { Agent, Event, Message, Prompt, Task } from "../protocol";
 import { timeOf } from "../time";
 
@@ -21,10 +22,13 @@ export function taskOf(e: Event): Task | undefined {
   return e.type === "task.upserted" ? e.data : undefined;
 }
 
-/** The agent an event leaves. A status for an agent not known yet leaves none. */
+/**
+ * The agent an event leaves. A status for an agent not known yet leaves none;
+ * the agent's own status is its Bot Chat's.
+ */
 export function applyAgentEvent(prev: Agent | undefined, e: Event): Agent | undefined {
   if (e.type === "agent.upserted") return e.data;
-  if (e.type === "agent.status" && prev) return { ...prev, status: e.data.status };
+  if (e.type === "agent.status" && prev && !e.data.sessionId) return { ...prev, status: e.data.status };
   return prev;
 }
 
@@ -33,7 +37,7 @@ export interface Applied {
   messages: Message[];
   /** Upserted agents (a status change alone doesn't touch the agent list). */
   agents: Agent[];
-  /** Each agent's status after the batch. */
+  /** Each chat's status after the batch, by chat key. */
   statuses: Map<string, string>;
   prompts: Prompt[];
   tasks: Task[];
@@ -52,7 +56,7 @@ export function applied(events: Event[]): Applied {
       out.agents.push(e.data);
       out.statuses.set(e.data.id, e.data.status);
     } else if (e.type === "agent.status") {
-      out.statuses.set(e.agentId, e.data.status);
+      out.statuses.set(chatKey(e.agentId, e.data.sessionId), e.data.status);
     }
   }
   return out;

@@ -11,7 +11,7 @@
 
 import { effect } from "@preact/signals";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { currentStep, reducedMotion } from "../model";
+import { currentStep, keyOf, reducedMotion } from "../model";
 import type { Message as ChatMessage, Step } from "../protocol";
 import { activitySummary, formatDuration, stepDetail, stepLabel } from "./activity";
 import { connection, liveText, status } from "../store/chat";
@@ -156,9 +156,9 @@ function ActivitySummary({ id, steps }: { id: string; steps: Step[] }) {
 /** Generic statuses, which the dots already say; anything else is Hermes's own thinking line. */
 const GENERIC_STATUS = new Set(["", "Thinking…", "Typing…"]);
 
-/** Hermes's playful thinking line ("(⌐■_■) cogitating…") for an agent, or "". */
-export function thinkingLine(agentId: string): string {
-  const s = status.value.get(agentId) ?? "";
+/** Hermes's playful thinking line ("(⌐■_■) cogitating…") in a chat (by chat key), or "". */
+export function thinkingLine(chat: string): string {
+  const s = status.value.get(chat) ?? "";
   return GENERIC_STATUS.has(s) ? "" : s;
 }
 
@@ -182,8 +182,8 @@ function TypingDots() {
 }
 
 /** The placeholder shown while waiting for a reply to start. It animates in. */
-export function Typing({ agentId }: { agentId: string }) {
-  const line = thinkingLine(agentId);
+export function Typing({ chat }: { chat: string }) {
+  const line = thinkingLine(chat);
   return <div class="msg msg-agent appear">{line ? <Thinking line={line} /> : <TypingDots />}</div>;
 }
 
@@ -240,7 +240,7 @@ export function Message({ msg, onRetry }: MessageProps) {
   const step = streaming ? currentStep(msg.activity, !noText) : undefined;
 
   if (noText) {
-    const line = thinkingLine(msg.agentId);
+    const line = thinkingLine(keyOf(msg));
     return (
       <div class={`msg msg-agent${appear ? " appear" : ""}`}>
         {line ? <Thinking line={line} /> : <TypingDots />}

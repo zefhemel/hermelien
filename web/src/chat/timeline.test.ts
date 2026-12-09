@@ -133,12 +133,12 @@ describe("calibrationKey", () => {
   });
 
   it("calibrates the typing row with agent bubbles", () => {
-    expect(calibrationKey({ kind: "typing", agentId: "default" })).toBe("agent");
+    expect(calibrationKey({ kind: "typing", chat: "default" })).toBe("agent");
   });
 });
 
 describe("row helpers", () => {
-  const typing: Item = { kind: "typing", agentId: "default" };
+  const typing: Item = { kind: "typing", chat: "default" };
   const row = (m: Message): Item => ({ kind: "message", msg: m });
   const state = (s: Message["state"]) => row({ ...msg("m1", 1), state: s });
   const card: Item = { kind: "prompt", prompt: prompt("p:1", 1) };

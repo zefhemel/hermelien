@@ -8,7 +8,7 @@
 
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import type { Message, QueueAction } from "../protocol";
-import { upNext } from "../store/chat";
+import { currentChatKey, upNext } from "../store/chat";
 import { queueAction } from "../sync/cardActions";
 import { ConnectionContext } from "./ConnectionContext";
 import { useAction } from "./useAction";
@@ -36,7 +36,7 @@ const unlisted = (m: Message) => !!m.clientId && m.id === m.clientId;
 export function UpNextTray({ agentId, online, onAction }: UpNextTrayProps) {
   const conn = useContext(ConnectionContext);
   const act = onAction ?? ((m: Message, a: QueueAction) => queueAction(conn, m, a));
-  const all = upNext(agentId).value;
+  const all = upNext(currentChatKey(agentId)).value;
   // Rows with a delete in flight (hidden until the server drops them), and
   // rows steered from here, by the state they had then (shown as steering
   // until the server's copy changes state or leaves, so the pill can't come

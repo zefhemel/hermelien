@@ -1,19 +1,23 @@
-// IndexedDB cache: messages per agent, agents, prompts and tasks, the outbox
+// IndexedDB cache: messages per chat, agents, prompts and tasks, the outbox
 // and sync metadata.
 //
 // The cache is what the app paints from on launch, before the network. Every
-// key carries the agentId (multi-agent everywhere). Media bytes are never
-// stored here (spec: media metadata only).
+// key carries the agentId (multi-agent everywhere), and messages, prompts and
+// tasks carry their chat key (`chat`), which is what they are loaded by.
+// Media bytes are never stored here (spec: media metadata only).
 
-import type { DBSchema, IDBPDatabase, IDBPTransaction } from "idb";
-import { isLiveTask } from "../model";
+import type { DBSchema, IDBPDatabase, IDBPObjectStore, IDBPTransaction } from "idb";
+import { isLiveTask, keyOf } from "../model";
 import type { Agent, Event, Message, Prompt, Snapshot, Task } from "../protocol";
 import { timeOf } from "../time";
 import { applied, applyAck, applyAgentEvent, failSend, optimisticId, type Applied } from "./apply";
 import { openDB as idbOpen } from "./idb";
 
 export const DB_NAME = "hermelien";
-export const DB_VERSION = 3;
+export const DB_VERSION = 4;
+
+/** A cached row of a chat: `chat` is its chat key (model.ts keyOf). */
+type InChat<T> = T & { chat: string };
 
 /**
  * A cached message. `ts` is the parsed `createdAt` (ms), used for ordering;
@@ -22,7 +26,7 @@ export const DB_VERSION = 3;
  * UUID for optimistic messages). A message keeps its `n` when it is updated or
  * when the server copy replaces the optimistic one.
  */
-export type StoredMessage = Message & { ts: number; n: number };
+export type StoredMessage = InChat<Message> & { ts: number; n: number };
 
 /** A message waiting to be sent. Its optimistic copy lives in `messages` under id = clientId. */
 export interface OutboxItem {
@@ -43,11 +47,11 @@ interface HermelienDB extends DBSchema {
   messages: {
     key: [string, string];
     value: StoredMessage;
-    indexes: { byAgentTime: [string, number, number] };
+    indexes: { byChatTime: [string, number, number] };
   };
   agents: { key: string; value: Agent };
-  prompts: { key: [string, string]; value: Prompt };
-  tasks: { key: [string, string]; value: Task };
+  prompts: { key: [string, string]; value: InChat<Prompt>; indexes: { byChat: string } };
+  tasks: { key: [string, string]; value: InChat<Task>; indexes: { byChat: string } };
   outbox: { key: string; value: OutboxItem };
   meta: { key: string; value: MetaRow };
 }
@@ -56,36 +60,84 @@ export type DB = IDBPDatabase<HermelienDB>;
 type StoreName = "messages" | "agents" | "prompts" | "tasks" | "outbox" | "meta";
 type RWTx<S extends StoreName[]> = IDBPTransaction<HermelienDB, S, "readwrite">;
 
-export function openDB(name: string = DB_NAME): Promise<DB> {
-  return idbOpen<HermelienDB>(name, DB_VERSION, {
+/**
+ * Opens the cache. One whose upgrade fails is dropped and opened empty: the
+ * cursor starts at 0, so the server resyncs it with a snapshot.
+ */
+export async function openDB(name: string = DB_NAME): Promise<DB> {
+  try {
+    return await openCache(name);
+  } catch {
+    await deleteDB(name);
+    return openCache(name);
+  }
+}
+
+/** Deletes the cache (a failed upgrade, or logout). Never rejects. */
+export function deleteDB(name: string = DB_NAME): Promise<void> {
+  return new Promise<void>((resolve) => {
+    try {
+      const req = indexedDB.deleteDatabase(name);
+      req.onsuccess = req.onerror = req.onblocked = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+const openCache = (name: string) =>
+  idbOpen<HermelienDB>(name, DB_VERSION, {
     async upgrade(db, oldVersion, _newVersion, tx) {
-      if (oldVersion < 1) {
-        db.createObjectStore("messages", { keyPath: ["agentId", "id"] });
-        db.createObjectStore("agents", { keyPath: "id" });
-        db.createObjectStore("outbox", { keyPath: "clientId" });
-        db.createObjectStore("meta", { keyPath: "k" });
-      }
-      const messages = tx.objectStore("messages");
-      if (oldVersion >= 1 && oldVersion < 2) {
-        // v1 indexed [agentId, ts]. Number the existing rows in that order so
-        // none drop out of the new index (rows without `n` are not indexed).
-        const rows = await messages.index("byAgentTime").getAll();
-        messages.deleteIndex("byAgentTime");
-        let n = 0;
-        for (const r of rows) await messages.put({ ...r, n: ++n });
-      }
-      if (oldVersion < 2) {
-        // Ordered by parsed time rather than the RFC 3339 string (Go emits a
-        // variable number of fraction digits, which does not sort as text),
-        // then by write order.
-        messages.createIndex("byAgentTime", ["agentId", "ts", "n"]);
-      }
-      if (oldVersion < 3) {
-        db.createObjectStore("prompts", { keyPath: ["agentId", "id"] });
-        db.createObjectStore("tasks", { keyPath: ["agentId", "id"] });
+      try {
+        await upgrade(db, oldVersion, tx);
+      } catch {
+        // Rejects the open (openDB then drops the cache), whose error is the one handled.
+        tx.done.catch(() => {});
+        tx.abort();
       }
     },
   });
+
+type UpgradeTx = IDBPTransaction<HermelienDB, StoreName[], "versionchange">;
+
+async function upgrade(db: DB, oldVersion: number, tx: UpgradeTx): Promise<void> {
+  if (oldVersion < 1) {
+    db.createObjectStore("messages", { keyPath: ["agentId", "id"] });
+    db.createObjectStore("agents", { keyPath: "id" });
+    db.createObjectStore("outbox", { keyPath: "clientId" });
+    db.createObjectStore("meta", { keyPath: "k" });
+  }
+  const messages = tx.objectStore("messages");
+  // The index of earlier versions, which the schema no longer names.
+  const legacy = messages as unknown as IDBPObjectStore<unknown, ["messages"], "messages", "versionchange">;
+  if (oldVersion >= 1 && oldVersion < 2) {
+    // v1 indexed [agentId, ts]. Number the existing rows in that order so
+    // none drop out of the new index (rows without `n` are not indexed).
+    const rows: StoredMessage[] = await legacy.index("byAgentTime").getAll();
+    legacy.deleteIndex("byAgentTime");
+    let n = 0;
+    for (const r of rows) await messages.put({ ...r, n: ++n });
+  }
+  if (oldVersion < 3) {
+    db.createObjectStore("prompts", { keyPath: ["agentId", "id"] });
+    db.createObjectStore("tasks", { keyPath: ["agentId", "id"] });
+  }
+  if (oldVersion < 4) {
+    // v2 and v3 indexed [agentId, ts, n]. Every row so far is its agent's
+    // Bot Chat's (no sessionId), so its chat key is the agent id.
+    if (oldVersion > 1) legacy.deleteIndex("byAgentTime");
+    for (const name of ["messages", "prompts", "tasks"]) {
+      // Typed as messages: each row only gains its chat key.
+      const store = tx.objectStore(name as "messages");
+      for (const r of await store.getAll()) await store.put(withChat(r));
+    }
+    // Ordered by parsed time rather than the RFC 3339 string (Go emits a
+    // variable number of fraction digits, which does not sort as text),
+    // then by write order.
+    messages.createIndex("byChatTime", ["chat", "ts", "n"]);
+    tx.objectStore("prompts").createIndex("byChat", "chat");
+    tx.objectStore("tasks").createIndex("byChat", "chat");
+  }
 }
 
 let lastN = 0;
@@ -95,26 +147,33 @@ function nextN(): number {
   return lastN;
 }
 
+const withChat = <T extends { agentId: string; sessionId?: string }>(x: T): InChat<T> => ({ ...x, chat: keyOf(x) });
+
+/** A cached row without its storage-only chat key. */
+function bare<T>({ chat: _, ...x }: InChat<T>): T {
+  return x as T;
+}
+
 function toStored(m: Message, n: number): StoredMessage {
-  return { ...m, ts: timeOf(m.createdAt), n };
+  return { ...withChat(m), ts: timeOf(m.createdAt), n };
 }
 
 export function fromStored(s: StoredMessage): Message {
   const { ts: _ts, n: _n, ...m } = s;
-  return m;
+  return bare(m);
 }
 
-function agentRange(agentId: string): IDBKeyRange {
-  return IDBKeyRange.bound([agentId, -Infinity, -Infinity], [agentId, Infinity, Infinity]);
+export function chatRange(chat: string): IDBKeyRange {
+  return IDBKeyRange.bound([chat, -Infinity, -Infinity], [chat, Infinity, Infinity]);
 }
 
-/** The newest `n` messages of an agent's chat, oldest first. */
-export async function loadRecent(db: DB, agentId: string, n = 50): Promise<Message[]> {
+/** The newest `n` messages of a chat (by chat key), oldest first. */
+export async function loadRecent(db: DB, chat: string, n = 50): Promise<Message[]> {
   const out: Message[] = [];
   let cur = await db
     .transaction("messages")
-    .store.index("byAgentTime")
-    .openCursor(agentRange(agentId), "prev");
+    .store.index("byChatTime")
+    .openCursor(chatRange(chat), "prev");
   while (cur && out.length < n) {
     out.push(fromStored(cur.value));
     cur = await cur.continue();
@@ -146,18 +205,17 @@ function idRange(agentId: string): IDBKeyRange {
   return IDBKeyRange.bound([agentId], [agentId, []]);
 }
 
-/** An agent's cached prompts (open and closed), oldest first. */
-export async function loadPrompts(db: DB, agentId: string): Promise<Prompt[]> {
-  const rows = await db.getAll("prompts", idRange(agentId));
-  return rows.sort((a, b) => timeOf(a.createdAt) - timeOf(b.createdAt));
+/** A chat's cached prompts (open and closed), oldest first. */
+export async function loadPrompts(db: DB, chat: string): Promise<Prompt[]> {
+  const rows = await db.transaction("prompts").store.index("byChat").getAll(chat);
+  return rows.map(bare<Prompt>).sort((a, b) => timeOf(a.createdAt) - timeOf(b.createdAt));
 }
 
-/** An agent's cached tasks, oldest first. */
-export async function loadTasks(db: DB, agentId: string): Promise<Task[]> {
-  const rows = await db.getAll("tasks", idRange(agentId));
-  return rows.sort((a, b) => timeOf(a.startedAt) - timeOf(b.startedAt));
+/** A chat's cached tasks, oldest first. */
+export async function loadTasks(db: DB, chat: string): Promise<Task[]> {
+  const rows = await db.transaction("tasks").store.index("byChat").getAll(chat);
+  return rows.map(bare<Task>).sort((a, b) => timeOf(a.startedAt) - timeOf(b.startedAt));
 }
-
 
 /**
  * Applies journal events and advances the cursor, in one transaction.
@@ -167,8 +225,8 @@ export async function applyEvents(db: DB, events: Event[], cursor: number): Prom
   const tx = db.transaction(["messages", "agents", "prompts", "tasks", "meta"], "readwrite");
   const out = applied(events);
   for (const m of out.messages) await putServerMessage(tx as RWTx<StoreName[]>, m);
-  for (const p of out.prompts) await tx.objectStore("prompts").put(p);
-  for (const t of out.tasks) await tx.objectStore("tasks").put(t);
+  for (const p of out.prompts) await tx.objectStore("prompts").put(withChat(p));
+  for (const t of out.tasks) await tx.objectStore("tasks").put(withChat(t));
   // Agents from the raw events: a status change merges into the stored row.
   const agents = tx.objectStore("agents");
   for (const e of events) {
@@ -205,60 +263,25 @@ export async function applySnapshot(db: DB, s: Snapshot): Promise<void> {
   for (let pc = await prompts.openCursor(); pc; pc = await pc.continue()) {
     if (pc.value.state === "open") await pc.delete();
   }
-  for (const p of s.prompts) await prompts.put(p);
+  for (const p of s.prompts) await prompts.put(withChat(p));
   const tasks = tx.objectStore("tasks");
   for (let tc = await tasks.openCursor(); tc; tc = await tc.continue()) {
     if (isLiveTask(tc.value)) await tc.delete();
   }
-  for (const t of s.tasks) await tasks.put(t);
+  for (const t of s.tasks) await tasks.put(withChat(t));
   await tx.objectStore("meta").put({ k: "cursor", v: s.cursor });
   await tx.done;
 }
 
 /**
- * Removes each agent's oldest messages beyond the newest `perAgent`. Messages
- * waiting in the outbox are never removed. Closed prompts and ended tasks
- * older than an agent's oldest remaining message go too (their place in the
- * chat is gone). Returns the number of messages removed.
+ * Runs `purge` (store/purge.ts, its own chunk) in idle time, at least
+ * `delayMs` after boot (never during launch). A chunk that fails to load
+ * skips this purge; the next launch tries again.
  */
-export async function purge(db: DB, perAgent = 2000): Promise<number> {
-  const tx = db.transaction(["messages", "outbox", "prompts", "tasks"], "readwrite");
-  const pending = new Set(await tx.objectStore("outbox").getAllKeys());
-  const store = tx.objectStore("messages");
-  const agentIds = new Set((await store.getAllKeys()).map((k) => k[0]));
-  const index = store.index("byAgentTime");
-  let removed = 0;
-  for (const agentId of agentIds) {
-    if ((await index.count(agentRange(agentId))) <= perAgent) continue;
-    let seen = 0;
-    let cur = await index.openCursor(agentRange(agentId), "prev");
-    while (cur) {
-      if (seen < perAgent) seen++;
-      else if (!(cur.value.clientId && pending.has(cur.value.clientId))) {
-        await cur.delete();
-        removed++;
-      }
-      cur = await cur.continue();
-    }
-    const oldest = (await index.openCursor(agentRange(agentId)))?.value.ts ?? 0;
-    const prompts = tx.objectStore("prompts");
-    for (let pc = await prompts.openCursor(idRange(agentId)); pc; pc = await pc.continue()) {
-      if (pc.value.state !== "open" && timeOf(pc.value.createdAt) < oldest) await pc.delete();
-    }
-    const tasks = tx.objectStore("tasks");
-    for (let tc = await tasks.openCursor(idRange(agentId)); tc; tc = await tc.continue()) {
-      if (!isLiveTask(tc.value) && timeOf(tc.value.startedAt) < oldest) await tc.delete();
-    }
-  }
-  await tx.done;
-  return removed;
-}
-
-/** Runs `purge` in idle time, at least `delayMs` after boot (never during launch). */
 export function schedulePurge(db: DB, delayMs = 10_000): () => void {
   let idle: number | undefined;
   const timer = setTimeout(() => {
-    const run = () => void purge(db).catch(() => {});
+    const run = () => void import("./purge").then((m) => m.purge(db)).catch(() => {});
     if (typeof requestIdleCallback === "function") idle = requestIdleCallback(run, { timeout: 30_000 });
     else run();
   }, delayMs);

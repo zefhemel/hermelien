@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Message } from "../protocol";
+import { chatKey, keyOf } from "../model";
 import {
   applyLive,
+  currentChatKey,
+  prompts,
+  upsertPrompt,
+  upsertTask,
+  tasks,
+  visibleChat,
   awaitingReply,
   clearAwaiting,
   jumpRequest,
@@ -141,6 +148,71 @@ describe("typingAfter", () => {
     upsert(um("z", 3, "queued"));
     expect(typing.value).toBe("y");
     clearAwaiting("default");
+  });
+});
+
+describe("chat keys", () => {
+  const inS2 = (m: Message): Message => ({ ...m, sessionId: "s2" });
+
+  it("are the agent id for the Bot Chat, else agentId/sessionId", () => {
+    expect(keyOf({ agentId: "a" })).toBe("a");
+    expect(keyOf({ agentId: "a", sessionId: "" })).toBe("a");
+    expect(keyOf({ agentId: "a", sessionId: "s2" })).toBe("a/s2");
+    expect(chatKey("a", "s2")).toBe("a/s2");
+  });
+
+  it("file a message of another chat under agentId/sessionId, not the Bot Chat", () => {
+    resetChat();
+    upsert(um("home", 1, "complete"));
+    upsert(inS2(um("there", 2, "complete")));
+    upsert(inS2(um("waits", 3, "queued")));
+    expect(messages.value.get("default")!.map((m) => m.id)).toEqual(["home"]);
+    expect(messages.value.get("default/s2")!.map((m) => m.id)).toEqual(["there", "waits"]);
+    expect(upNext("default").value).toEqual([]);
+    expect(upNext("default/s2").value.map((m) => m.id)).toEqual(["waits"]);
+  });
+
+  it("keep awaiting and typing per chat", () => {
+    resetChat();
+    upsert(um("home", 1, "complete"));
+    upsert(inS2(um("there", 2, "complete")));
+    markAwaiting("default/s2");
+    expect(typingAfter("default/s2").value).toBe("there");
+    expect(typingAfter("default").value).toBeNull();
+    setStatus("default", "Thinking…");
+    expect(typingAfter("default").value).toBe("home");
+    // A reply in s2 ends only s2's wait.
+    markAwaiting("default");
+    upsert(inS2({ ...um("reply", 3, "streaming"), role: "agent" }));
+    expect(awaitingReply.value.has("default/s2")).toBe(false);
+    expect(awaitingReply.value.has("default")).toBe(true);
+    expect(typingAfter("default/s2").value).toBeNull();
+    expect(typingAfter("default").value).toBe("home");
+    clearAwaiting("default");
+  });
+
+  it("file prompts and tasks by chat", () => {
+    resetChat();
+    const at = new Date(Date.UTC(2026, 11, 8)).toISOString();
+    upsertPrompt({ id: "p1", agentId: "default", sessionId: "s2", kind: "approval", state: "open", createdAt: at, messageId: "", title: "", detail: "", cautious: false, answer: "" });
+    upsertTask({ id: "t1", agentId: "default", sessionId: "s2", kind: "process", state: "running", title: "", summary: "", startedAt: at, canSteer: false, canStop: false, messageId: "" });
+    expect(prompts("default").value).toEqual([]);
+    expect(tasks("default").value).toEqual([]);
+    expect(prompts("default/s2").value.map((p) => p.id)).toEqual(["p1"]);
+    expect(tasks("default/s2").value.map((t) => t.id)).toEqual(["t1"]);
+  });
+
+  it("follow the visible chat of each agent (none: the Bot Chat)", () => {
+    resetChat();
+    expect(currentChatKey("a")).toBe("a");
+    visibleChat.value = new Map([
+      ["a", "s2"],
+      ["b", ""],
+    ]);
+    expect(currentChatKey("a")).toBe("a/s2");
+    expect(currentChatKey("b")).toBe("b");
+    resetChat();
+    expect(currentChatKey("a")).toBe("a");
   });
 });
 

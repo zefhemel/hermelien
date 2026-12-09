@@ -18,7 +18,7 @@ describe("saveHeights", () => {
     const saved = new Map<HeightKey, Record<string, number>>();
     setHeightStore({ get: async (k) => saved.get(k), set: async (k, v) => void saved.set(k, v) });
     const card: Item = { kind: "prompt", prompt: { id: "p:1", state: "open" } as never };
-    const rows: Item[] = [row("a"), row("b"), card, { kind: "typing", agentId: "default" }];
+    const rows: Item[] = [row("a"), row("b"), card, { kind: "typing", chat: "default" }];
     const heights = new Map([
       ["a", 40.04],
       ["p:1#open", 120],

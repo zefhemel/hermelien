@@ -21,7 +21,8 @@ export interface MessageRow {
 /** The placeholder row after the user's message until the reply starts. */
 export interface TypingRow {
   kind: "typing";
-  agentId: string;
+  /** The chat's key (store/chat.ts). */
+  chat: string;
 }
 
 /** A prompt card as a timeline row. */
@@ -59,7 +60,7 @@ export function rowKey(i: Item): string {
     case "message":
       return i.msg.id;
     case "typing":
-      return `typing:${i.agentId}`;
+      return `typing:${i.chat}`;
     case "prompt":
       return `${i.prompt.id}#${i.prompt.state}`;
     case "task":
@@ -113,7 +114,7 @@ export function lastShown(list: readonly Message[]): Message | undefined {
  * Merges an agent's messages (oldest first), prompts and tasks. A closed
  * prompt or ended task that would sit before the first loaded message is left
  * out: its place in the chat is in history not loaded yet. With `typingFor`
- * (the agent id), the typing placeholder ends the timeline.
+ * (the chat key), the typing placeholder ends the timeline.
  */
 export function buildTimeline(all: Message[], prompts: Prompt[], tasks: Task[] = [], typingFor?: string): Item[] {
   // Waiting messages live in the up next tray; a cancelled one is gone.
@@ -121,7 +122,7 @@ export function buildTimeline(all: Message[], prompts: Prompt[], tasks: Task[] =
   const shown = tasks.filter((t) => t.kind !== "turn");
   const out: Item[] =
     prompts.length === 0 && shown.length === 0 ? msgs.map(messageRow) : withCards(msgs, prompts, shown);
-  if (typingFor !== undefined) out.push({ kind: "typing", agentId: typingFor });
+  if (typingFor !== undefined) out.push({ kind: "typing", chat: typingFor });
   return out;
 }
 

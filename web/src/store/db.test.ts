@@ -11,11 +11,11 @@ import {
   loadRecent,
   loadTasks,
   openDB,
-  purge,
   putOutbox,
   setMeta,
   type DB,
 } from "./db";
+import { purge } from "./purge";
 
 let db: DB;
 let dbName = "";
@@ -125,6 +125,133 @@ describe("db", () => {
       db2.close();
       indexedDB.deleteDatabase(name);
     }
+  });
+
+  /** A version 3 cache, as the previous release left it. */
+  async function v3Cache(name: string, opts: { brokenIndex?: boolean } = {}) {
+    const v3 = await idbOpen(name, 3, {
+      upgrade(d) {
+        const m = d.createObjectStore("messages", { keyPath: ["agentId", "id"] });
+        if (!opts.brokenIndex) m.createIndex("byAgentTime", ["agentId", "ts", "n"]);
+        d.createObjectStore("agents", { keyPath: "id" });
+        d.createObjectStore("outbox", { keyPath: "clientId" });
+        d.createObjectStore("meta", { keyPath: "k" });
+        d.createObjectStore("prompts", { keyPath: ["agentId", "id"] });
+        d.createObjectStore("tasks", { keyPath: ["agentId", "id"] });
+      },
+    });
+    for (const [i, m] of [msg("default", 2), msg("default", 1), msg("other", 3)].entries()) {
+      await v3.put("messages", { ...m, ts: Date.parse(m.createdAt), n: i + 1 });
+    }
+    await v3.put("prompts", { id: "p1", agentId: "default", kind: "approval", state: "open", createdAt: new Date(T0).toISOString(), messageId: "", title: "", detail: "", cautious: false, answer: "" });
+    await v3.put("tasks", { id: "t1", agentId: "default", kind: "process", state: "running", title: "", summary: "", startedAt: new Date(T0).toISOString(), canSteer: false, canStop: false, messageId: "" });
+    await v3.put("meta", { k: "cursor", v: 42 });
+    v3.close();
+  }
+
+  it("upgrades a version 3 cache: every row is the Bot Chat's", async () => {
+    const name = `${dbName}-v3`;
+    await v3Cache(name);
+    const db2 = await openDB(name);
+    try {
+      expect(db2.version).toBe(4);
+      expect([...db2.transaction("messages").store.indexNames]).toEqual(["byChatTime"]);
+      expect((await db2.getAll("messages")).map((r) => [r.id, r.chat])).toEqual([
+        ["m1", "default"],
+        ["m2", "default"],
+        ["m3", "other"],
+      ]);
+      expect((await db2.getAll("prompts")).map((r) => r.chat)).toEqual(["default"]);
+      expect((await db2.getAll("tasks")).map((r) => r.chat)).toEqual(["default"]);
+      expect(await loadRecent(db2, "default")).toEqual([msg("default", 1), msg("default", 2)]);
+      expect((await loadPrompts(db2, "default")).map((p) => p.id)).toEqual(["p1"]);
+      expect((await loadTasks(db2, "default")).map((t) => t.id)).toEqual(["t1"]);
+      expect(await loadPrompts(db2, "default")).not.toHaveProperty("0.chat");
+      expect(await getCursor(db2)).toBe(42);
+    } finally {
+      db2.close();
+      indexedDB.deleteDatabase(name);
+    }
+  });
+
+  it("drops a cache whose upgrade fails, and starts empty (resynced from a snapshot)", async () => {
+    const name = `${dbName}-broken`;
+    await v3Cache(name, { brokenIndex: true });
+    const db2 = await openDB(name);
+    try {
+      expect(db2.version).toBe(4);
+      expect(await getCursor(db2)).toBe(0);
+      expect(await db2.getAll("messages")).toEqual([]);
+      await applyEvents(db2, [upserted(msg("default", 1), 1)], 1);
+      expect(await loadRecent(db2, "default")).toEqual([msg("default", 1)]);
+    } finally {
+      db2.close();
+      indexedDB.deleteDatabase(name);
+    }
+  });
+
+  it("loads each chat's own messages, prompts and tasks", async () => {
+    const inS2 = { sessionId: "s2" };
+    const p = (id: string, extra: Partial<Prompt> = {}): Event => ({
+      seq: 0,
+      agentId: "default",
+      type: "prompt.upserted",
+      data: { id, agentId: "default", kind: "approval", state: "open", createdAt: new Date(T0).toISOString(), messageId: "", title: "", detail: "", cautious: false, answer: "", ...extra },
+    });
+    const t = (id: string, extra: Partial<Task> = {}): Event => ({
+      seq: 0,
+      agentId: "default",
+      type: "task.upserted",
+      data: { id, agentId: "default", kind: "process", state: "running", title: "", summary: "", startedAt: new Date(T0).toISOString(), canSteer: false, canStop: false, messageId: "", ...extra },
+    });
+    await applyEvents(
+      db,
+      [
+        upserted(msg("default", 1), 1),
+        upserted(msg("default", 2, inS2), 2),
+        upserted(msg("default", 3), 3),
+        p("p:home"),
+        p("p:s2", inS2),
+        t("t:home"),
+        t("t:s2", inS2),
+      ],
+      3,
+    );
+    expect((await loadRecent(db, "default")).map((m) => m.id)).toEqual(["m1", "m3"]);
+    expect(await loadRecent(db, "default/s2")).toEqual([msg("default", 2, inS2)]);
+    expect((await loadPrompts(db, "default/s2")).map((x) => x.id)).toEqual(["p:s2"]);
+    expect((await loadPrompts(db, "default")).map((x) => x.id)).toEqual(["p:home"]);
+    expect((await loadTasks(db, "default/s2")).map((x) => x.id)).toEqual(["t:s2"]);
+    expect((await loadTasks(db, "default")).map((x) => x.id)).toEqual(["t:home"]);
+  });
+
+  it("purge keeps per agent the Bot Chat and the 5 latest other chats, each trimmed", async () => {
+    // The Bot Chat is older than every other chat, and still kept whole.
+    const events: Event[] = Array.from({ length: 6 }, (_, i) => upserted(msg("default", i), 0));
+    // Six other chats of 5 messages each; s1 is the least recent.
+    for (let c = 1; c <= 6; c++) {
+      for (let i = 0; i < 5; i++) events.push(upserted(msg("default", c * 100 + i, { sessionId: `s${c}` }), 0));
+    }
+    // Another agent's chat is ranked among its own.
+    events.push(upserted(msg("b", 1, { sessionId: "x" }), 0));
+    const closed = (id: string, sessionId: string): Event => ({
+      seq: 0,
+      agentId: "default",
+      type: "prompt.upserted",
+      data: { id, agentId: "default", sessionId, kind: "approval", state: "answered", createdAt: new Date(T0).toISOString(), messageId: "", title: "", detail: "", cautious: false, answer: "" },
+    });
+    events.push(closed("p:s1", "s1"), { ...closed("p:s1-open", "s1"), data: { ...closed("p:s1-open", "s1").data, state: "open" } } as Event);
+    await applyEvents(db, events, 1);
+
+    expect(await purge(db, 2000, 3)).toBe(5 + 5 * 2);
+    expect(await loadRecent(db, "default")).toHaveLength(6);
+    expect(await loadRecent(db, "default/s1")).toEqual([]);
+    for (let c = 2; c <= 6; c++) {
+      expect((await loadRecent(db, `default/s${c}`)).map((m) => m.id)).toEqual([`m${c * 100 + 2}`, `m${c * 100 + 3}`, `m${c * 100 + 4}`]);
+    }
+    expect(await loadRecent(db, "b/x")).toHaveLength(1);
+    expect((await loadPrompts(db, "default/s1")).map((x) => x.id)).toEqual(["p:s1-open"]);
+    expect(await purge(db, 2000, 3)).toBe(0);
   });
 
   it("a later upsert of the same message replaces it", async () => {

@@ -16,6 +16,7 @@ import type {
   TaskAction,
   TaskActionFrame,
 } from "../protocol";
+import { keyOf } from "../model";
 import { prompts, upsertPrompt } from "../store/chat";
 import { newClientId, SyncError, type Requests } from "./actions";
 
@@ -57,7 +58,7 @@ export async function answerPrompt(
   const result = await conn.request(frame);
   // The journaled prompt usually arrives before the ack; if it hasn't, show
   // the outcome now (the journaled copy replaces this one when it comes).
-  const cur = prompts(p.agentId).value.find((x) => x.id === p.id);
+  const cur = prompts(keyOf(p)).value.find((x) => x.id === p.id);
   if (cur && cur.state === "open") {
     upsertPrompt(
       result === "resolved"

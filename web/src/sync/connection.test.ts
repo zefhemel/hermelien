@@ -733,6 +733,41 @@ describe("connection robustness", () => {
   });
 });
 
+describe("chats", () => {
+  for (const withDB of [true, false]) {
+    it(`files another chat's events and snapshot under its chat key (${withDB ? "IndexedDB" : "memory"})`, async () => {
+      conn = createConnection({ url: "ws://test/ws", db: withDB ? db : null, WebSocket: MockSocket as unknown as typeof WebSocket, minDelayMs: 1, maxDelayMs: 4 });
+      const s = last();
+      s.serverOpen();
+      await until(() => s.sent.length === 1, "hello");
+      const at = new Date().toISOString();
+      const m = (id: string, sessionId?: string): WireMessage => ({ id, agentId: "default", sessionId, role: "agent", text: id, state: "complete", createdAt: at });
+      const agent = { id: "default", name: "default", title: "", avatar: "", status: "Thinking…", unread: 0 };
+      s.serverSend({
+        t: "events",
+        cursor: 3,
+        events: [
+          { seq: 1, agentId: "default", type: "agent.upserted", data: agent },
+          { seq: 2, agentId: "default", type: "message.upserted", data: m("x1", "s2") },
+          { seq: 3, agentId: "default", type: "agent.status", data: { status: "Typing…", sessionId: "s2" } },
+        ],
+      });
+      await until(() => status.value.get("default/s2") === "Typing…", "chat status");
+      expect(status.value.get("default")).toBe("Thinking…");
+      expect(messages.value.get("default/s2")?.map((x) => x.id)).toEqual(["x1"]);
+      expect(messages.value.get("default") ?? []).toEqual([]);
+
+      const t: Task = { id: "t1", agentId: "default", sessionId: "s2", kind: "process", state: "running", title: "", summary: "", startedAt: at, canSteer: false, canStop: false, messageId: "" };
+      s.serverSend({ t: "snapshot", cursor: 9, agents: [agent], messages: [m("h1"), m("x2", "s2")], prompts: [], tasks: [t] });
+      await until(() => messages.value.get("default")?.[0]?.id === "h1", "snapshot");
+      await until(() => tasks("default/s2").value.length === 1, "chat task");
+      expect(messages.value.get("default/s2")?.map((x) => x.id)).toEqual(["x2"]);
+      expect(tasks("default").value).toEqual([]);
+      if (withDB) expect((await loadRecent(db, "default/s2")).map((x) => x.id)).toEqual(["x2"]);
+    });
+  }
+});
+
 describe("IndexedDB and memory agree", () => {
   /**
    * One session: sends while offline, events (the server copy of a send, an

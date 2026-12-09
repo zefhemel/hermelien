@@ -8,7 +8,7 @@ import { useContext, useRef } from "preact/hooks";
 import { isLiveTask } from "../model";
 import { timeOf } from "../time";
 import type { Prompt, Task } from "../protocol";
-import { connection, prompts, tasks } from "../store/chat";
+import { connection, currentChatKey, prompts, tasks } from "../store/chat";
 import { answerPrompt } from "../sync/cardActions";
 import { ConnectionContext } from "./ConnectionContext";
 import { PromptCard } from "./PromptCard";
@@ -32,12 +32,13 @@ export function ActivitySheet({ agentId, onClose, onOpenTask, onJump }: Activity
   // A prompt answered here stays listed (collapsed) while the sheet is open,
   // so the answer shows where it was given.
   const seen = useRef(new Set<string>());
-  const allPrompts = prompts(agentId).value;
+  const chat = currentChatKey(agentId);
+  const allPrompts = prompts(chat).value;
   for (const p of allPrompts) if (p.state === "open") seen.current.add(p.id);
   const needsYou: Prompt[] = allPrompts.filter((p) => seen.current.has(p.id));
 
   const now = Date.now();
-  const all = tasks(agentId).value;
+  const all = tasks(chat).value;
   const running = all.filter(isLiveTask);
   const finished = all
     .filter((t) => !isLiveTask(t) && now - timeOf(t.endedAt ?? t.startedAt) < FINISHED_MS)

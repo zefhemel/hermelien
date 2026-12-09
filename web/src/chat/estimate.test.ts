@@ -137,7 +137,7 @@ describe("estimateItem", () => {
 
   it("estimates the typing row as an empty streaming agent bubble", () => {
     const empty: Message = { ...m("agent", ""), state: "streaming" };
-    expect(estimateItem({ kind: "typing", agentId: "default" }, 375)).toBe(estimateHeight(empty, 375));
+    expect(estimateItem({ kind: "typing", chat: "default" }, 375)).toBe(estimateHeight(empty, 375));
   });
 });
 

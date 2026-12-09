@@ -97,6 +97,15 @@ describe("applied", () => {
     expect(out.prompts).toEqual([prompt("p1")]);
     expect(out.tasks).toEqual([task("t1")]);
   });
+
+  it("keys a status by its chat, and a chat's status leaves the agent's own alone", () => {
+    const inChat: Event = { seq: 1, agentId: "a", type: "agent.status", data: { status: "Typing…", sessionId: "s2" } };
+    expect([...applied([statusOf("a", "Thinking…"), inChat]).statuses]).toEqual([
+      ["a", "Thinking…"],
+      ["a/s2", "Typing…"],
+    ]);
+    expect(applyAgentEvent(agent("a", "Thinking…"), inChat)).toEqual(agent("a", "Thinking…"));
+  });
 });
 
 describe("applyAck", () => {

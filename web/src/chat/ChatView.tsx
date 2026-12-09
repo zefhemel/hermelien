@@ -6,7 +6,7 @@
 import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Message } from "../protocol";
-import { agents, connection, jumpRequest, prompts, requestJump, status, tasks, upNext } from "../store/chat";
+import { agents, connection, currentChatKey, jumpRequest, prompts, requestJump, status, tasks, upNext } from "../store/chat";
 import { attentionOf } from "./attention";
 import { Composer } from "./Composer";
 import { Header } from "./Header";
@@ -78,7 +78,8 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
   // The task whose sheet is open (by id, so the sheet follows its updates).
   const [openTask, setOpenTask] = useState<string | null>(null);
   const cards = cardModule.value;
-  const waiting = upNext(agentId).value.length > 0;
+  const chat = currentChatKey(agentId);
+  const waiting = upNext(chat).value.length > 0;
   const online = connection.value === "online";
   // The up next tray comes with the cards chunk: load it as soon as a message
   // waits. A failed load is retried when the connection comes back, not on
@@ -87,10 +88,10 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
     if (!cards && waiting) void loadCards().catch(() => {});
   }, [cards, waiting, online]);
   useEffect(loadUpdate, [online]);
-  const taskList = tasks(agentId).value;
+  const taskList = tasks(chat).value;
   const shownTask = openTask ? taskList.find((t) => t.id === openTask) : undefined;
   const [activity, setActivity] = useState(false);
-  const attention = attentionOf(prompts(agentId).value, taskList);
+  const attention = attentionOf(prompts(chat).value, taskList);
   const openTaskSheet = (id: string) => {
     setOpenTask(id);
     void loadCards().catch(() => {});
@@ -148,7 +149,7 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
       <Header
         innerRef={header}
         look={look}
-        status={status.value.get(agentId) ?? ""}
+        status={status.value.get(chat) ?? ""}
         connection={connection.value}
         onOpen={() => {
           setEditing(true);

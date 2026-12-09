@@ -4,12 +4,13 @@
 // the click itself); "Not now" hides it for good (the bot sheet's row stays).
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import { prompts, tasks } from "../store/chat";
+import { currentChatKey, prompts, tasks } from "../store/chat";
 import { enablePush, pushState } from "./client";
 import { dismissOffer, isMoment, momentIds, offerDismissed, pushOnServer, shouldOffer } from "./offer";
 
 export function PushBanner({ agentId, agentName }: { agentId: string; agentName: string }) {
-  const now = momentIds(prompts(agentId).value, tasks(agentId).value);
+  const chat = currentChatKey(agentId);
+  const now = momentIds(prompts(chat).value, tasks(chat).value);
   // Every id seen so far: each one is a moment once, and only while visible.
   const seen = useRef<ReadonlySet<string> | null>(null);
   seen.current ??= now;

@@ -76,7 +76,7 @@ export function ListRow({ m, onRetry, onOpenTask }: ListRowProps) {
     case "typing":
       return (
         <div class="row row-agent" data-id={rowKey(m)}>
-          <Typing agentId={m.agentId} />
+          <Typing chat={m.chat} />
         </div>
       );
     case "message": {

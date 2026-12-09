@@ -14,7 +14,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Message } from "../protocol";
-import { messages, prompts, tasks, typingAfter } from "../store/chat";
+import { currentChatKey, messages, prompts, tasks, typingAfter } from "../store/chat";
 import type { FetchHistory } from "../sync/history";
 import { importWithRecovery, provideScrollAnchor } from "../update";
 import { backgroundMeasurer, type BackgroundMeasurer } from "./list/BackgroundMeasurer";
@@ -74,13 +74,14 @@ function loadOlder(agentId: string, fetchPage?: FetchHistory): void {
 }
 
 export function MessageList({ agentId, loadHistory, onRetry, onOpenTask, jumpTo, onPinnedChange }: MessageListProps) {
-  const base = messages.value.get(agentId) ?? EMPTY;
-  const showTyping = typingAfter(agentId).value !== null;
-  const cards = prompts(agentId).value;
-  const work = tasks(agentId).value;
+  const chat = currentChatKey(agentId);
+  const base = messages.value.get(chat) ?? EMPTY;
+  const showTyping = typingAfter(chat).value !== null;
+  const cards = prompts(chat).value;
+  const work = tasks(chat).value;
   const list = useMemo(
-    () => buildTimeline(base, cards, work, showTyping ? agentId : undefined),
-    [base, cards, work, showTyping, agentId],
+    () => buildTimeline(base, cards, work, showTyping ? chat : undefined),
+    [base, cards, work, showTyping, chat],
   );
 
   const modelRef = useRef<ListModel | null>(null);

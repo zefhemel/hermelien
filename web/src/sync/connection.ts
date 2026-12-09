@@ -28,6 +28,7 @@ import type {
   QueueActionFrame,
   TaskActionFrame,
 } from "../protocol";
+import { keyOf } from "../model";
 import { ANSWER_RESULTS, MAX_SEND_BYTES, parseServerFrame, QUEUE_RESULTS } from "../protocol";
 import { applied, applyAck, failSend, replaceOptimistic, type Applied } from "../store/apply";
 import {
@@ -52,7 +53,7 @@ import {
   hydratePrompts,
   hydrateTasks,
   messages,
-  promptAgents,
+  promptChats,
   replaceAgents,
   setStatus,
   status,
@@ -88,11 +89,11 @@ export interface ConnectOptions {
   heartbeatMs?: number;
 }
 
-/** What a store holds for an agent after a snapshot, to hydrate the in-memory chat from. */
+/** What a store holds for a chat (by chat key) after a snapshot, to hydrate the in-memory chat from. */
 interface Cache {
-  recent(agentId: string, n: number): Promise<Message[]>;
-  prompts(agentId: string): Promise<Prompt[]>;
-  tasks(agentId: string): Promise<Task[]>;
+  recent(chat: string, n: number): Promise<Message[]>;
+  prompts(chat: string): Promise<Prompt[]>;
+  tasks(chat: string): Promise<Task[]>;
 }
 
 /**
@@ -132,7 +133,7 @@ function idbStore(db: DB): SyncStore {
  * No IndexedDB: only the cursor and the outbox, in memory; the chat itself is
  * the in-memory store, and `shown` reads a message from it.
  */
-function memoryStore(shown: (agentId: string, id: string) => Message | undefined): SyncStore {
+function memoryStore(shown: (chat: string, id: string) => Message | undefined): SyncStore {
   let cursor = 0;
   let n = 0;
   const outbox = new Map<string, OutboxItem & { msg: Message }>();
@@ -159,22 +160,23 @@ function memoryStore(shown: (agentId: string, id: string) => Message | undefined
     applySnapshot: async (s) => {
       cursor = s.cursor;
       // The snapshot, plus the sends still waiting in the outbox.
-      const mine = <T extends { agentId: string }>(list: T[], agentId: string) => list.filter((x) => x.agentId === agentId);
+      const mine = <T extends { agentId: string; sessionId?: string }>(list: T[], chat: string) =>
+        list.filter((x) => keyOf(x) === chat);
       return {
-        recent: async (agentId, max) =>
+        recent: async (chat, max) =>
           // Server copies after the optimistic ones, which they replace (as in IndexedDB).
-          [...mine([...outbox.values()], agentId).map((o) => o.msg), ...mine(s.messages, agentId)]
+          [...mine([...outbox.values()].map((o) => o.msg), chat), ...mine(s.messages, chat)]
             .reduce<Message[]>(replaceOptimistic, [])
             .slice(-max),
-        prompts: async (agentId) => mine(s.prompts, agentId),
-        tasks: async (agentId) => mine(s.tasks, agentId),
+        prompts: async (chat) => mine(s.prompts, chat),
+        tasks: async (chat) => mine(s.tasks, chat),
       };
     },
     ackOutbox: async (clientId, messageId) => {
       const item = take(clientId);
       // As in IndexedDB: the server's copy (journaled before the ack, maybe
       // queued or failed) when there is one, else the optimistic copy.
-      return item ? applyAck({ ...(shown(item.agentId, messageId) ?? item.msg), clientId }, messageId) : null;
+      return item ? applyAck({ ...(shown(keyOf(item.msg), messageId) ?? item.msg), clientId }, messageId) : null;
     },
   };
 }
@@ -242,7 +244,7 @@ export function createConnection(opts: ConnectOptions): Connection {
   const { url } = opts;
   const store = opts.db
     ? idbStore(opts.db)
-    : memoryStore((agentId, id) => messages.value.get(agentId)?.find((m) => m.id === id));
+    : memoryStore((chat, id) => messages.value.get(chat)?.find((m) => m.id === id));
   const WS = opts.WebSocket ?? WebSocket;
   const minDelay = opts.minDelayMs ?? 500;
   const maxDelay = opts.maxDelayMs ?? 15_000;
@@ -379,14 +381,10 @@ export function createConnection(opts: ConnectOptions): Connection {
       case "snapshot": {
         const cache = await store.applySnapshot(f);
         replaceAgents(f.agents);
-        const ids = new Set([...messages.value.keys(), ...f.agents.map((a) => a.id), ...f.messages.map((m) => m.agentId)]);
+        // By chat key: every chat in memory or in the snapshot, and each agent's Bot Chat.
+        const ids = new Set([...messages.value.keys(), ...f.agents.map((a) => a.id), ...f.messages.map(keyOf)]);
         for (const id of ids) hydrate(id, await cache.recent(id, CACHED_MESSAGES));
-        const withCards = new Set([
-          ...ids,
-          ...promptAgents(),
-          ...f.prompts.map((p) => p.agentId),
-          ...f.tasks.map((t) => t.agentId),
-        ]);
+        const withCards = new Set([...ids, ...promptChats(), ...f.prompts.map(keyOf), ...f.tasks.map(keyOf)]);
         for (const id of withCards) {
           hydratePrompts(id, await cache.prompts(id));
           hydrateTasks(id, await cache.tasks(id));
@@ -536,6 +534,7 @@ export function createConnection(opts: ConnectOptions): Connection {
         role: "user",
         text,
         // Hermes holds a send made while the agent is busy; show it waiting.
+        // (A send goes to the Bot Chat, whose chat key is the agent id.)
         state: (status.value.get(agentId) ?? "") !== "" ? "queued" : "sending",
         createdAt: new Date().toISOString(),
       };

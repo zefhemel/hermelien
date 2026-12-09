@@ -11,7 +11,7 @@ import { installViewport } from "./chat/viewport";
 import { hydrate, hydratePrompts, hydrateTasks, prependHistory, replaceAgents } from "./store/chat";
 import { fetchSession, logout, needsLogin, session } from "./server";
 import {
-  DB_NAME,
+  deleteDB,
   getAgents,
   getMeta,
   loadPrompts,
@@ -60,14 +60,7 @@ function App(props: ChatViewProps) {
 
 /** Forgets this device's copy of the chat (on logout). */
 async function deleteLocalData(): Promise<void> {
-  await new Promise<void>((resolve) => {
-    try {
-      const req = indexedDB.deleteDatabase(DB_NAME);
-      req.onsuccess = req.onerror = req.onblocked = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
+  await deleteDB();
   try {
     await caches.delete(AVATAR_CACHE);
   } catch {
