@@ -10,7 +10,8 @@
 // Everything is merged by id, so whatever came first stays (load.ts). When
 // more than a page happened while the chat was closed, it pages back until
 // the pages reach the cache (GAP_PAGES at most); if they don't, the cached
-// rows older than what it fetched leave memory, so no silent gap is left
+// rows older than what it fetched leave memory (local and streaming rows
+// stay), and stay out on later switches (load.ts), so no silent gap is left
 // (scrolling up pages back from there).
 //
 // A chat the server closes (chatClosed) while it's shown goes home, with a
@@ -26,7 +27,7 @@ import { timeOf } from "../time";
 import { cache } from "../store/db";
 import { readMeta, writeMeta } from "./cache";
 import { homeOf, knownHome } from "./info";
-import { loadChat } from "./load";
+import { floors, isLocal, loadChat } from "./load";
 import { toast } from "./toast";
 import { markViewed } from "./viewed";
 
@@ -94,8 +95,10 @@ async function fill(chat: string, newest: boolean): Promise<void> {
   try {
     // Its own chunk, as for paging (chat/MessageList.tsx, which recovers
     // from a chunk gone after a deploy): kept out of the first screen's preloads.
-    const { fetchHistory, PAGE } = await import("../sync/history");
+    const { fetchHistory, PAGE, resetPaging } = await import("../sync/history");
     const cached = messages.peek().get(chat) ?? [];
+    // Only server rows: a local row's time says nothing of the transcript.
+    const served = cached.filter((m) => !isLocal(m));
     const have = new Set(cached.map((m) => m.id));
     let rows: Message[] = [];
     for (let i = 0; ; i++) {
@@ -107,13 +110,17 @@ async function fill(chat: string, newest: boolean): Promise<void> {
       // The newest cached row the fetched span should reach (rows after it
       // came live meanwhile): reached when the oldest fetched is no newer,
       // or a page has a row the cache has.
-      const reach = cached.findLast((m) => timeOf(m.createdAt) <= timeOf(top.createdAt));
+      const reach = served.findLast((m) => timeOf(m.createdAt) <= timeOf(top.createdAt));
       if (!reach || timeOf(page[0].createdAt) <= timeOf(reach.createdAt) || page.some((m) => have.has(m.id))) return;
       if (i + 1 === GAP_PAGES) {
         const from = timeOf(rows[0].createdAt);
-        // Waiting messages (queued, steering) stay: the up next tray has them.
-        const kept = (messages.peek().get(chat) ?? []).filter((m) => timeOf(m.createdAt) >= from || m.state === "queued" || m.state === "steering");
+        floors.set(chat, from);
+        // Local and streaming rows stay: the up next tray and live text
+        // follow them (so memory is set directly, out of the entry chunk).
+        const kept = messages.peek().get(chat)!.filter((m) => timeOf(m.createdAt) >= from || isLocal(m) || m.state === "streaming");
         messages.value = new Map(messages.peek()).set(chat, kept);
+        // A page back from a dropped row may have ended paging.
+        resetPaging(chat);
         return;
       }
     }

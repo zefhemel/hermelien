@@ -84,6 +84,11 @@ export async function loadOlder(chat: string, fetchPage: FetchHistory = fetchHis
   return added;
 }
 
+/** Forgets a chat's paging state: it may page back again (chats/switch.ts, after a drop). */
+export function resetPaging(chat: string): void {
+  paging.delete(chat);
+}
+
 /** Forgets all paging state (tests, or a fresh cache). */
 export function resetHistory(): void {
   paging.clear();

@@ -17,6 +17,8 @@ import {
   connection,
   jumpRequest,
   currentAgent,
+  liveText,
+  streaming,
   menuOpen,
   messages,
   replaceAgents,
@@ -30,10 +32,11 @@ import {
 } from "../store/chat";
 import { applyEvents, deleteDB, getMeta, setMeta, type DB } from "../store/db";
 import type { Requests } from "../sync/actions";
-import { resetHistory } from "../sync/history";
+import { hasMore, loadOlder, resetHistory } from "../sync/history";
 import { ChatComposer } from "./ChatBanner";
 import { resetLists } from "./ChatsSection";
 import { chatTitle, knownClosed, refreshInfo, resetInfo } from "./info";
+import { floors } from "./load";
 import { NavMenu } from "./NavMenu";
 import { installLinks } from "../push/link";
 import { openRef, switchChat, watchClosed } from "./switch";
@@ -154,6 +157,7 @@ afterEach(() => {
   host.remove();
   for (const t of document.querySelectorAll(".chat-toast")) t.textContent = "";
   unwatch();
+  floors.clear();
   chatsModule.value = null;
   db.close();
   void deleteDB();
@@ -244,6 +248,70 @@ describe("switching chats", () => {
     // What it shows runs without a gap from its oldest to the newest page.
     const first = Number(got[0]!.slice(1));
     expect(got).toEqual(Array.from({ length: 102 - first }, (_, i) => `m${first + i}`));
+  });
+
+  /** The drop scenario: c1 cached at 2 s, pages of two from m100 back to m10 (never reaching it). */
+  const unreachable = async () => {
+    await applyEvents(db, [{ seq: 1, agentId: "a", type: "message.upserted", data: msg("c1", 2, { sessionId: "s2" }) } as never], 1);
+    const h = (n: number) => msg(`m${n}`, n, { sessionId: "s2" });
+    history["a/s2"] = [h(100), h(101)];
+    for (let n = 100; n > 10; n -= 2) history[`a/s2<m${n}`] = [h(n - 2), h(n - 1)];
+  };
+  const contiguous = (got: (string | undefined)[]) => {
+    const first = Number(got[0]!.slice(1));
+    expect(got).toEqual(Array.from({ length: 102 - first }, (_, i) => `m${first + i}`));
+  };
+  const listIds = () => (messages.value.get("a/s2") ?? []).map((m) => m.id);
+
+  it("after a drop, going home and back brings no dropped row back above the gap", async () => {
+    await unreachable();
+    show();
+    await go("a", "s2");
+    await flush();
+    expect(ids()).not.toContain("c1");
+    await go("a", "");
+    await go("a", "s2");
+    await flush();
+    const got = ids();
+    expect(got).not.toContain("c1");
+    contiguous(got);
+  });
+
+  it("after a drop, the list pages back past where it dropped, even if paging had ended", async () => {
+    await unreachable();
+    // Paging from the cached row had come back empty: no more, as it seemed.
+    act(() => upsert(msg("c1", 2, { sessionId: "s2" })));
+    await loadOlder("a/s2", async () => []);
+    expect(hasMore("a/s2")).toBe(false);
+    show();
+    await go("a", "s2");
+    await flush();
+    await flush();
+    const befores = calls.filter((c) => c.path === "/api/history" && c.params.get("sessionId") === "s2").map((c) => c.params.get("before"));
+    // The switch's four pages, then the list's own from the oldest it fetched.
+    expect(befores.slice(0, 5)).toEqual(["", "m100", "m98", "m96", "m94"]);
+    expect(hasMore("a/s2")).toBe(true);
+  });
+
+  it("a drop keeps local rows (sending, failed, waiting) and streaming ones, and decides from server rows only", async () => {
+    await unreachable();
+    act(() => {
+      upsert(msg("f1", 1, { sessionId: "s2", role: "user", state: "failed" }));
+      upsert(msg("o1", 1.5, { sessionId: "s2", role: "user", state: "sending" }));
+      upsert(msg("st", 1.7, { sessionId: "s2", state: "streaming", text: "Look" }));
+      // A queued row timed inside the newest page must not count as the cache reached.
+      upsert(msg("q1", 100, { sessionId: "s2", role: "user", state: "queued" }));
+    });
+    expect(streaming.value).toBe(true);
+    show();
+    await go("a", "s2");
+    await flush();
+    const kept = listIds();
+    expect(kept).not.toContain("c1");
+    expect(kept).toEqual(expect.arrayContaining(["f1", "o1", "st", "q1", "m94", "m101"]));
+    // Still streaming, its live text kept: its end comes as an event.
+    expect(liveText.has("st")).toBe(true);
+    expect(streaming.value).toBe(true);
   });
 
   it("“‹ Bot Chat” goes home, and the banner goes", async () => {
