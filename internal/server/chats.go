@@ -61,6 +61,13 @@ type openChat struct {
 	opening bool          // its OpenChat runs
 	done    chan struct{} // closed when the OpenChat returned
 	err     error         // what it returned (read after done)
+	// after is the chat's closes pending when it was decided (nil if
+	// none): its OpenChat waits for them, so Hermes gets the chat's opens
+	// and closes in the order they were decided.
+	after chan struct{}
+	// dropped is the close decided for it by dropLocked while it opened
+	// (runOpen closes it once its OpenChat returns), nil if none.
+	dropped func()
 
 	lastViewed time.Time // when a visible socket last viewed it
 	leftAt     time.Time // when it stopped being viewed (zero while viewed)
@@ -76,6 +83,16 @@ type agentChats struct {
 	readOnly map[string]bool
 	// changed is the pending (throttled) sessionsChanged frame, nil if none.
 	changed stopper
+	// closing are the chats whose decided closes are still on their way
+	// (CloseChat, then settling what they show), by session id.
+	closing map[string]*pendingClose
+}
+
+// pendingClose counts a chat's closes on their way; done is closed when
+// the last one finished.
+type pendingClose struct {
+	n    int
+	done chan struct{}
 }
 
 // chatSubs is the subscription set: which chats each socket views, and
@@ -99,7 +116,7 @@ func newChatSubs(s *Server) *chatSubs {
 func (c *chatSubs) agent(agentID string) *agentChats {
 	ac := c.agents[agentID]
 	if ac == nil {
-		ac = &agentChats{open: map[string]*openChat{}, viewed: map[string]bool{}, readOnly: map[string]bool{}}
+		ac = &agentChats{open: map[string]*openChat{}, viewed: map[string]bool{}, readOnly: map[string]bool{}, closing: map[string]*pendingClose{}}
 		c.agents[agentID] = ac
 	}
 	return ac
@@ -233,8 +250,15 @@ func (c *chatSubs) openLocked(agentID, sid string, requester *session) (act func
 		stopTimer(best)
 		delete(ac.open, victim)
 	}
+	var victimClosed func()
+	if victim != "" {
+		victimClosed = c.closingLocked(agentID, victim)
+	}
 	now := c.clock.Now()
 	st = &openChat{opening: true, done: make(chan struct{}), lastViewed: now}
+	if pc := ac.closing[sid]; pc != nil {
+		st.after = pc.done
+	}
 	if !ac.viewed[sid] {
 		st.leftAt = now
 	}
@@ -244,21 +268,32 @@ func (c *chatSubs) openLocked(agentID, sid string, requester *session) (act func
 		c.s.wg.Add(1)
 		go func() {
 			defer c.s.wg.Done()
-			c.s.runOpen(a, sid, st, victim)
+			c.s.runOpen(a, sid, st, victim, victimClosed)
 		}()
 	}, st, nil
 }
 
-// runOpen closes victim (if any), then opens chat sid, and records the
-// outcome: a chat Hermes would not open is dropped and its viewers are told
-// (chatClosed{unreachable}); an opened one is reconciled with its
+// runOpen closes victim (if any; victimClosed says it finished), waits for
+// the chat's own closes decided before, then opens chat sid, and records
+// the outcome: a chat Hermes would not open is dropped and its viewers are
+// told (chatClosed{unreachable}); an opened one is reconciled with its
 // transcript, and starts its grace period if no visible socket views it.
-func (s *Server) runOpen(a *agent, sid string, st *openChat, victim string) {
+func (s *Server) runOpen(a *agent, sid string, st *openChat, victim string, victimClosed func()) {
 	if victim != "" {
-		s.closeChat(a, victim)
+		s.closeChat(a, victim, victimClosed)
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, openChatTimeout)
-	err := a.port.OpenChat(ctx, sid)
+	err := ctx.Err()
+	if st.after != nil {
+		select {
+		case <-st.after:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	}
+	if err == nil {
+		err = a.port.OpenChat(ctx, sid)
+	}
 	cancel()
 	c := s.chats
 	c.mu.Lock()
@@ -266,11 +301,15 @@ func (s *Server) runOpen(a *agent, sid string, st *openChat, victim string) {
 	st.opening, st.err = false, err
 	current := ac.open[sid] == st
 	var viewers []*session
+	closed := st.dropped // the close dropLocked decided, if any
 	switch {
 	case err != nil && current:
 		delete(ac.open, sid)
 		stopTimer(st)
 		viewers = c.viewersLocked(a.id, sid)
+		closed = c.closingLocked(a.id, sid)
+	case !current && closed == nil:
+		closed = c.closingLocked(a.id, sid)
 	case err == nil && current && !ac.viewed[sid]:
 		if st.leftAt.IsZero() {
 			st.leftAt = c.clock.Now()
@@ -284,10 +323,10 @@ func (s *Server) runOpen(a *agent, sid string, st *openChat, victim string) {
 		if s.ctx.Err() == nil {
 			s.log.Warn("opening a chat failed", "agent", a.id, "err", err)
 		}
-		s.closeChat(a, sid) // it may open still, after its deadline
+		s.closeChat(a, sid, closed) // it may open still, after its deadline
 		s.tellClosed(viewers, a.id, sid, protocol.ChatUnreachable)
 	case !current:
-		s.closeChat(a, sid) // closed while it opened
+		s.closeChat(a, sid, closed) // closed while it opened
 	default:
 		s.reconcileLater(a, sid, gapAt(a, sid, nil))
 	}
@@ -300,6 +339,11 @@ func (s *Server) ensureOpen(ctx context.Context, a *agent, sid string, requester
 	c := s.chats
 	c.mu.Lock()
 	act, st, err := c.openLocked(a.id, sid, requester)
+	if st != nil {
+		// In the same hold as the decision: it can't be evicted before
+		// the send is submitted.
+		st.ownTurn = true
+	}
 	c.mu.Unlock()
 	if act != nil {
 		act()
@@ -353,17 +397,9 @@ func (c *chatSubs) expire(agentID, sid string, st *openChat) {
 	}
 	stopTimer(st)
 	delete(ac.open, sid)
+	closed := c.closingLocked(agentID, sid)
 	c.mu.Unlock()
-	c.s.closeChatLater(c.s.agents[agentID], sid)
-}
-
-// ownTurn records that a turn sent from Hermelien runs in chat sid.
-func (c *chatSubs) ownTurn(agentID, sid string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if st := c.agent(agentID).open[sid]; st != nil {
-		st.ownTurn = true
-	}
+	c.s.closeChatLater(c.s.agents[agentID], sid, closed)
 }
 
 // turnIdle records that chat sid went idle: a turn sent from Hermelien
@@ -383,8 +419,35 @@ func (c *chatSubs) turnIdle(agentID, sid string) {
 	}
 	stopTimer(st)
 	delete(ac.open, sid)
+	closed := c.closingLocked(agentID, sid)
 	c.mu.Unlock()
-	c.s.closeChatLater(c.s.agents[agentID], sid)
+	c.s.closeChatLater(c.s.agents[agentID], sid, closed)
+}
+
+// closingLocked records a decided close of chat sid; the returned func says
+// it finished. An open decided meanwhile waits for it (openChat.after).
+// Callers hold mu; the func takes it.
+func (c *chatSubs) closingLocked(agentID, sid string) func() {
+	ac := c.agent(agentID)
+	pc := ac.closing[sid]
+	if pc == nil {
+		pc = &pendingClose{done: make(chan struct{})}
+		ac.closing[sid] = pc
+	}
+	pc.n++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if pc.n--; pc.n == 0 {
+				close(pc.done)
+				if ac.closing[sid] == pc {
+					delete(ac.closing, sid)
+				}
+			}
+		})
+	}
 }
 
 // isOpen reports whether chat sid of agentID is open or opening.
@@ -418,6 +481,9 @@ func (c *chatSubs) dropLocked(agentID, sid string) ([]*session, bool) {
 	}
 	stopTimer(st)
 	delete(ac.open, sid)
+	if st.opening {
+		st.dropped = c.closingLocked(agentID, sid)
+	}
 	return c.viewersLocked(agentID, sid), true
 }
 
@@ -491,8 +557,10 @@ func (s *Server) lookupReadOnly(ctx context.Context, a *agent, sid string) (bool
 
 // closeChat ends the subscription to chat sid (already dropped from the
 // set) and settles what it shows: its open prompts expire ("Open this chat
-// to answer") and its status goes idle.
-func (s *Server) closeChat(a *agent, sid string) {
+// to answer"), its status goes idle and its streaming text is forgotten.
+// closed (from closingLocked) is called when it is done.
+func (s *Server) closeChat(a *agent, sid string, closed func()) {
+	defer closed()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), closeChatTimeout)
 	err := a.port.CloseChat(ctx, sid)
 	cancel()
@@ -503,17 +571,19 @@ func (s *Server) closeChat(a *agent, sid string) {
 }
 
 // closeChatLater runs closeChat in the background.
-func (s *Server) closeChatLater(a *agent, sid string) {
+func (s *Server) closeChatLater(a *agent, sid string, closed func()) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		s.closeChat(a, sid)
+		s.closeChat(a, sid, closed)
 	}()
 }
 
 // settleClosed journals what closing chat sid settles (see
-// translate.Translator.CloseChat).
+// translate.Translator.CloseChat), and drops its streaming text from the
+// hub (a client syncing later is not sent it again).
 func (s *Server) settleClosed(a *agent, sid string) {
+	s.hub.dropStreaming(a.id, sid)
 	if a.tr(sid) == nil {
 		return
 	}
@@ -527,11 +597,16 @@ func (s *Server) settleClosed(a *agent, sid string) {
 func (s *Server) chatClosedByAgent(a *agent, sid string, reason protocol.ChatClosedReason) {
 	s.chats.mu.Lock()
 	viewers, ok := s.chats.dropLocked(a.id, sid)
+	var closed func()
+	if ok {
+		closed = s.chats.closingLocked(a.id, sid)
+	}
 	s.chats.mu.Unlock()
 	if !ok {
 		return
 	}
 	s.settleClosed(a, sid)
+	closed()
 	s.tellClosed(viewers, a.id, sid, cmp.Or(reason, protocol.ChatUnreachable))
 }
 

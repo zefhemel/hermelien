@@ -29,6 +29,9 @@ type chatStub struct {
 	pageErr     error
 	archiveErr  error
 	transcripts map[string][]hermes.RawMessage
+	// closeGate, if set, holds every CloseChat (after it is recorded)
+	// until it is closed.
+	closeGate chan struct{}
 }
 
 func (c *chatStub) record(call string) {
@@ -68,6 +71,12 @@ func (p *stubPort) OpenChat(_ context.Context, sid string) error {
 func (p *stubPort) CloseChat(_ context.Context, sid string) error {
 	c := &p.chats
 	c.record("close " + sid)
+	c.mu.Lock()
+	gate := c.closeGate
+	c.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 	c.mu.Lock()
 	delete(c.open, sid)
 	c.mu.Unlock()
@@ -617,6 +626,42 @@ func TestClosedChatPromptsExpire(t *testing.T) {
 	}
 }
 
+// A closed chat's streaming text is not sent again to a client that syncs
+// later.
+func TestClosedChatStreamingForgotten(t *testing.T) {
+	e := stubChatEnv(t)
+	c := e.chatClient()
+	c.view("s2")
+	e.opened("s2")
+	e.feed("s2", hev("message.start", "B1", 1, `{}`))
+	e.feed("s2", hev("message.delta", "B1", 1, `{"text":"Hi","segment":0,"offset":0,"turn_id":"t"}`))
+	e.flush()
+	isS2Live := func(f any) bool { l, ok := f.(protocol.LiveFrame); return ok && l.SessionID == "s2" }
+	before := e.dial()
+	before.send(protocol.HelloFrame{Cursor: 0, Features: []string{protocol.FeatureChats}})
+	before.until(isS2Live)
+	c.view("")
+	e.clock.Advance(chatGrace)
+	e.waitCalls("close", "close s2")
+	waitMessages(t, e.j, func([]protocol.Message) bool { return !e.srv.chats.isOpen("default", "s2") })
+	for {
+		e.srv.hub.mu.Lock()
+		n := len(e.srv.hub.streaming)
+		e.srv.hub.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if e.ctx.Err() != nil {
+			t.Fatal("streaming text kept")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	after := e.dial()
+	after.send(protocol.HelloFrame{Cursor: 0, Features: []string{protocol.FeatureChats}})
+	after.sync()
+	after.quiet(30*time.Millisecond, isS2Live)
+}
+
 // A send into a chat that isn't open opens it, then submits there; the
 // message is journaled in the chat.
 func TestSendRoutesToChat(t *testing.T) {
@@ -682,9 +727,25 @@ func TestAnswerClosedChat(t *testing.T) {
 		t.Errorf("answer: %+v", got[len(got)-1])
 	}
 	fa.mu.Lock()
-	defer fa.mu.Unlock()
 	if len(fa.answers) != 0 {
 		t.Errorf("Hermes was asked: %+v", fa.answers)
+	}
+	fa.mu.Unlock()
+
+	// Viewed again: the reopen's resume lists the prompt still waiting, and
+	// it is open (and answerable) again.
+	c.view("s2")
+	e.waitCalls("open", "open s2", "open s2")
+	e.opened("s2")
+	e.feed("s2", hermes.Event{Body: hermes.ResumeSnapshot{Prompts: []hermes.OpenPrompt{
+		{ID: "ap1", Kind: hermes.PromptApproval, Command: "rm -rf /tmp/x", Choices: []string{"once", "deny"}},
+	}}})
+	if p := e.waitPrompt("p:ap1", protocol.PromptOpen); p.SessionID != "s2" || p.Answer != "" {
+		t.Errorf("reopened prompt %+v", p)
+	}
+	c.send(protocol.AnswerFrame{ClientID: "a2", PromptID: "p:ap1", AgentID: "default", SessionID: "s2", Choice: protocol.ChoiceOnce})
+	if a := c.ack("a2"); a.Result != string(protocol.ResultResolved) {
+		t.Errorf("answer after reopen: %+v", a)
 	}
 }
 
@@ -784,5 +845,142 @@ func TestCompactionPerChat(t *testing.T) {
 	}
 	if per[""] != snapshotPerAgent || per["s2"] != snapshotPerAgent || per["s3"] != 0 {
 		t.Errorf("messages per chat %v", per)
+	}
+}
+
+// A chat viewed again while its close is still on its way to Hermes opens
+// only after that close: Hermes ends up holding it, and what the reopen
+// shows is not expired by the late close.
+func TestReopenWaitsForPendingClose(t *testing.T) {
+	e := stubChatEnv(t)
+	gate := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release) // before the server's own cleanup waits on the close
+	e.port.chats.mu.Lock()
+	e.port.chats.closeGate = gate
+	e.port.chats.mu.Unlock()
+	c := e.chatClient()
+	c.view("s2")
+	e.opened("s2")
+	c.view("")
+	e.clock.Advance(chatGrace)
+	e.waitCalls("close", "close s2") // decided, held in Hermes
+	c.view("s2")
+	e.still("open", "open s2") // waits for the close
+	release()
+	e.waitCalls("open", "open s2", "open s2")
+	e.opened("s2")
+	e.feed("s2", hev("approval.request", "B1", 1, approvalPayload))
+	e.waitPrompt("p:ap1", protocol.PromptOpen)
+	if got := e.port.OpenChats(); !slices.Equal(got, []string{"s2"}) {
+		t.Errorf("Hermes holds %v", got)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if p := readJournal(t, e.j).prompts["p:ap1"]; p.State != protocol.PromptOpen {
+		t.Errorf("prompt after the reopen %+v", p)
+	}
+}
+
+// Review Focus 5, the own-turn case: three open chats nobody views, each
+// running a turn sent from Hermelien: a fourth is refused (chatClosed
+// limit), none is closed. Once one is idle, the least recently viewed idle
+// one is closed for it.
+func TestFourthChatRefusedWhileOwnTurnsRun(t *testing.T) {
+	e := stubChatEnv(t)
+	e.port.chats.page = hermes.SessionPage{Sessions: []hermes.SessionSummary{{ID: "s1"}, {ID: "s2"}, {ID: "s3"}, {ID: "s4"}}}
+	c := e.chatClient()
+	for i, sid := range []string{"s1", "s2", "s3"} {
+		c.view(sid)
+		e.opened(sid)
+		id := "c" + strconv.Itoa(i)
+		c.send(protocol.SendFrame{ClientID: id, AgentID: "default", SessionID: sid, Text: "go"})
+		c.ack(id)
+		e.clock.Advance(time.Second)
+	}
+	e.waitCalls("submit", "submit s1", "submit s2", "submit s3")
+	c.view("") // none viewed now; all three run own turns
+	c.send(protocol.ViewFrame{AgentID: "default", SessionID: "s4"})
+	c.until(isChatClosed("s4", protocol.ChatLimit))
+	e.still("open", "open s1", "open s2", "open s3")
+	e.still("close")
+
+	// s2's and s3's turns end: s2, viewed before s3, is closed for s5.
+	for _, sid := range []string{"s3", "s2"} {
+		e.feed(sid, hev("message.start", "T"+sid, 1, `{}`))
+		e.feed(sid, hev("message.complete", "T"+sid, 1, `{"text":"done","status":"complete"}`))
+	}
+	e.flush()
+	c.view("s5")
+	e.waitCalls("close", "close s2")
+	e.waitCalls("open", "open s1", "open s2", "open s3", "open s5")
+}
+
+// Review Focus 3: a send from a client viewing s2 lands in s2 only; another
+// chats client viewing the Bot Chat gets it tagged with s2, and its Bot
+// Chat (messages, status, prompts) doesn't change.
+func TestSendInChatLeavesBotChatAlone(t *testing.T) {
+	e := stubChatEnv(t)
+	e.port.chats.page = hermes.SessionPage{Sessions: []hermes.SessionSummary{{ID: "s2", Source: "desktop"}}}
+	a, b := e.chatClient(), e.chatClient()
+	a.view("s2")
+	b.view("")
+	e.opened("s2")
+	a.send(protocol.SendFrame{ClientID: "c1", AgentID: "default", SessionID: "s2", Text: "hello"})
+	a.ack("c1")
+	e.waitCalls("submit", "submit s2")
+	e.feed("s2", hev("message.start", "B1", 1, `{}`))
+	e.feed("s2", hev("approval.request", "B1", 1, approvalPayload))
+	e.feed("s2", hev("message.complete", "B1", 1, `{"text":"hi","status":"complete"}`))
+	got := b.until(func(f any) bool {
+		for _, m := range messagesIn(f) {
+			if m.ID == "a:B1" && m.State == protocol.StateComplete {
+				return true
+			}
+		}
+		return false
+	})
+	sawUser, sawPrompt := false, false
+	for _, f := range got {
+		ev, ok := f.(protocol.EventsFrame)
+		if !ok {
+			continue
+		}
+		for _, x := range ev.Events {
+			if x.SessionID() != "s2" {
+				t.Errorf("B got %s outside s2: %s", x.Type, x.Data)
+			}
+			v, _ := x.Decode()
+			switch d := v.(type) {
+			case protocol.Message:
+				sawUser = sawUser || d.ID == "u:c1"
+			case protocol.Prompt:
+				sawPrompt = true
+			}
+		}
+	}
+	if !sawUser || !sawPrompt {
+		t.Errorf("B saw user message %v, prompt %v", sawUser, sawPrompt)
+	}
+	// The Bot Chat: no message, an idle status, no prompt.
+	snap, err := e.j.Snapshot(-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range snap.Messages {
+		if m.SessionID == "" {
+			t.Errorf("Bot Chat message %+v", m)
+		}
+	}
+	for _, p := range snap.Prompts {
+		if p.SessionID == "" {
+			t.Errorf("Bot Chat prompt %+v", p)
+		}
+	}
+	if len(snap.Agents) != 1 || snap.Agents[0].Status != "" {
+		t.Errorf("agents %+v", snap.Agents)
+	}
+	if st := e.srv.idx.status("default"); st != "" {
+		t.Errorf("Bot Chat status %q", st)
 	}
 }

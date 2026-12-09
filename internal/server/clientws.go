@@ -340,7 +340,6 @@ func (s *Server) send(sess *session, a *agent, sid string, f protocol.SendFrame)
 				fail(copy)
 				return err
 			}
-			s.chats.ownTurn(a.id, sid)
 		}
 		res, err := a.port.Submit(ctx, sid, f.Text, f.ClientID)
 		if err == nil {

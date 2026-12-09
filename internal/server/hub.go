@@ -157,6 +157,18 @@ func (h *hub) live(l protocol.Live) {
 	}
 }
 
+// dropStreaming forgets the streaming text of chat sid of agentID (a chat
+// that closed: its replies' ends come, if ever, with a reopen's replay).
+func (h *hub) dropStreaming(agentID, sid string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, st := range h.streaming {
+		if st.agentID == agentID && st.sessionID == sid {
+			delete(h.streaming, id)
+		}
+	}
+}
+
 // toChats sends a live-only frame to the sessions that speak about chats
 // (hello feature "chats").
 func (h *hub) toChats(frame any) {
