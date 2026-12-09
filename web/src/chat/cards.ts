@@ -24,7 +24,5 @@ export { RefText } from "./RefText";
 export { ComposerTop } from "./ComposerTop";
 
 // Push (src/push): follows notification links and keeps this device's
-// subscription current once loaded; the banner and the bot sheet's row use
-// the client below.
+// subscription current once loaded.
 import "../push";
-export { disablePush, enablePush, pushState, type PushSupport } from "../push/client";
