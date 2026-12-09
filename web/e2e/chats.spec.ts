@@ -1,0 +1,194 @@
+// Chats end to end (spec "Testing", E2E): the Go server and its fake gateway
+// replaying synthetic scripts (synthetic.ts) where the agent has a second
+// chat, "Trip notes" (its own session and replay epoch), beside the Bot Chat.
+
+import path from "node:path";
+import type { Page } from "@playwright/test";
+import { bubbles, composer, expect, sendButton, test, waitOnline } from "./fixtures";
+import { CHATS_ANSWERS, chatsFixture } from "./global-setup";
+import { FIXTURES } from "./server";
+import { BOT_ROWS, GARDEN, TRIP, TRIP_ROWS, TRIP_TURN, WAKE_REPLY, type ChatsFlow } from "./synthetic";
+
+const recordings = (flow: ChatsFlow) => ({
+  serverOptions: { recordings: [path.join(FIXTURES, chatsFixture(flow)), path.join(FIXTURES, CHATS_ANSWERS)] },
+});
+
+const menu = (page: Page) => page.getByRole("navigation", { name: "Menu" });
+const chatRow = (page: Page, title: string) => menu(page).locator("button.nav-row", { hasText: title });
+const banner = (page: Page) => page.locator(".chat-banner");
+const approvalCard = (page: Page) => page.locator(".prompt-card.prompt-approval");
+/** The Bot Chat's history as the list shows it (its reply's chip shows the chat's title). */
+const botChatShown = async (page: Page) => {
+  await expect(page.locator(".bubble-user", { hasText: BOT_ROWS.user })).toBeVisible();
+  await expect(page.locator(".bubble-agent", { hasText: "Your notes are in" })).toBeVisible();
+  // The chip's title is looked up after the list paints: wait for it, so the texts compare.
+  await expect(page.locator("main.list .ref-chip.ref-session")).toHaveText(TRIP.title);
+};
+const tripText = [TRIP_ROWS.user, TRIP_ROWS.reply, TRIP_TURN.first, TRIP_TURN.last, "Pack my bag"];
+
+/** Shows the menu: a sidebar by default on a wide screen (≥ 900 px), else behind the header's burger. */
+async function showMenu(page: Page): Promise<void> {
+  if (page.viewportSize()!.width < 900) await page.locator("header").getByRole("button", { name: "Menu" }).click();
+  await expect(menu(page)).toBeVisible();
+}
+
+/** Opens Trip notes from the menu and waits for its history. */
+async function openTrip(page: Page): Promise<void> {
+  await showMenu(page);
+  await chatRow(page, TRIP.title).click();
+  await expect(banner(page).locator(".chat-banner-title")).toHaveText(TRIP.title);
+  await expect(page.locator(".bubble-agent", { hasText: TRIP_ROWS.reply })).toBeVisible();
+  await expect(page.locator(".bubble-user", { hasText: BOT_ROWS.user })).toHaveCount(0);
+}
+
+test.describe("a turn in another chat", () => {
+  test.use(recordings("turn"));
+
+  test("switch, send, streamed reply, approve there, then back to an unchanged Bot Chat", async ({ page }) => {
+    await page.goto("/");
+    await waitOnline(page);
+    await botChatShown(page);
+    const before = await bubbles(page).allTextContents();
+
+    await openTrip(page);
+    await expect(composer(page)).toHaveAttribute("placeholder", `Reply in ${TRIP.title}`);
+    await composer(page).fill("Pack my bag for Lisbon");
+    await sendButton(page).click();
+    await expect(page.locator(".bubble-user", { hasText: "Pack my bag for Lisbon" })).toBeVisible();
+
+    // Streamed up to the approval, which waits in this chat.
+    await expect(page.locator(".bubble-agent", { hasText: TRIP_TURN.first })).toBeVisible({ timeout: 15_000 });
+    const card = approvalCard(page);
+    await expect(card).toBeVisible();
+    await expect(card.locator(".prompt-detail")).toContainText(TRIP_TURN.command);
+    await card.getByRole("button", { name: "Allow once" }).click();
+    await expect(page.locator(".prompt-card.is-closed")).toContainText("You allowed this once");
+    await expect(page.locator(".bubble-agent", { hasText: TRIP_TURN.last })).toBeVisible({ timeout: 15_000 });
+
+    await banner(page).getByRole("button", { name: "‹ Bot Chat" }).click();
+    await expect(banner(page)).toHaveCount(0);
+    await botChatShown(page);
+    await expect(approvalCard(page)).toHaveCount(0);
+    expect(await bubbles(page).allTextContents()).toEqual(before);
+  });
+
+  test("a second device stays on the Bot Chat and never shows the other chat", async ({ page, browser, server }) => {
+    const other = await browser.newContext({ baseURL: server.url });
+    try {
+      const second = await other.newPage();
+      await second.goto("/");
+      await waitOnline(second);
+      await botChatShown(second);
+      const before = await bubbles(second).allTextContents();
+
+      await page.goto("/");
+      await waitOnline(page);
+      await openTrip(page);
+      await composer(page).fill("Pack my bag for Lisbon");
+      await sendButton(page).click();
+      await approvalCard(page).getByRole("button", { name: "Allow once" }).click();
+      await expect(page.locator(".bubble-agent", { hasText: TRIP_TURN.last })).toBeVisible({ timeout: 15_000 });
+
+      // The other chat ran its whole turn meanwhile; the second device still shows its Bot Chat only.
+      await expect(banner(second)).toHaveCount(0);
+      await botChatShown(second);
+      expect(await bubbles(second).allTextContents()).toEqual(before);
+      for (const text of tripText) await expect(second.locator("main.list", { hasText: text })).toHaveCount(0);
+      await expect(second.locator(".prompt-card")).toHaveCount(0);
+
+      // It had the other chat's turn all along (the gateway's transcript doesn't): there once it switches.
+      await openTrip(second);
+      await expect(second.locator(".bubble-agent", { hasText: TRIP_TURN.last })).toBeVisible();
+    } finally {
+      await other.close();
+    }
+  });
+
+  test("an @session chip opens its chat", async ({ page }) => {
+    await page.goto("/");
+    await waitOnline(page);
+    const chip = page.locator("main.list button.ref-chip.ref-session");
+    await expect(chip).toHaveText(TRIP.title);
+    await chip.click();
+    await expect(banner(page).locator(".chat-banner-title")).toHaveText(TRIP.title);
+    await expect(page.locator(".bubble-agent", { hasText: TRIP_ROWS.reply })).toBeVisible();
+    await expect(page.locator(".bubble-user", { hasText: BOT_ROWS.user })).toHaveCount(0);
+  });
+});
+
+test.describe("background work in another chat", () => {
+  test.use(recordings("wake"));
+
+  test("a \"Background task finished\" notice opens its task card", async ({ page }) => {
+    await page.goto("/");
+    await waitOnline(page);
+    await openTrip(page);
+    await expect(page.locator(".bubble-agent", { hasText: WAKE_REPLY })).toBeVisible({ timeout: 15_000 });
+    const notice = page.locator("main.list .notice-row", { hasText: "Background task finished" });
+    await expect(notice).toHaveCount(1);
+    await notice.getByRole("button", { name: "Background task finished" }).click();
+    const sheet = page.getByRole("dialog");
+    await expect(sheet.locator("h2")).toHaveText(/command in the background/);
+    await expect(sheet).toContainText("Finished");
+  });
+});
+
+test.describe("archive", () => {
+  test.use(recordings("archive"));
+
+  test("archives a chat from the menu, and Undo brings it back", async ({ page }) => {
+    await page.goto("/");
+    await waitOnline(page);
+    await showMenu(page);
+    const row = chatRow(page, GARDEN.title);
+    await expect(row).toBeVisible();
+
+    const archived = page.waitForResponse((r) => r.url().endsWith(`/sessions/${GARDEN.id}/archive`) && r.request().method() === "POST");
+    await menu(page).getByRole("button", { name: `More for ${GARDEN.title}` }).click();
+    await menu(page).getByRole("button", { name: "Archive" }).click();
+    await expect(row).toHaveCount(0);
+    const toast = menu(page).locator(".nav-toast");
+    await expect(toast).toContainText("Archived");
+    // Hermes refused the first try (a stale revision); the retry went through.
+    expect((await archived).ok()).toBe(true);
+    await expect(row).toHaveCount(0);
+    await expect(menu(page).locator(".nav-note.is-error")).toHaveCount(0);
+
+    const restored = page.waitForResponse((r) => r.url().endsWith(`/sessions/${GARDEN.id}/archive`) && r.request().method() === "POST");
+    await toast.getByRole("button", { name: "Undo" }).click();
+    await expect(row).toBeVisible();
+    await expect(toast).toHaveCount(0);
+    expect((await restored).ok()).toBe(true);
+    await expect(menu(page).locator(".nav-note.is-error")).toHaveCount(0);
+    await expect(row).toBeVisible();
+    await expect(chatRow(page, TRIP.title)).toBeVisible();
+  });
+});
+
+test.describe("menu on load", () => {
+  test.use(recordings("turn"));
+
+  test("at 1280 px the menu shows beside the chat", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/");
+    await waitOnline(page);
+    await expect(menu(page)).toBeVisible();
+    await expect(menu(page)).toHaveClass(/is-sidebar/);
+    await expect(chatRow(page, TRIP.title)).toBeVisible();
+    await botChatShown(page);
+  });
+
+  test("at 375 px the menu is hidden until the burger is tapped", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/");
+    await waitOnline(page);
+    await botChatShown(page);
+    await expect(menu(page)).toBeHidden();
+    await page.locator("header").getByRole("button", { name: "Menu" }).click();
+    await expect(menu(page)).toBeVisible();
+    await expect(menu(page)).toHaveClass(/is-overlay/);
+    await chatRow(page, TRIP.title).click();
+    await expect(menu(page)).toBeHidden();
+    await expect(banner(page).locator(".chat-banner-title")).toHaveText(TRIP.title);
+  });
+});

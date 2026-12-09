@@ -5,6 +5,9 @@
 // then the backfill's session.transcript). With `pendingReport`, a scheduled
 // job's delivery runs right after the transcript answer: Hermes lists it as a
 // started automation row, its turn opens and ends with a silent reply.
+//
+// chatsScript and chatsAnswers are chats.spec.ts's: an agent with a second
+// chat, "Trip notes" (t1, its own replay epoch e2), next to the Bot Chat.
 
 /** A transcript row as session.transcript answers it. */
 export interface Row {
@@ -42,33 +45,57 @@ export function cronText(title: string, body: string): string {
 const SESSION = "s1";
 const ADMISSION = "adm-r1";
 
-export function syntheticScript(o: ScriptOptions): string {
+/** Builds one connection's lines: requests (the fake gateway matches them in order, by method) and what follows each. */
+function recorder() {
   const lines: object[] = [];
   let t = 0;
   let id = 0;
-  let seq = 0;
+  const seqs = new Map<string, number>();
   const frame = (dir: "in" | "out", f: Record<string, unknown>) =>
     lines.push({ dir, t_ms: t++, conn: 1, frame: { jsonrpc: "2.0", ...f } });
-  const call = (method: string, result: unknown) => {
-    id++;
-    frame("out", { id, method, params: {} });
-    frame("in", { id, result });
+  return {
+    frame,
+    /** A request and its answer: a result, or `{ error }`. */
+    call(method: string, answer: unknown, params: Record<string, unknown> = {}) {
+      id++;
+      frame("out", { id, method, params });
+      const a = answer as { error?: unknown } | null;
+      frame("in", a && typeof a === "object" && "error" in a ? { id, error: a.error } : { id, result: answer });
+    },
+    /** An event of session sid, numbered from 1 per session; in its replay epoch when one is given. */
+    event(sid: string, epoch: string | undefined, type: string, payload: unknown, admission?: string) {
+      const seq = (seqs.get(sid) ?? 0) + 1;
+      seqs.set(sid, seq);
+      frame("in", {
+        method: "event",
+        params: {
+          type,
+          session_id: sid,
+          seq,
+          ...(epoch ? { replay_epoch: epoch } : {}),
+          ...(admission ? { admission_id: admission } : {}),
+          payload,
+        },
+      });
+    },
+    /** The global "the session list changed" event. */
+    sessionsChanged() {
+      frame("in", { method: "event", params: { type: "sessions.changed", session_id: "", payload: {} } });
+    },
+    text: () => lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
   };
-  const event = (type: string, payload: unknown, admission?: string) =>
-    frame("in", {
-      method: "event",
-      params: { type, session_id: SESSION, seq: ++seq, ...(admission ? { admission_id: admission } : {}), payload },
-    });
+}
 
-  frame("in", { method: "event", params: { type: "gateway.ready", payload: {} } });
-  call("client.capabilities", {});
-  call("session.list", {
-    sessions: [
-      { id: SESSION, session_id: SESSION, resolved_id: SESSION, title: "Bot Chat" },
-      ...(o.sessions ?? []).map((s) => ({ id: s.id, session_id: s.id, resolved_id: s.id, title: s.title })),
-    ],
+type Recorder = ReturnType<typeof recorder>;
+
+/** gateway.ready and the answers to Hermelien's start-up requests: the Bot Chat (s1) with its transcript. */
+function botChatSetup(r: Recorder, transcript: Row[], sessions: object[]): void {
+  r.frame("in", { method: "event", params: { type: "gateway.ready", payload: {} } });
+  r.call("client.capabilities", {});
+  r.call("session.list", {
+    sessions: [{ id: SESSION, session_id: SESSION, resolved_id: SESSION, title: "Bot Chat" }, ...sessions],
   });
-  call("session.resume", {
+  r.call("session.resume", {
     session_id: SESSION,
     replay_epoch: "e1",
     last_sequence: 0,
@@ -77,9 +104,18 @@ export function syntheticScript(o: ScriptOptions): string {
     prompts: [],
     open_requests: [],
   });
-  call("session.transcript", { rows: o.transcript ?? [], next_cursor: "" });
+  r.call("session.transcript", { rows: transcript, next_cursor: "" });
+}
 
+export function syntheticScript(o: ScriptOptions): string {
+  const r = recorder();
+  botChatSetup(
+    r,
+    o.transcript ?? [],
+    (o.sessions ?? []).map((s) => ({ id: s.id, session_id: s.id, resolved_id: s.id, title: s.title })),
+  );
   if (o.pendingReport) {
+    const event = (type: string, payload: unknown, admission?: string) => r.event(SESSION, undefined, type, payload, admission);
     const { title, body } = o.pendingReport;
     event("session.info", {
       running: true,
@@ -97,5 +133,193 @@ export function syntheticScript(o: ScriptOptions): string {
     event("message.complete", { text: "NO_REPLY" }, ADMISSION);
     event("session.info", { running: false, pending: [] });
   }
-  return lines.map((l) => JSON.stringify(l)).join("\n") + "\n";
+  return r.text();
+}
+
+// ---- chats.spec.ts ----
+
+/** The second chat, and another listed one. */
+export const TRIP = { id: "t1", title: "Trip notes" };
+export const GARDEN = { id: "g1", title: "Garden plan" };
+
+/** The Bot Chat's history. */
+export const BOT_ROWS = { user: "Good morning", reply: `Morning! Your notes are in @session:default/${TRIP.id}.` };
+/** Trip notes' history. */
+export const TRIP_ROWS = { user: "What should I pack for Lisbon?", reply: "Light layers and comfortable shoes." };
+/** Trip notes' turn: text streamed before the approval, the command it asks for, and the final reply. */
+export const TRIP_TURN = {
+  first: "Checking the forecast first.",
+  command: "cat ~/trips/lisbon-forecast.txt",
+  last: "Pack a rain jacket too.",
+};
+/** The reply of Trip notes' wake-up turn after its background command. */
+export const WAKE_REPLY = "The photo archive is ready.";
+
+/**
+ * What runs in Trip notes after the Bot Chat is set up:
+ * - turn: a turn for the next prompt.submit (into Trip notes), streaming
+ *   text, then asking to approve a command; once approved, the rest;
+ * - wake: Trip notes' resume is followed by a wake-up turn after a
+ *   background command finished;
+ * - archive: archive (a revision conflict, then the retry), then unarchive
+ *   (the same), then sessions.changed.
+ */
+export type ChatsFlow = "turn" | "wake" | "archive";
+
+const TRIP_EPOCH = "e2";
+const PROC = "proc_5ca1ab1e";
+
+function tripResume(): object {
+  return {
+    session_id: TRIP.id,
+    replay_epoch: TRIP_EPOCH,
+    last_sequence: 0,
+    revision: 4,
+    running: false,
+    pending: [],
+    prompts: [],
+    open_requests: [],
+    info: { title: TRIP.title, archived: false },
+  };
+}
+
+function conflict(revision: number): object {
+  return {
+    error: {
+      code: 4001,
+      message: "revision_conflict",
+      data: { reason: "revision_conflict", revision, execution_generation: 0 },
+    },
+  };
+}
+
+export function chatsScript(flow: ChatsFlow): string {
+  const now = Math.floor(Date.now() / 1000);
+  const r = recorder();
+  const trip = (type: string, payload: unknown, admission?: string) => r.event(TRIP.id, TRIP_EPOCH, type, payload, admission);
+  botChatSetup(
+    r,
+    [
+      { role: "user", text: BOT_ROWS.user, timestamp: now - 600, row_id: 1 },
+      { role: "assistant", text: BOT_ROWS.reply, timestamp: now - 590, row_id: 2 },
+    ],
+    [{ id: TRIP.id, session_id: TRIP.id, resolved_id: TRIP.id, title: TRIP.title, source: "desktop" }],
+  );
+
+  switch (flow) {
+    case "turn": {
+      const adm = "adm-t1";
+      const sub = "sub-t1";
+      const pending = (status: string, generation: number | null) => [
+        { admission_id: adm, input_id: sub, status, automation: false, display_kind: null, execution_generation: generation, text: "(the prompt)" },
+      ];
+      r.call(
+        "prompt.submit",
+        { admission_id: adm, status: "queued", outcome: null, execution_generation: null, ref: { session_id: TRIP.id } },
+        { session_id: TRIP.id, submission_id: sub },
+      );
+      trip("session.info", { pending: pending("queued", null), running: false, revision: 4, execution_generation: 0 });
+      trip("message.start", {}, adm);
+      trip("session.info", { pending: pending("started", 1), running: true, revision: 4, execution_generation: 1 }, adm);
+      trip("message.delta", { offset: 0, segment: 0, text: "Checking " }, adm);
+      trip("message.delta", { offset: 9, segment: 0, text: TRIP_TURN.first.slice(9) }, adm);
+      const tool = { name: "terminal", tool_name: "terminal", tool_id: "call-t1", tool_call_id: "call-t1", args: { command: TRIP_TURN.command } };
+      trip("tool.start", { ...tool, context: TRIP_TURN.command }, adm);
+      trip(
+        "approval.request",
+        {
+          kind: "approval",
+          prompt_id: "pr-t1",
+          choices: ["once", "deny", "always"],
+          command: TRIP_TURN.command,
+          description: "read a file outside the workspace",
+          execution_generation: 1,
+          timeout_s: 300,
+        },
+        adm,
+      );
+      r.sessionsChanged();
+
+      r.call("approval.respond", { prompt_id: "pr-t1", status: "resolved" }, { session_id: TRIP.id, prompt_id: "pr-t1" });
+      trip("approval.settled", { prompt_id: "pr-t1", execution_generation: 1 }, adm);
+      trip("tool.complete", { ...tool, is_error: false, result: '{"output": "rain likely", "exit_code": 0}' }, adm);
+      trip("message.delta", { offset: 0, segment: 1, text: TRIP_TURN.last }, adm);
+      const text = `${TRIP_TURN.first}\n\n${TRIP_TURN.last}`;
+      trip(
+        "message.complete",
+        { admission_id: adm, text, content: text, outcome: "completed", status: "complete", persisted_turn: { complete: true, submission_id: sub } },
+        adm,
+      );
+      trip("session.info", { pending: [], running: false, revision: 5, execution_generation: 1 }, adm);
+      r.sessionsChanged();
+      break;
+    }
+    case "wake": {
+      const adm = "adm-w1";
+      const text = `[IMPORTANT: Background process ${PROC} completed normally (exit code 0).\nCommand: zip -r photos.zip photos\n]`;
+      const pending = (status: string, generation: number | null) => [
+        { admission_id: adm, input_id: `["completion","${PROC}",1]`, client: null, status, automation: true, display_kind: null, execution_generation: generation, text },
+      ];
+      r.call("session.resume", tripResume(), { session_id: TRIP.id });
+      trip("session.info", { pending: pending("queued", null), running: false, revision: 4, execution_generation: 0 });
+      trip("message.start", { display_kind: "process_complete", display_text: "Background Process Finished: zip -r photos.zip photos", text }, adm);
+      trip("session.info", { pending: pending("started", 1), running: true, revision: 4, execution_generation: 1 }, adm);
+      trip("message.delta", { offset: 0, segment: 0, text: WAKE_REPLY }, adm);
+      trip("message.complete", { admission_id: adm, text: WAKE_REPLY, content: WAKE_REPLY, outcome: "completed", status: "complete" }, adm);
+      trip("session.info", { pending: [], running: false, revision: 5, execution_generation: 1 }, adm);
+      break;
+    }
+    case "archive": {
+      const mutate = (archived: boolean) => ({ session_id: GARDEN.id, operation: "archive", payload: { archived } });
+      r.call("session.mutate", conflict(7), mutate(true));
+      r.call("session.mutate", { archived: true, revision: 8 }, mutate(true));
+      r.call("session.mutate", conflict(8), mutate(false));
+      r.call("session.mutate", { archived: false, revision: 9 }, mutate(false));
+      r.sessionsChanged();
+      break;
+    }
+  }
+  return r.text();
+}
+
+/**
+ * chats.spec.ts's second recording, one the server never connects to: the
+ * fake gateway's answers to requests that come in any order (it picks them
+ * by method and scope, query and session_id): the catalog's lists, opening
+ * and reading Trip notes, and closing it.
+ */
+export function chatsAnswers(): string {
+  const now = Math.floor(Date.now() / 1000);
+  const r = recorder();
+  const row = (s: { id: string; title: string }, ago: number, preview: string) => ({
+    id: s.id,
+    session_id: s.id,
+    resolved_id: s.id,
+    title: s.title,
+    source: "desktop",
+    started_at: now - 86_400,
+    last_active_at: now - ago,
+    message_count: 2,
+    preview,
+    last_reply: null,
+    running: false,
+  });
+  const stored = { scope: "stored", next_cursor: null, sessions: [row(TRIP, 300, TRIP_ROWS.user), row(GARDEN, 7200, "Tomatoes or beans?")] };
+  r.call("session.list", { scope: "live", sessions: [] }, { scope: "live", picker: true, limit: 200 });
+  r.call("session.list", stored, { scope: "stored", picker: true, limit: 50 });
+  r.call("session.list", { ...stored, sessions: [stored.sessions[0]] }, { scope: "stored", picker: true, limit: 50, query: TRIP.id });
+  r.call("session.resume", tripResume(), { session_id: TRIP.id });
+  r.call(
+    "session.transcript",
+    {
+      next_cursor: null,
+      rows: [
+        { role: "user", text: TRIP_ROWS.user, timestamp: now - 400, row_id: 11 },
+        { role: "assistant", text: TRIP_ROWS.reply, timestamp: now - 390, row_id: 12 },
+      ],
+    },
+    { session_id: TRIP.id },
+  );
+  r.call("session.detach", {}, { session_id: TRIP.id });
+  return r.text();
 }
