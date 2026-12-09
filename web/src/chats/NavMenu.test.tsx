@@ -211,8 +211,10 @@ describe("the Chats section", () => {
     await flush();
     expect(calls.map((c) => c.path)).toEqual(["/api/agents/a/sessions", "/api/agents/b/sessions"]);
     expect(titles(b)).toEqual(["Main chat", "Deploy notes"]);
-    expect(b.querySelector(".nav-toggle")?.getAttribute("aria-expanded")).toBe("true");
-    expect(b.querySelector(".nav-toggle")?.getAttribute("aria-label")).toBe("Hide Ops's chats");
+    expect(b.querySelector(".nav-agent-pick")?.getAttribute("aria-expanded")).toBe("true");
+    // One tab stop, one announcement: the name; the chevron is for pointers only.
+    expect(b.querySelector(".nav-toggle")?.getAttribute("aria-hidden")).toBe("true");
+    expect(b.querySelector(".nav-toggle")?.getAttribute("tabindex")).toBe("-1");
     // Expanding doesn't switch: the agent on screen stays.
     expect(currentAgent.value).toBe("a");
   });

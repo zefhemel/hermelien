@@ -166,8 +166,9 @@ function AgentGroup({ agent, expanded, visible, q, onToggle, onPick, onNew }: Ag
         <button type="button" class="nav-new" aria-label={`New chat with ${look.title}`} onClick={onNew}>
           <span aria-hidden="true">+</span>
         </button>
-        <button type="button" class="nav-toggle" aria-expanded={expanded} aria-label={expanded ? `Hide ${look.title}'s chats` : `Show ${look.title}'s chats`} onClick={onToggle}>
-          <span class="nav-chevron" aria-hidden="true" />
+        {/* The name's toggle for pointers: one tab stop and one announcement (the name's). */}
+        <button type="button" class="nav-toggle" aria-hidden="true" tabIndex={-1} onClick={onToggle}>
+          <span class="nav-chevron" />
         </button>
       </div>
       {expanded && <ChatsSection agentId={agent.id} q={q} visible={visible} onPick={(sid) => onPick(agent.id, sid)} />}
