@@ -20,7 +20,7 @@ type link struct {
 	recoverPerMinute       int
 	pingEvery, pingTimeout time.Duration
 	setupTimeout           time.Duration
-	openTimeout            time.Duration // one open chat's catch-up and resume
+	openTimeout            time.Duration // all open chats' resumes on a reconnect, one open chat's, one detach
 
 	ready     chan struct{}
 	readyOnce sync.Once
@@ -28,6 +28,7 @@ type link struct {
 	mu         sync.Mutex
 	botChat    string
 	open       map[string]*openChat           // open chats by session id
+	closing    []chatClose                    // CloseChat's detaches, waiting for stream
 	held       *boundedMap[string, *openChat] // closed chats, for a reopen's events.since (own lock)
 	cur        *Conn                          // ready connection, nil while (re)connecting
 	curChanged chan struct{}                  // closed and replaced whenever cur changes

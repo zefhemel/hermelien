@@ -96,13 +96,13 @@ type Agent struct {
 	log    *slog.Logger
 	events chan Event
 
-	link   *link
-	home   *openChat       // the Bot Chat (sid ""); its pos only touched by the Run goroutine
-	opens  chan chatOpen   // OpenChat's requests, served by stream
-	closes chan chatClose  // CloseChat's detaches, served by stream
-	stop   <-chan struct{} // Run's ctx.Done(); set before anything emits
-	pager  transcriptPager
-	titles *titleCache
+	link      *link
+	home      *openChat       // the Bot Chat (sid ""); its pos only touched by the Run goroutine
+	opens     chan chatOpen   // OpenChat's requests, served by stream
+	closeWake chan struct{}   // CloseChat queued a detach (link.closing), served by stream
+	stop      <-chan struct{} // Run's ctx.Done(); set before anything emits
+	pager     transcriptPager
+	titles    *titleCache
 }
 
 // NewAgent returns an agent for profile id. dial is called for every
@@ -110,15 +110,15 @@ type Agent struct {
 func NewAgent(id string, dial func(ctx context.Context, mode AttachMode) (*Conn, error)) *Agent {
 	log := slog.Default().With("agent", id)
 	return &Agent{
-		id:     id,
-		log:    log,
-		events: make(chan Event, 256),
-		link:   newLink(dial, log),
-		home:   newOpenChat(""),
-		opens:  make(chan chatOpen),
-		closes: make(chan chatClose),
-		pager:  newTranscriptPager(),
-		titles: newTitleCache(),
+		id:        id,
+		log:       log,
+		events:    make(chan Event, 256),
+		link:      newLink(dial, log),
+		home:      newOpenChat(""),
+		opens:     make(chan chatOpen),
+		closeWake: make(chan struct{}, 1),
+		pager:     newTranscriptPager(),
+		titles:    newTitleCache(),
 	}
 }
 
@@ -152,6 +152,7 @@ func (a *Agent) Run(ctx context.Context) error {
 // every chat's position and subscription is only touched here and in
 // setup).
 func (a *Agent) stream(ctx context.Context, c *Conn) {
+	a.drainCloses(ctx, c)
 	a.reopenChats(ctx, c)
 	in := c.Inbound()
 	for {
@@ -163,8 +164,8 @@ func (a *Agent) stream(ctx context.Context, c *Conn) {
 			a.frame(ctx, c, f)
 		case req := <-a.opens:
 			req.done <- a.openOn(ctx, c, req.sid)
-		case req := <-a.closes:
-			req.done <- a.closeOn(ctx, c, req.ch)
+		case <-a.closeWake:
+			a.drainCloses(ctx, c)
 		}
 	}
 }
@@ -206,7 +207,8 @@ func (a *Agent) frame(ctx context.Context, c *Conn, f Frame) {
 var agentClient = ClientInfo{Name: "hermelien", Version: "0.1.0", Kind: "webapp", ServerRequests: true}
 
 // setup opens (resumes) the Bot Chat on c (OpenSession); the open chats are
-// resumed once it is ready (stream), so they never fail or delay it. On a
+// resumed once it is ready (stream), so they never fail it, and delay its
+// live events by at most one link.openTimeout (their shared deadline). On a
 // reconnect it first replays what was missed: the authority treats
 // events.since followed by resume as a reconnect.
 func (a *Agent) setup(ctx context.Context, c *Conn) error {

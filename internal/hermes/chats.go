@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 )
 
 // Open chats: Hermes sessions other than the Bot Chat that the Agent holds a
@@ -51,8 +52,8 @@ type chatOpen struct {
 	done chan error
 }
 
-// chatClose is CloseChat's detach of a chat it closed, served by stream on
-// the Run goroutine.
+// chatClose is CloseChat's detach of a chat it closed, queued in
+// link.closing and sent by stream on the Run goroutine.
 type chatClose struct {
 	ch   *openChat
 	done chan error
@@ -120,7 +121,7 @@ func (a *Agent) openOn(ctx context.Context, c *Conn, sid string) error {
 	a.link.mu.Lock()
 	a.link.open[sid] = ch
 	a.link.mu.Unlock()
-	if err := a.resumeOpen(ctx, c, ch); err != nil {
+	if err := a.resumeOpen(ctx, c, ch, time.Now().Add(a.link.openTimeout)); err != nil {
 		a.link.dropOpen(ch)
 		a.link.held.Put(sid, ch)
 		return fmt.Errorf("hermes open chat: %w", err)
@@ -131,34 +132,38 @@ func (a *Agent) openOn(ctx context.Context, c *Conn, sid string) error {
 	return nil
 }
 
-// resumeOpen (re)subscribes c to open chat ch, within link.openTimeout:
-// events.since from its position, if it has one, then session.resume. A
-// resume that ran out of time is detached, in case Hermes finished it.
-func (a *Agent) resumeOpen(ctx context.Context, c *Conn, ch *openChat) error {
+// resumeOpen (re)subscribes c to open chat ch by deadline: events.since
+// from its position, if it has one, then session.resume. ctx is the
+// connection's. A resume that ran out of time is detached in the
+// background (Hermes may finish it), since Hermes is stalling that chat.
+func (a *Agent) resumeOpen(ctx context.Context, c *Conn, ch *openChat, deadline time.Time) error {
 	ch.on = nil
-	cctx, cancel := context.WithTimeout(ctx, a.link.openTimeout)
+	cctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	s := sessionOn(c, ch.sid)
 	err := a.catchUp(cctx, ch, s)
+	resumeSent := false
 	var snap ResumeSnapshot
 	if err == nil {
+		resumeSent = true
 		snap, err = s.Resume(cctx)
 	}
 	if err == nil {
 		ch.on = c
 		err = a.resumed(cctx, ch, s, snap)
 	}
-	if err != nil && cctx.Err() != nil && ctx.Err() == nil && c.Err() == nil {
+	if err != nil && resumeSent && cctx.Err() != nil && ctx.Err() == nil && c.Err() == nil {
 		ch.on = c
-		_ = a.detachChat(ctx, c, ch)
+		a.detachLater(ctx, c, ch)
 	}
 	return err
 }
 
 // reopenChats resumes every open chat on c once the Bot Chat is ready
-// (stream). A chat Hermes refuses, or that doesn't resume in time, is
-// closed and reported (ChatClosed "unreachable"); a failing connection
-// stops it (the next connection tries again).
+// (stream), all within one link.openTimeout, so the Bot Chat's live events
+// wait at most that long. A chat Hermes refuses, or that isn't resumed in
+// time, is closed and reported (ChatClosed "unreachable"); a failing
+// connection stops it (the next connection tries again).
 func (a *Agent) reopenChats(ctx context.Context, c *Conn) {
 	a.link.mu.Lock()
 	chats := make([]*openChat, 0, len(a.link.open))
@@ -168,11 +173,19 @@ func (a *Agent) reopenChats(ctx context.Context, c *Conn) {
 	a.link.mu.Unlock()
 	slices.SortFunc(chats, func(x, y *openChat) int { return cmp.Compare(x.sid, y.sid) })
 
+	deadline := time.Now().Add(a.link.openTimeout)
 	for _, ch := range chats {
 		if !a.link.isOpen(ch) {
 			continue // CloseChat ran meanwhile
 		}
-		err := a.resumeOpen(ctx, c, ch)
+		var err error
+		if time.Now().Before(deadline) {
+			err = a.resumeOpen(ctx, c, ch, deadline)
+		} else {
+			// No call with a spent deadline: it isn't sent at all.
+			ch.on = nil
+			err = fmt.Errorf("no time left to resume it: %w", context.DeadlineExceeded)
+		}
 		if err != nil && (ctx.Err() != nil || c.Err() != nil) {
 			return
 		}
@@ -192,10 +205,11 @@ func (a *Agent) reopenChats(ctx context.Context, c *Conn) {
 // CloseChat ends the subscription to open chat sid (session.detach without
 // end_reason: a viewer leaving). The chat is closed at once: its events are
 // no longer delivered (not even a gap fill's) and its actions are refused
-// (ErrChatNotOpen); its position is kept for a reopen. The detach runs on
-// the Run goroutine, so no event of the chat is emitted after CloseChat
-// returns. Closing a chat that isn't open does nothing; while disconnected
-// there is no subscription to detach.
+// (ErrChatNotOpen); its position is kept for a reopen. The detach is
+// queued for the Run goroutine, which sends it whatever becomes of ctx;
+// CloseChat waits for it (bounded by ctx), so no event of the chat is
+// emitted after it returns nil. Closing a chat that isn't open does
+// nothing; while disconnected there is no subscription to detach.
 func (a *Agent) CloseChat(ctx context.Context, sid string) error {
 	l := a.link
 	l.mu.Lock()
@@ -204,6 +218,10 @@ func (a *Agent) CloseChat(ctx context.Context, sid string) error {
 		delete(l.open, sid)
 	}
 	cur, changed := l.cur, l.curChanged
+	req := chatClose{ch: ch, done: make(chan error, 1)}
+	if ok && cur != nil {
+		l.closing = append(l.closing, req)
+	}
 	l.mu.Unlock()
 	if !ok {
 		return nil
@@ -212,19 +230,28 @@ func (a *Agent) CloseChat(ctx context.Context, sid string) error {
 	if cur == nil {
 		return nil // the next connection won't resume it
 	}
-	req := chatClose{ch: ch, done: make(chan error, 1)}
 	select {
-	case a.closes <- req:
-	case <-changed:
-		return nil // the connection, and the subscription with it, ended
-	case <-ctx.Done():
-		return ctx.Err()
+	case a.closeWake <- struct{}{}:
+	default: // a wake-up is pending already
 	}
 	select {
 	case err := <-req.done:
 		return err
+	case <-changed:
+		return nil // the connection, and the subscription with it, ended
 	case <-ctx.Done():
-		return ctx.Err()
+		return ctx.Err() // the detach is still sent
+	}
+}
+
+// drainCloses sends the detaches CloseChat queued (Run goroutine).
+func (a *Agent) drainCloses(ctx context.Context, c *Conn) {
+	a.link.mu.Lock()
+	reqs := a.link.closing
+	a.link.closing = nil
+	a.link.mu.Unlock()
+	for _, req := range reqs {
+		req.done <- a.closeOn(ctx, c, req.ch)
 	}
 }
 
@@ -237,16 +264,33 @@ func (a *Agent) closeOn(ctx context.Context, c *Conn, ch *openChat) error {
 	return a.detachChat(ctx, c, ch)
 }
 
-// detachChat sends session.detach for ch on c (Run goroutine).
+// detachChat sends session.detach for ch on c, within link.openTimeout
+// (Run goroutine: no call there may wait forever).
 func (a *Agent) detachChat(ctx context.Context, c *Conn, ch *openChat) error {
 	ch.on = nil
-	if err := c.Call(ctx, "session.detach", sessionDetachParams{SessionID: ch.sid}, nil); err != nil {
+	dctx, cancel := context.WithTimeout(ctx, a.link.openTimeout)
+	defer cancel()
+	if err := c.Call(dctx, "session.detach", sessionDetachParams{SessionID: ch.sid}, nil); err != nil {
 		if ctx.Err() == nil {
 			a.log.Warn("hermes session.detach failed", "session", ch.sid, "err", err)
 		}
 		return fmt.Errorf("session.detach: %w", err)
 	}
 	return nil
+}
+
+// detachLater is detachChat off the Run goroutine, for a chat Hermes is
+// stalling: nothing waits for it.
+func (a *Agent) detachLater(ctx context.Context, c *Conn, ch *openChat) {
+	ch.on = nil
+	sid, timeout := ch.sid, a.link.openTimeout
+	go func() {
+		dctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		if err := c.Call(dctx, "session.detach", sessionDetachParams{SessionID: sid}, nil); err != nil && ctx.Err() == nil {
+			a.log.Warn("hermes session.detach failed", "session", sid, "err", err)
+		}
+	}()
 }
 
 // closeIfArchived closes open chat ch when its live event ev says it was

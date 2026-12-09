@@ -656,3 +656,112 @@ func TestSlowOpenChatOnReconnect(t *testing.T) {
 		t.Errorf("OpenChats = %v, want none", got)
 	}
 }
+
+// A resume that times out is detached in the background: a detach Hermes
+// never answers doesn't hold up the Bot Chat's events.
+func TestStalledDetachDoesNotStopBotChat(t *testing.T) {
+	s := fakegw.New(chatScript(t,
+		"out", call(4, "session.resume"), // never answered
+		"out", call(5, "session.detach"), // never answered either
+		"in", homeDone(1),
+	), chatAnswers(t))
+	t.Cleanup(s.Close)
+	a, ctx := startAgentWith(t, s, func(a *hermes.Agent) { a.SetOpenTimeout(200 * time.Millisecond) })
+	if err := a.OpenChat(ctx, "s2"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("OpenChat = %v, want its timeout", err)
+	}
+	start := time.Now()
+	collect(t, ctx, a, homeDoneSeen)
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("the Bot Chat's event took %v behind a stalled detach", d)
+	}
+	if n := detaches(t, s, "s2"); n != 1 {
+		t.Errorf("s2 detached %d times, want 1 (after its resume timed out)", n)
+	}
+}
+
+// Two open chats whose resumes stall on a reconnect share one deadline:
+// the Bot Chat's live events wait at most one open timeout, and both chats
+// close as unreachable.
+func TestStalledReopensDelayBotChatOnce(t *testing.T) {
+	const timeout = 400 * time.Millisecond
+	first := chatScript(t, append(openS2(),
+		"out", call(5, "session.resume"), "in", reply(5, resumeOf("s3", "e3", 0, 4)),
+		"in", homeDone(1),
+	)...)
+	second := synthRecording(t,
+		"in", `{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{}}}`,
+		"out", call(1, "client.capabilities"), "in", reply(1, `{}`),
+		"out", call(2, "session.list"), "in", reply(2, `{"sessions":[{"id":"bc1","title":"Bot Chat"}]}`),
+		"out", call(3, "session.events.since"), "in", reply(3, `{"events":[],"epoch":"e1","latest_seq":1}`),
+		"out", call(4, "session.resume"), "in", reply(4, resumeOf(homeSID, "e1", 1, 1)),
+		// s2 and s3 had no events: they resume without a replay.
+		"out", call(5, "session.resume"), // s2: never answered
+		"in", homeDone(2), // a Bot Chat event, live while s2 stalls
+		"out", call(6, "session.resume"), // s3 (if it is tried): never answered
+	)
+	s := fakegw.New(first, second, chatAnswers(t))
+	t.Cleanup(s.Close)
+	a, ctx := startAgentWith(t, s, func(a *hermes.Agent) { a.SetOpenTimeout(timeout) })
+	open(t, ctx, a, "s2")
+	open(t, ctx, a, "s3")
+	collect(t, ctx, a, homeDoneSeen)
+	s.DropConnections()
+	var resumedAt time.Time
+	closed := map[string]bool{}
+	collect(t, ctx, a, func(e hermes.Event) bool {
+		switch {
+		case e.SessionID == "" && is[hermes.ResumeSnapshot](e):
+			resumedAt = time.Now()
+		case e.SessionID == "" && is[hermes.MessageComplete](e):
+			if d := time.Since(resumedAt); d > timeout*3/2 {
+				t.Errorf("the Bot Chat's live event waited %v, want at most about %v", d, timeout)
+			}
+		case is[hermes.ChatClosed](e):
+			if e.Body != (hermes.ChatClosed{Reason: "unreachable"}) {
+				t.Errorf("closed %s: %+v", e.SessionID, e.Body)
+			}
+			closed[e.SessionID] = true
+		}
+		return closed["s2"] && closed["s3"] && !resumedAt.IsZero() && is[hermes.MessageComplete](e)
+	})
+	if got := a.OpenChats(); len(got) != 0 {
+		t.Errorf("OpenChats = %v, want none", got)
+	}
+}
+
+// A CloseChat whose ctx is already over while the stream is busy still
+// gets its detach sent once the stream is free.
+func TestCloseChatCancelledStillDetaches(t *testing.T) {
+	s := fakegw.New(pacedHandshake(t,
+		"out", 0, call(4, "session.resume"),
+		"in", 0, reply(4, resumeOf("s2", "e2", 0, 3)),
+		"out", 1000, call(5, "session.resume"),
+		"in", 1400, reply(5, resumeOf("s3", "e3", 0, 4)),
+	), chatAnswers(t))
+	s.Speed = 1
+	t.Cleanup(s.Close)
+	a, ctx := startAgent(t, s)
+	open(t, ctx, a, "s2")
+	go a.OpenChat(ctx, "s3") // keeps the stream busy for 400ms
+	for len(requests(s, "session.resume")) < 3 {
+		if ctx.Err() != nil {
+			t.Fatal("s3 never resumed")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := a.CloseChat(cctx, "s2"); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("CloseChat = %v", err)
+	}
+	for detaches(t, s, "s2") == 0 {
+		if ctx.Err() != nil {
+			t.Fatal("s2 was never detached")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := a.OpenChats(); slices.Contains(got, "s2") {
+		t.Errorf("OpenChats = %v, want no s2", got)
+	}
+}
