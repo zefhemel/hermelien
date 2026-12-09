@@ -83,9 +83,13 @@ export function refLabel(r: Ref, title?: string): string {
   }
 }
 
+/** The session refs the current renderer call reads (see richRenderer), or null. */
+let reading: string[] | null = null;
+
 /** A session chip's title for agentId's chat, asking the server once if it is not known. */
 export function sessionTitle(agentId: string, r: Ref): string | undefined {
   if (r.kind !== "session") return undefined;
+  reading?.push(r.value);
   const t = sessionTitles.peek().get(titleKey(agentId, r.value));
   if (t === undefined && agentId) requestSessionTitle(agentId, r.value);
   return t;
@@ -136,20 +140,64 @@ export function renderRich(md: string, agentId = ""): string {
   return rich.parse(md, { async: false });
 }
 
-let renderers = new Map<string, (md: string) => string>();
-let renderersFor: Map<string, string> | null = null;
+/** Rendered texts a renderer keeps (then it starts over). */
+const RENDER_CACHE = 500;
+
+interface Renderer {
+  fn: (md: string) => string;
+  /** Rendered HTML by text, with the session refs whose titles it shows. */
+  cache: Map<string, { html: string; refs: string[] }>;
+  /** The titles the cache was rendered with. */
+  seen: Map<string, string>;
+}
+
+const renderers = new Map<string, Renderer>();
 
 /**
- * renderRich for agentId's chat: the same function until a session title
- * arrives. It reads sessionTitles, so a component calling it re-renders then.
+ * renderRich for agentId's chat, keeping what it rendered. It stays the same
+ * function until a session title one of its texts showed arrives; then only
+ * those texts render again. It reads sessionTitles, so a component calling it
+ * re-renders on any title, but re-parses nothing unless the function changed.
  */
 export function richRenderer(agentId: string): (md: string) => string {
   const titles = sessionTitles.value;
-  if (titles !== renderersFor) {
-    renderers = new Map();
-    renderersFor = titles;
-  }
   let r = renderers.get(agentId);
-  if (!r) renderers.set(agentId, (r = (md) => renderRich(md, agentId)));
-  return r;
+  if (!r) {
+    const cache: Renderer["cache"] = new Map();
+    r = { fn: cachedRender(agentId, cache), cache, seen: titles };
+    renderers.set(agentId, r);
+  } else if (r.seen !== titles) {
+    const seen = r.seen;
+    let changed = false;
+    for (const [md, { refs }] of r.cache) {
+      if (refs.some((ref) => titles.get(titleKey(agentId, ref)) !== seen.get(titleKey(agentId, ref)))) {
+        r.cache.delete(md);
+        changed = true;
+      }
+    }
+    r.seen = titles;
+    if (changed) r.fn = cachedRender(agentId, r.cache);
+  }
+  return r.fn;
+}
+
+function cachedRender(agentId: string, cache: Renderer["cache"]): (md: string) => string {
+  return (md) => {
+    const hit = cache.get(md);
+    if (hit) {
+      // A title still unknown (a request that failed) is asked for again.
+      if (agentId) for (const ref of hit.refs) requestSessionTitle(agentId, ref);
+      return hit.html;
+    }
+    const refs: string[] = [];
+    reading = refs;
+    try {
+      const html = renderRich(md, agentId);
+      if (cache.size >= RENDER_CACHE) cache.clear();
+      cache.set(md, { html, refs });
+      return html;
+    } finally {
+      reading = null;
+    }
+  };
 }
