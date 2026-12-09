@@ -98,6 +98,9 @@ type endedReply struct {
 //     replies and starts no turn: one the journal lacks (typed in another
 //     app) is journaled, and the turn's replies stay as known or unknown as
 //     they were.
+//   - A compaction notice (Hermes summarized what came before it) is no
+//     reply: it settles nothing, answers no turn, and is journaled if the
+//     journal lacks it, inside a known turn too.
 //
 // The replies settled here come first, and count as journaled for the
 // transcript's turns.
@@ -135,7 +138,7 @@ func (t *Translator) settleGap(rows []protocol.Message, used []bool, pending map
 		found := -1
 		prefix := strings.TrimSpace(o.text)
 		for i, m := range rows {
-			if !used[i] && m.Role == protocol.RoleAgent && !m.CreatedAt.Before(o.createdAt.Add(-2*time.Second)) &&
+			if !used[i] && m.Role == protocol.RoleAgent && m.Kind == "" && !m.CreatedAt.Before(o.createdAt.Add(-2*time.Second)) &&
 				strings.HasPrefix(strings.TrimSpace(m.Text), prefix) {
 				found = i
 				break
@@ -221,6 +224,14 @@ func transcriptGaps(rows []protocol.Message, used []bool, steers map[string]bool
 				continue
 			}
 			known = view.answered(at)
+			continue
+		}
+		// An agent notice (a compaction marker) is no reply: journaled
+		// once, known turn or not, the turn's state untouched.
+		if m.Kind != "" {
+			if inTurn && !view.HasMessage(m.ID) {
+				events = append(events, protocol.MessageUpserted(m))
+			}
 			continue
 		}
 		// An assistant message older than the window's first prompt

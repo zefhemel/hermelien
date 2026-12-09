@@ -27,8 +27,8 @@ type Event struct {
 
 // RawMessage is one chat bubble of the Bot Chat transcript.
 type RawMessage struct {
-	ID        string // transcript row id
-	Role      string // "user" | "assistant"
+	ID        string // transcript row id (a compaction marker without one: CompactionID)
+	Role      string // "user" | "assistant" | "system" (a compaction marker)
 	Text      string
 	CreatedAt time.Time
 	// SubmissionID is the idempotency key the message was submitted with
@@ -43,7 +43,8 @@ type RawMessage struct {
 	Work *WakeUp
 	// DisplayKind is the row's display_kind as Hermes wrote it ("" for an
 	// untyped row); a user chat row's is "steer" (the owner's words handed
-	// to the running turn) or "skill_invocation" (a slash skill command).
+	// to the running turn) or "skill_invocation" (a slash skill command);
+	// an assistant row's "failed_turn" is Hermes's notice of a failed turn.
 	DisplayKind string
 	// Steps are the tool calls the agent made for an assistant row, from
 	// the tool rows before it in its turn (nil for a user row).

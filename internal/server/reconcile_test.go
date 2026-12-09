@@ -421,3 +421,74 @@ func TestSteerFromHermelienNotDuplicated(t *testing.T) {
 		}
 	}
 }
+
+// A compaction marker in the transcript is journaled once, as an agent
+// notice without the summary; it is no answer to the turn before it, so
+// the reply after it is journaled too.
+func TestReconcileCompactionNotice(t *testing.T) {
+	base := time.Now().Add(-time.Hour)
+	at := func(d time.Duration) time.Time { return base.Add(d).Add(500 * time.Millisecond) }
+	port := newStubPort(0, time.Now())
+	port.rows = []hermes.RawMessage{
+		{ID: "3", Role: "user", Text: "plan the garden", CreatedAt: base.Add(time.Minute), SubmissionID: "c-live"},
+		{ID: "4", Role: "system", Kind: hermes.RowCompaction, CreatedAt: base.Add(time.Minute + time.Second)},
+		{ID: "5", Role: "assistant", Text: "Tomatoes by the fence.", CreatedAt: base.Add(time.Minute + 2*time.Second)},
+	}
+	e := newStubEnv(t, port, func(j *journal.Journal) {
+		j.Append(
+			protocol.MessageUpserted(protocol.Message{ID: "u:c-live", AgentID: "default", ClientID: "c-live", Role: protocol.RoleUser,
+				Text: "plan the garden", State: protocol.StateComplete, CreatedAt: at(time.Minute - time.Second)}),
+			// An earlier reconcile journaled the notice alone.
+			protocol.MessageUpserted(protocol.Message{ID: "r:4", AgentID: "default", Role: protocol.RoleAgent, Kind: protocol.KindNotice,
+				Text: "Earlier conversation summarized", State: protocol.StateComplete, CreatedAt: base.Add(time.Minute + time.Second)}),
+		)
+	})
+	if e.srv.idx.view("default").AnsweredBetween(at(time.Minute-time.Second), time.Time{}) {
+		t.Fatal("the compaction notice counts as an answer")
+	}
+	want := "u:c-live,r:4,r:5"
+	port.events <- hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Gap: true}}
+	waitMessages(t, e.j, func(ms []protocol.Message) bool { return byID(ms)["r:5"].ID != "" })
+	time.Sleep(200 * time.Millisecond)
+	if got := ids(journalMessages(t, e.j)); got != want {
+		t.Fatalf("journal %s, want %s", got, want)
+	}
+	port.events <- hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Gap: true}}
+	time.Sleep(300 * time.Millisecond)
+	if got := ids(journalMessages(t, e.j)); got != want {
+		t.Fatalf("journal after a second reconcile %s, want %s", got, want)
+	}
+}
+
+// A compaction marker the journal lacks is journaled once by a reconcile,
+// even inside a turn the journal has.
+func TestReconcileCompactionNoticeInAKnownTurn(t *testing.T) {
+	base := time.Now().Add(-time.Hour)
+	at := func(d time.Duration) time.Time { return base.Add(d).Add(500 * time.Millisecond) }
+	port := newStubPort(0, time.Now())
+	port.rows = []hermes.RawMessage{
+		{ID: "3", Role: "user", Text: "plan the garden", CreatedAt: base.Add(time.Minute), SubmissionID: "c-live"},
+		{ID: "4", Role: "system", Kind: hermes.RowCompaction, CreatedAt: base.Add(time.Minute + time.Second)},
+		{ID: "5", Role: "assistant", Text: "Tomatoes by the fence.", CreatedAt: base.Add(time.Minute + 2*time.Second)},
+	}
+	e := newStubEnv(t, port, func(j *journal.Journal) {
+		j.Append(
+			protocol.MessageUpserted(protocol.Message{ID: "u:c-live", AgentID: "default", ClientID: "c-live", Role: protocol.RoleUser,
+				Text: "plan the garden", State: protocol.StateComplete, CreatedAt: at(time.Minute - time.Second)}),
+			protocol.MessageUpserted(protocol.Message{ID: "a:x", AgentID: "default", Role: protocol.RoleAgent,
+				Text: "Tomatoes by the fence.", State: protocol.StateComplete, CreatedAt: at(time.Minute)}),
+		)
+	})
+	want := "u:c-live,a:x,r:4"
+	for range 2 {
+		port.events <- hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Gap: true}}
+		waitMessages(t, e.j, func(ms []protocol.Message) bool { return byID(ms)["r:4"].ID != "" })
+		time.Sleep(200 * time.Millisecond)
+		if got := ids(journalMessages(t, e.j)); got != want {
+			t.Fatalf("journal %s, want %s", got, want)
+		}
+	}
+	if m := byID(journalMessages(t, e.j))["r:4"]; m.Role != protocol.RoleAgent || m.Kind != protocol.KindNotice || m.Text != "Earlier conversation summarized" {
+		t.Errorf("notice %+v", m)
+	}
+}

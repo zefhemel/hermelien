@@ -130,4 +130,17 @@ describe("ListRow for kinded messages", () => {
     expect(host.querySelector(".notice-row")?.textContent).toBe(text);
     expect(host.querySelector(".bubble")).toBeNull();
   });
+
+  it("shows a summarized-history marker (an agent notice) as a quiet line", async () => {
+    const compaction: Message = { ...notice, id: "r:7", role: "agent", text: "Earlier conversation summarized" };
+    row(compaction);
+    expect(host.querySelector(".notice-row")?.textContent).toBe("Earlier conversation summarized");
+    const cards = await import("./cards");
+    act(() => {
+      cardModule.value = cards;
+    });
+    expect(host.querySelectorAll(".notice-row")).toHaveLength(1);
+    expect(host.querySelector(".notice-row")?.textContent).toBe("Earlier conversation summarized");
+    expect(host.querySelector(".bubble")).toBeNull();
+  });
 });

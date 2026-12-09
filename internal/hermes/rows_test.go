@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 const cronHeader = "[Cronjob \"Plant watering\" output — scheduled job, not the user. Review it, act on anything that needs action, and summarize for the chat.]\n\n"
@@ -181,6 +182,39 @@ func TestTranscriptToolNameFromLabel(t *testing.T) {
 		`{"role":"assistant","row_id":2,"row_kind":"message","text":"Still running.","timestamp":1796737116}`,
 	))
 	if len(got) != 1 || len(got[0].Steps) != 1 || got[0].Steps[0].Name != "process_manage" {
+		t.Errorf("bubbles = %+v", got)
+	}
+}
+
+// A compaction marker is a RowCompaction bubble under its row id (or
+// "compaction:" + its unix time without one); the summary, written for the
+// model, is not carried. A failed turn's assistant row keeps its
+// display_kind and its text.
+func TestBubbleCompactionAndFailedTurn(t *testing.T) {
+	m, ok := row(t, `{"role":"system","row_kind":"compaction","row_id":7,"text":"The owner asked about tomatoes; the agent watered them.","compacted_messages":12,"timestamp":1796737115.5}`).bubble()
+	if !ok || m.Kind != RowCompaction || m.ID != "7" || m.Text != "" || !m.CreatedAt.Equal(time.Unix(1796737115, 5e8)) {
+		t.Errorf("compaction = %+v, %v", m, ok)
+	}
+	m, ok = row(t, `{"role":"system","row_kind":"compaction","row_id":null,"text":"A summary.","timestamp":1796737115.5}`).bubble()
+	if !ok || m.Kind != RowCompaction || m.ID != "compaction:1796737115" {
+		t.Errorf("compaction without a row id = %+v, %v", m, ok)
+	}
+	m, ok = row(t, `{"role":"assistant","row_id":8,"row_kind":"message","display_kind":"failed_turn","text":"Sorry, this reply ran into a problem.","timestamp":1796737116}`).bubble()
+	if !ok || m.DisplayKind != "failed_turn" || m.Text != "Sorry, this reply ran into a problem." || m.Kind != RowChat {
+		t.Errorf("failed turn = %+v, %v", m, ok)
+	}
+}
+
+// A compaction marker between a turn's tool rows and its reply takes none
+// of the reply's steps.
+func TestTranscriptCompactionKeepsNoSteps(t *testing.T) {
+	got := pageBubbles(page(t,
+		`{"role":"user","row_id":1,"row_kind":"message","text":"U","timestamp":1796737115}`,
+		`{"role":"tool","row_kind":"message","name":"terminal","context":"ls","tool_call_id":"c1","timestamp":1796737116}`,
+		`{"role":"system","row_kind":"compaction","row_id":3,"text":"A summary.","timestamp":1796737117}`,
+		`{"role":"assistant","row_id":4,"row_kind":"message","text":"Done.","timestamp":1796737118}`,
+	))
+	if len(got) != 3 || got[1].Kind != RowCompaction || got[1].Steps != nil || len(got[2].Steps) != 1 {
 		t.Errorf("bubbles = %+v", got)
 	}
 }

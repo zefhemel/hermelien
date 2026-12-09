@@ -344,10 +344,16 @@ func (t *Translator) setStatus(events []protocol.Event, s string) []protocol.Eve
 // and a silence marker closing one is dropped, as live (see finalText). A
 // scheduled job's report is a KindReport user message (its body, titled with
 // the job name); a wake-up row is the finished-work notice (workNotice; a
-// legacy untyped one, which names no work, the generic line).
+// legacy untyped one, which names no work, the generic line). A failed
+// turn's row is a failed reply keeping Hermes's text; a compaction marker is
+// an agent notice (noticeCompacted), never its summary.
 func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
 	out := make([]protocol.Message, 0, len(msgs))
 	for _, m := range msgs {
+		if m.Kind == hermes.RowCompaction {
+			out = append(out, compactionNotice(agentID, m))
+			continue
+		}
 		var role protocol.Role
 		var clientID string
 		switch m.Role {
@@ -365,7 +371,10 @@ func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
 		var kind protocol.MessageKind
 		switch m.Kind {
 		case hermes.RowChat:
-			if role == protocol.RoleAgent {
+			switch {
+			case role == protocol.RoleAgent && m.DisplayKind == "failed_turn":
+				state = protocol.StateFailed
+			case role == protocol.RoleAgent:
 				text, state = finalText(text)
 			}
 		case hermes.RowReport:
@@ -392,6 +401,24 @@ func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
 		})
 	}
 	return out
+}
+
+// compactionNotice is a compaction marker read from the transcript: "r:" +
+// its row id (hermes.CompactionID without one).
+func compactionNotice(agentID string, m hermes.RawMessage) protocol.Message {
+	id := m.ID
+	if id == "" {
+		id = hermes.CompactionID(m.CreatedAt)
+	}
+	return protocol.Message{
+		ID:        historyPrefix + id,
+		AgentID:   agentID,
+		Role:      protocol.RoleAgent,
+		Kind:      protocol.KindNotice,
+		Text:      noticeCompacted,
+		State:     protocol.StateComplete,
+		CreatedAt: m.CreatedAt.UTC(),
+	}
 }
 
 // historySteps is the activity of a reply loaded from history: its tool

@@ -129,7 +129,8 @@ function syncLive(m: Message): void {
 export function upsert(msg: Message): void {
   setList(msg.agentId, replaceOptimistic(messages.value.get(msg.agentId) ?? [], msg));
   syncLive(msg);
-  if (msg.role === "agent") clearAwaiting(msg.agentId);
+  // An agent notice (a summarized-history marker) is no reply.
+  if (msg.role === "agent" && !msg.kind) clearAwaiting(msg.agentId);
 }
 
 /** Applies a streaming delta. Out-of-order or overlapping deltas are reconciled by offset. */

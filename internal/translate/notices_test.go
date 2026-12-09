@@ -146,3 +146,79 @@ func TestFromHistoryWakeUpNotice(t *testing.T) {
 		t.Errorf("process %+v", got[1])
 	}
 }
+
+// A failed turn's assistant row is a failed reply keeping Hermes's text, as
+// a reply that failed live reads.
+func TestFromHistoryFailedTurn(t *testing.T) {
+	got := FromHistory("default", []hermes.RawMessage{
+		{ID: "20", Role: "assistant", DisplayKind: "failed_turn", Text: "Sorry, this reply ran into a problem.", CreatedAt: fixedNow},
+	})
+	if len(got) != 1 || got[0].State != protocol.StateFailed || got[0].Text != "Sorry, this reply ran into a problem." ||
+		got[0].Role != protocol.RoleAgent || got[0].Kind != "" || got[0].ID != "r:20" {
+		t.Fatalf("history %+v", got)
+	}
+}
+
+// A compaction marker is an agent notice, "Earlier conversation
+// summarized", under r:<row id> (r:compaction:<unix time> without one); the
+// summary is never shown.
+func TestFromHistoryCompaction(t *testing.T) {
+	const summary = "The owner asked about tomatoes; the agent watered them."
+	got := FromHistory("default", []hermes.RawMessage{
+		rawRow("6", "user", "Water the tomatoes", fixedNow.Add(-time.Minute), ""),
+		{ID: "7", Role: "system", Kind: hermes.RowCompaction, Text: summary, CreatedAt: fixedNow},
+		{Role: "system", Kind: hermes.RowCompaction, Text: summary, CreatedAt: time.Unix(1796737115, 5e8)},
+		rawRow("8", "assistant", "Watered.", fixedNow.Add(time.Second), ""),
+	})
+	if ids(got) != "r:6 r:7 r:compaction:1796737115 r:8" {
+		t.Fatalf("messages %+v", got)
+	}
+	for _, n := range got[1:3] {
+		if n.Role != protocol.RoleAgent || n.Kind != protocol.KindNotice || n.Text != "Earlier conversation summarized" || n.State != protocol.StateComplete || n.Activity != nil {
+			t.Errorf("compaction %+v", n)
+		}
+	}
+	for _, m := range got {
+		if strings.Contains(m.Text, "tomatoes;") || strings.Contains(m.Title, "tomatoes;") {
+			t.Errorf("summary shown: %+v", m)
+		}
+	}
+}
+
+// A compaction notice in the transcript is journaled once, even inside a
+// turn the journal has; it is no answer (a later reply of an unanswered turn
+// is still journaled), and it never settles a reply streaming at the gap.
+func TestReconcileGapCompactionNotice(t *testing.T) {
+	base := fixedNow.Add(-time.Hour)
+	tr := newTest()
+	tr.Apply(ev("message.start", "A", 0, `{}`))
+	raw := []hermes.RawMessage{
+		rawRow("1", "user", "hi", base, "old"),
+		rawRow("2", "assistant", "hello", base.Add(time.Second), ""),
+		rawRow("3", "user", "and now?", fixedNow.Add(-time.Minute), "c-now"),
+		{ID: "4", Role: "system", Kind: hermes.RowCompaction, Text: "A summary.", CreatedAt: fixedNow.Add(time.Second)},
+	}
+	j := newFakeJournal(FromHistory("default", raw[:2])...)
+	j.put(protocol.Message{ID: UserMessageID("c-now"), AgentID: "default", ClientID: "c-now", Role: protocol.RoleUser, Text: "and now?", State: protocol.StateComplete, CreatedAt: fixedNow.Add(-time.Minute)})
+	j.put(protocol.Message{ID: "a:A", AgentID: "default", Role: protocol.RoleAgent, State: protocol.StateStreaming, CreatedAt: fixedNow})
+	// A resync (no resume): A has streamed nothing yet, and only the
+	// notice follows. A stays open; the notice is journaled.
+	evs := tr.ReconcileGap(FromHistory("default", raw), nil, nil, tr.GapMark(), j)
+	if got := messages(t, evs); ids(got) != "r:4" || got[0].Kind != protocol.KindNotice {
+		t.Fatalf("first reconcile %+v", got)
+	}
+	j.journal(t, evs)
+	// The reply lands after the notice: it settles A, not the notice.
+	raw = append(raw, rawRow("5", "assistant", "Now this.", fixedNow.Add(2*time.Second), ""))
+	evs = tr.ReconcileGap(FromHistory("default", raw), nil, resumed, tr.GapMark(), j)
+	if got := messages(t, evs); len(got) != 1 || got[0].ID != "a:A" || got[0].Text != "Now this." || got[0].State != protocol.StateComplete {
+		t.Fatalf("second reconcile %+v", got)
+	}
+	// A known turn's notice the journal lacks is journaled too; its reply
+	// is not.
+	j2 := newFakeJournal(FromHistory("default", raw[:3])...)
+	j2.put(protocol.Message{ID: "a:x", AgentID: "default", Role: protocol.RoleAgent, Text: "Now this.", State: protocol.StateComplete, CreatedAt: fixedNow})
+	if got := messages(t, newTest().ReconcileGap(FromHistory("default", raw), nil, resumed, GapMark{}, j2)); ids(got) != "r:4" {
+		t.Fatalf("known turn %+v", got)
+	}
+}

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Message } from "../protocol";
 import {
   applyLive,
+  awaitingReply,
   clearAwaiting,
   markAwaiting,
   messages,
@@ -53,6 +54,17 @@ describe("upsert", () => {
     // Re-stamped when the turn took it: after the reply it steered.
     upsert(um("steer", 9, "complete"));
     expect(messages.value.get("default")!.map((m) => m.id)).toEqual(["ask", "reply", "steer"]);
+  });
+});
+
+describe("awaiting a reply", () => {
+  it("is cleared by the agent's reply, not by an agent notice (a summarized history marker)", () => {
+    resetChat();
+    markAwaiting("default");
+    upsert({ ...um("r:7", 1, "complete"), role: "agent", kind: "notice", text: "Earlier conversation summarized" });
+    expect(awaitingReply.value.has("default")).toBe(true);
+    upsert({ ...um("a:1", 2, "streaming"), role: "agent", text: "" });
+    expect(awaitingReply.value.has("default")).toBe(false);
   });
 });
 

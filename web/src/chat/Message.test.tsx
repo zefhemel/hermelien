@@ -159,6 +159,14 @@ describe("Message", () => {
     expect(onRetry).toHaveBeenCalledWith(m);
   });
 
+  it("shows the same note for a failed reply loaded from history, under Hermes's own text", () => {
+    const text = "Sorry, this reply ran into a problem.";
+    act(() => render(<Message msg={msg({ id: "r:20", text, state: "failed" })} />, host));
+    expect(host.querySelector(".msg-failed")?.textContent).toBe("This reply didn't finish.");
+    expect(host.textContent).toContain(text);
+    expect(host.querySelector("button.retry")).toBeNull();
+  });
+
   it("shows a friendly note for a failed agent reply", () => {
     act(() => render(<Message msg={msg({ text: "partial", state: "failed" })} />, host));
     expect(host.querySelector(".msg-failed")?.textContent).toMatch(/didn.t finish/i);

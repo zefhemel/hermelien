@@ -17,6 +17,9 @@ const (
 	noticeWorkDone = "Background task finished"
 	// noticeWorkStopped: a background delegation was interrupted.
 	noticeWorkStopped = "Background task stopped"
+	// noticeCompacted: Hermes summarized the conversation before this point
+	// for the model (the summary itself is never shown).
+	noticeCompacted = "Earlier conversation summarized"
 	// noticeSep joins a notice and the work's goal.
 	noticeSep = " · "
 )

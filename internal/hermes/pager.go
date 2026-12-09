@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 )
 
@@ -177,13 +178,18 @@ func (r transcriptRow) toolName() string {
 	return r.Name
 }
 
-// bubble converts a transcript row to a chat message; tool rows, compaction
-// markers, assistant rows without text (tool calls) and the other machine
-// user rows Hermes writes are not bubbles. A wake-up after background work
-// (typed, with its Work, or untyped legacy) and a scheduled job's report are
-// bubbles of their kind (workEnd, userKind). The owner's own typed rows, a
-// steer and a slash skill command (from any app), are chat.
+// bubble converts a transcript row to a chat message; tool rows, assistant
+// rows without text (tool calls) and the other machine user rows Hermes
+// writes are not bubbles. A wake-up after background work (typed, with its
+// Work, or untyped legacy) and a scheduled job's report are bubbles of their
+// kind (workEnd, userKind), and so is a compaction marker (compaction). The
+// owner's own typed rows, a steer and a slash skill command (from any app),
+// are chat. An assistant row keeps its display_kind ("failed_turn": Hermes's
+// notice that the turn failed).
 func (r transcriptRow) bubble() (RawMessage, bool) {
+	if r.RowKind == "compaction" {
+		return r.compaction(), true
+	}
 	if (r.Role != "user" && r.Role != "assistant") || (r.RowKind != "" && r.RowKind != "message") {
 		return RawMessage{}, false
 	}
@@ -213,4 +219,22 @@ func (r transcriptRow) bubble() (RawMessage, bool) {
 		}
 	}
 	return m, true
+}
+
+// compaction is a compaction marker's bubble: a system row (it takes no
+// turn's steps), under its row id or, without one, "compaction:" + its unix
+// time. Its text, the summary written for the model, is not carried.
+func (r transcriptRow) compaction() RawMessage {
+	at := time.Time(r.Timestamp)
+	id := string(r.RowID)
+	if id == "" {
+		id = CompactionID(at)
+	}
+	return RawMessage{ID: id, Role: "system", CreatedAt: at, Kind: RowCompaction}
+}
+
+// CompactionID is the id of a compaction marker without a row id, made
+// from its time: "compaction:" + unix seconds.
+func CompactionID(at time.Time) string {
+	return "compaction:" + strconv.FormatInt(at.Unix(), 10)
 }
