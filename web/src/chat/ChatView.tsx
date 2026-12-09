@@ -3,6 +3,7 @@
 // viewport-sized app root (see viewport.ts and src/shell/chrome.css). The sheets (bot
 // settings, Activity, a task) open over it.
 
+import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Message } from "../protocol";
 import { agents, connection, jumpRequest, prompts, requestJump, status, tasks, upNext } from "../store/chat";
@@ -12,8 +13,22 @@ import { Header } from "./Header";
 import { cardModule, loadCards } from "./lazyCards";
 import { applyTint, lookOf, readLook, saveLook } from "./look";
 import type { FetchHistory } from "../sync/history";
+import { importWithRecovery } from "../update";
 import { MessageList } from "./MessageList";
-import { UpdateNotice, useServerUpdate, type UpdateApi } from "./UpdateNotice";
+import type { UpdateApi } from "./UpdateNotice";
+
+// The server update (version checks, the pill) is its own chunk, loaded right
+// after the first paint, and again when back online if that failed.
+const updateModule = signal<typeof import("./UpdateNotice") | null>(null);
+let updateLoading = false;
+function loadUpdate(): void {
+  if (updateModule.peek() || updateLoading) return;
+  updateLoading = true;
+  importWithRecovery(() => import("./UpdateNotice")).then(
+    (m) => (updateModule.value = m),
+    () => (updateLoading = false),
+  );
+}
 
 /** A downward drag longer than this on the list dismisses the keyboard. */
 export const DISMISS_DRAG_PX = 32;
@@ -58,7 +73,8 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
   // Whether the list follows the bottom (MessageList's onPinnedChange).
   const pinned = useRef(false);
   const [editing, setEditing] = useState(false);
-  const update = useServerUpdate(connection.value, updateApi);
+  const [updating, setUpdating] = useState(false);
+  const Update = updateModule.value?.ServerUpdate;
   // The task whose sheet is open (by id, so the sheet follows its updates).
   const [openTask, setOpenTask] = useState<string | null>(null);
   const cards = cardModule.value;
@@ -70,6 +86,7 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
   useEffect(() => {
     if (!cards && waiting) void loadCards().catch(() => {});
   }, [cards, waiting, online]);
+  useEffect(loadUpdate, [online]);
   const taskList = tasks(agentId).value;
   const shownTask = openTask ? taskList.find((t) => t.id === openTask) : undefined;
   const [activity, setActivity] = useState(false);
@@ -137,14 +154,14 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
           setEditing(true);
           void loadCards().catch(() => {});
         }}
-        hideStatus={update.phase === "updating"}
+        hideStatus={updating}
         attention={attention}
         onActivity={() => {
           setActivity(true);
           void loadCards().catch(() => {});
         }}
       >
-        <UpdateNotice update={update} connection={connection.value} />
+        {Update && <Update connection={connection.value} api={updateApi} onUpdating={setUpdating} />}
       </Header>
       <MessageList
         agentId={agentId}

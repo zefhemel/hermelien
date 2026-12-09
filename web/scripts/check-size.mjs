@@ -4,6 +4,7 @@
 // Also gzips the critical CSS inlined in dist/index.html: what the first
 // screen paints with. Styles for lazy UI live in the lazy chunks' CSS
 // (src/chat/cards.css, sheets.css, src/login.css), not here.
+// Fails too when a src/chats/ module is in the entry's static graph.
 // Usage: node scripts/check-size.mjs [distDir]   (run after `pnpm build`)
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -26,13 +27,30 @@ if (!entryKey) {
 }
 
 const files = new Set();
+const keys = [];
 const visit = (key) => {
   const chunk = manifest[key];
   if (!chunk || files.has(chunk.file)) return;
   files.add(chunk.file);
+  keys.push(key);
   for (const imp of chunk.imports ?? []) visit(imp);
 };
 visit(entryKey);
+
+// The chats UI (src/chats/) is a lazy chunk: never part of the first screen,
+// neither as a chunk of its own (a manifest key) nor bundled into one
+// (.vite/modules.json, from vite.config.ts).
+const modulesPath = join(dist, ".vite", "modules.json");
+if (!existsSync(modulesPath)) {
+  console.error(`size: ${modulesPath} not found; run \`pnpm build\` first`);
+  process.exit(2);
+}
+const modules = JSON.parse(readFileSync(modulesPath, "utf8"));
+const chats = [...keys, ...[...files].flatMap((f) => modules[f] ?? [])].find((k) => k.startsWith("src/chats/"));
+if (chats) {
+  console.error(`size: chats/ module in the initial graph: ${chats}`);
+  process.exit(1);
+}
 
 let total = 0;
 for (const file of files) {

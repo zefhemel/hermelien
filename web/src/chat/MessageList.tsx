@@ -15,8 +15,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Message, Task } from "../protocol";
 import { messages, prompts, tasks, typingAfter } from "../store/chat";
-import { fetchHistory, loadOlder, type FetchHistory } from "../sync/history";
-import { provideScrollAnchor } from "../update";
+import type { FetchHistory } from "../sync/history";
+import { importWithRecovery, provideScrollAnchor } from "../update";
 import { backgroundMeasurer, type BackgroundMeasurer } from "./list/BackgroundMeasurer";
 import { ListModel, sameRange } from "./list/ListModel";
 import { ListRow } from "./list/ListRow";
@@ -63,7 +63,17 @@ function paddings(el: HTMLElement): { x: number; y: number; left: string; right:
 
 const cardId = (m: Item) => (m.kind === "prompt" ? m.prompt.id : m.kind === "task" ? m.task.id : "");
 
-export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOpenTask, jumpTo, onPinnedChange }: MessageListProps) {
+// History paging is its own chunk, loaded on the first scroll near the top.
+let historyModule: Promise<typeof import("../sync/history")> | null = null;
+function loadOlder(agentId: string, fetchPage?: FetchHistory): void {
+  historyModule ??= importWithRecovery(() => import("../sync/history")).catch((err: unknown) => {
+    historyModule = null;
+    throw err;
+  });
+  historyModule.then((m) => m.loadOlder(agentId, fetchPage), () => {});
+}
+
+export function MessageList({ agentId, loadHistory, onRetry, onOpenTask, jumpTo, onPinnedChange }: MessageListProps) {
   const base = messages.value.get(agentId) ?? EMPTY;
   const showTyping = typingAfter(agentId).value !== null;
   const cards = prompts(agentId).value;
@@ -99,7 +109,7 @@ export function MessageList({ agentId, loadHistory = fetchHistory, onRetry, onOp
     if (!el || !sameRange(model.v.range(), model.rendered)) return;
     // Well before the top, so older messages are in (and measured) before the user gets there.
     if (model.v.scrollTopToRestore() > el.clientHeight * PREFETCH_VIEWPORTS && model.rendered.start > NEAR_TOP_ITEMS) return;
-    void loadOlder(model.agentId, historyRef.current);
+    loadOlder(model.agentId, historyRef.current);
   };
   const loadOlderRef = useRef(maybeLoadOlder);
   loadOlderRef.current = maybeLoadOlder;

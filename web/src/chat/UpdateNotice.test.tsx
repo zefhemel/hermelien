@@ -2,7 +2,7 @@
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { VersionInfo } from "../server";
+import type { VersionInfo } from "../serverVersion";
 import type { ConnectionState } from "../store/chat";
 import { cardModule } from "./lazyCards";
 import { UPDATE_TIMEOUT_MS, UpdateNotice, useServerUpdate, type UpdateApi } from "./UpdateNotice";

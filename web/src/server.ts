@@ -1,9 +1,9 @@
-// The server's own API (not the chat): login sessions (internal/auth) and
-// version / self-upgrade (internal/update). A request answered 401 flips
-// needsLogin (api.ts).
+// The server's own API (not the chat): login sessions (internal/auth). Version
+// and self-upgrade (internal/update) are serverVersion.ts, in the server
+// update's chunk. A request answered 401 flips needsLogin (api.ts).
 
 import { signal } from "@preact/signals";
-import { apiFetch, errorOf, needsLogin, noteUnauthorized } from "./api";
+import { errorOf, needsLogin, noteUnauthorized } from "./api";
 
 export { needsLogin, noteUnauthorized };
 
@@ -12,13 +12,6 @@ export interface SessionInfo {
   auth: boolean;
   /** This browser has a session (always true when the login is off). */
   authenticated: boolean;
-}
-
-export interface VersionInfo {
-  version: string;
-  buildTime?: string;
-  latest?: { version: string; publishedAt: string };
-  updateAvailable: boolean;
 }
 
 type Fetch = typeof fetch;
@@ -60,25 +53,4 @@ export async function login(username: string, password: string, f: Fetch = fetch
 export async function logout(f: Fetch = fetch): Promise<void> {
   const res = await f("/api/logout", { method: "POST" });
   if (!res.ok) throw await errorOf(res, "Couldn't log out");
-}
-
-/** GET /api/version; null when unreachable or not allowed (401 also notes it). */
-export async function fetchVersion(f: Fetch = fetch): Promise<VersionInfo | null> {
-  try {
-    return await apiFetch<VersionInfo>("/api/version", { headers: { Accept: "application/json" }, cache: "no-store", fetch: f });
-  } catch {
-    return null;
-  }
-}
-
-/** POST /api/upgrade: resolves with the installed version once the server has replaced itself (it restarts next). */
-export async function startUpgrade(f: Fetch = fetch): Promise<string> {
-  const fetchOrFail: Fetch = (...a) => f(...a).catch(() => Promise.reject(new Error("Couldn't reach Hermelien.")));
-  const body = await apiFetch<{ version: string }>("/api/upgrade", {
-    method: "POST",
-    headers: { Accept: "application/json" },
-    fallback: "The update failed",
-    fetch: fetchOrFail,
-  });
-  return body.version;
 }

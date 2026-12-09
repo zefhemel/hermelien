@@ -65,6 +65,27 @@ function buildIdPlugin(): Plugin {
   };
 }
 
+// Which source modules each chunk holds, as .vite/modules.json next to Vite's
+// manifest (which lists chunks only): scripts/check-size.mjs checks that no
+// chats/ module is bundled into the first screen.
+function moduleMapPlugin(): Plugin {
+  let root = "";
+  return {
+    name: "hermelien-module-map",
+    apply: "build",
+    configResolved(config) {
+      root = config.root + "/";
+    },
+    generateBundle(_, bundle) {
+      const map: Record<string, string[]> = {};
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type === "chunk") map[chunk.fileName] = chunk.moduleIds.map((id) => id.replace(root, ""));
+      }
+      this.emitFile({ type: "asset", fileName: ".vite/modules.json", source: JSON.stringify(map) });
+    },
+  };
+}
+
 export default defineConfig({
   define: {
     __BUILD_ID__: JSON.stringify(BUILD_ID),
@@ -73,6 +94,7 @@ export default defineConfig({
     preact(),
     shellCssPlugin(),
     buildIdPlugin(),
+    moduleMapPlugin(),
     VitePWA({
       strategies: "injectManifest",
       srcDir: "src",

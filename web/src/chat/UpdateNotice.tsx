@@ -4,12 +4,13 @@
 // has reconnected to the new version. (The new web app then arrives through
 // the service worker's usual update flow, see src/update.ts.)
 //
-// The version is asked for on launch, when the app comes back to the
-// foreground (at most once a minute), every hour, and on every reconnect.
+// The version is asked for on launch (once this chunk is in: ChatView loads it
+// right after the first paint), when the app comes back to the foreground (at
+// most once a minute), every hour, and on every reconnect.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ConnectionState } from "../store/chat";
-import { fetchVersion, startUpgrade, type VersionInfo } from "../server";
+import { fetchVersion, startUpgrade, type VersionInfo } from "../serverVersion";
 import { cardModule, loadCards } from "./lazyCards";
 
 export type UpdatePhase = "idle" | "confirm" | "updating" | "failed";
@@ -135,4 +136,19 @@ export function UpdateNotice({ update, connection }: UpdateNoticeProps) {
       Update available
     </button>
   );
+}
+
+export interface ServerUpdateProps {
+  connection: ConnectionState;
+  api?: UpdateApi;
+  /** Whether "Updating…" shows (the header hides its connection word meanwhile). */
+  onUpdating(updating: boolean): void;
+}
+
+/** What ChatView mounts once this chunk is in: the version checks and the pill. */
+export function ServerUpdate({ connection, api, onUpdating }: ServerUpdateProps) {
+  const update = useServerUpdate(connection, api);
+  const updating = update.phase === "updating";
+  useEffect(() => onUpdating(updating), [updating]);
+  return <UpdateNotice update={update} connection={connection} />;
 }
