@@ -162,7 +162,7 @@ func (t *Translator) settleGap(rows []protocol.Message, used []bool, pending map
 			e.text = text
 		}
 		ended = append(ended, e)
-		events = append(events, t.endTurn(o.admissionID, text, found < 0)...)
+		events = append(events, t.endTurn(o.admissionID, text, found < 0 || rows[found].State == protocol.StateFailed)...)
 	}
 	return events, ended
 }

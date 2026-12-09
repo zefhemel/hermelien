@@ -405,3 +405,18 @@ func TestReconcileGapSteerContinuesTheTurn(t *testing.T) {
 		t.Fatalf("unknown turn: journaled %q, want r:3 r:4 r:5 r:6", got)
 	}
 }
+
+// A reply that streamed no text before a gap, settled by Hermes's failed
+// turn row, fails, as live and history show it.
+func TestReconcileGapSettlesAFailedTurnAsFailed(t *testing.T) {
+	tr := newTest()
+	tr.Apply(ev("message.start", "A", 0, `{}`))
+	failed := rawRow("3", "assistant", "Sorry, this reply ran into a problem.", fixedNow.Add(time.Second), "")
+	failed.DisplayKind = "failed_turn"
+	rows := FromHistory("default", []hermes.RawMessage{failed})
+	j := newFakeJournal(protocol.Message{ID: "a:A", AgentID: "default", Role: protocol.RoleAgent, State: protocol.StateStreaming, CreatedAt: fixedNow})
+	got := messages(t, tr.ReconcileGap(rows, nil, resumed, tr.GapMark(), j))
+	if len(got) != 1 || got[0].ID != "a:A" || got[0].State != protocol.StateFailed {
+		t.Fatalf("settled %+v, want a:A failed", got)
+	}
+}
