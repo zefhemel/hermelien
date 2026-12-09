@@ -7,6 +7,7 @@ import {
   applySnapshot,
   getCursor,
   getMeta,
+  getOutbox,
   loadPrompts,
   loadRecent,
   loadTasks,
@@ -146,6 +147,7 @@ describe("db", () => {
     await v3.put("prompts", { id: "p1", agentId: "default", kind: "approval", state: "open", createdAt: new Date(T0).toISOString(), messageId: "", title: "", detail: "", cautious: false, answer: "" });
     await v3.put("tasks", { id: "t1", agentId: "default", kind: "process", state: "running", title: "", summary: "", startedAt: new Date(T0).toISOString(), canSteer: false, canStop: false, messageId: "" });
     await v3.put("meta", { k: "cursor", v: 42 });
+    await v3.put("outbox", { clientId: "c1", agentId: "default", text: "unsent", createdAt: new Date(T0).toISOString(), n: 1 });
     v3.close();
   }
 
@@ -182,10 +184,34 @@ describe("db", () => {
       expect(db2.version).toBe(4);
       expect(await getCursor(db2)).toBe(0);
       expect(await db2.getAll("messages")).toEqual([]);
+      // The unsent message goes with the dropped cache.
+      expect(await getOutbox(db2)).toEqual([]);
       await applyEvents(db2, [upserted(msg("default", 1), 1)], 1);
       expect(await loadRecent(db2, "default")).toEqual([msg("default", 1)]);
     } finally {
       db2.close();
+      indexedDB.deleteDatabase(name);
+    }
+  });
+
+  it("leaves a newer cache alone (another tab, or a rollback): the open fails and the app runs without it", async () => {
+    const name = `${dbName}-v5`;
+    const v5 = await idbOpen(name, 5, {
+      upgrade(d) {
+        d.createObjectStore("meta", { keyPath: "k" });
+        d.createObjectStore("outbox", { keyPath: "clientId" });
+      },
+    });
+    await v5.put("meta", { k: "draft:default", v: "half a thought" });
+    await v5.put("outbox", { clientId: "c1", agentId: "default", text: "unsent", createdAt: new Date(T0).toISOString(), n: 1 });
+    v5.close();
+    try {
+      await expect(openDB(name)).rejects.toThrow();
+      const again = await idbOpen(name, 5);
+      expect(await again.get("meta", "draft:default")).toEqual({ k: "draft:default", v: "half a thought" });
+      expect(await again.getAll("outbox")).toHaveLength(1);
+      again.close();
+    } finally {
       indexedDB.deleteDatabase(name);
     }
   });

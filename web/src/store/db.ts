@@ -60,14 +60,21 @@ export type DB = IDBPDatabase<HermelienDB>;
 type StoreName = "messages" | "agents" | "prompts" | "tasks" | "outbox" | "meta";
 type RWTx<S extends StoreName[]> = IDBPTransaction<HermelienDB, S, "readwrite">;
 
+/** Set when an upgrade throws (openCache), so openDB tells it from other failed opens. */
+let upgradeFailed = false;
+
 /**
  * Opens the cache. One whose upgrade fails is dropped and opened empty: the
- * cursor starts at 0, so the server resyncs it with a snapshot.
+ * cursor starts at 0, so the server resyncs it with a snapshot. Any other
+ * failure (no IndexedDB; a newer version, from another tab or before a
+ * rollback) rejects and leaves the data alone: the app runs without a cache.
  */
 export async function openDB(name: string = DB_NAME): Promise<DB> {
+  upgradeFailed = false;
   try {
     return await openCache(name);
-  } catch {
+  } catch (err) {
+    if (!upgradeFailed) throw err;
     await deleteDB(name);
     return openCache(name);
   }
@@ -92,6 +99,7 @@ const openCache = (name: string) =>
         await upgrade(db, oldVersion, tx);
       } catch {
         // Rejects the open (openDB then drops the cache), whose error is the one handled.
+        upgradeFailed = true;
         tx.done.catch(() => {});
         tx.abort();
       }

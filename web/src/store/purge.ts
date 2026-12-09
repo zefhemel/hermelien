@@ -1,7 +1,7 @@
 // Trimming the IndexedDB cache (db.ts schedulePurge): its own chunk, as it
 // only runs in idle time after launch.
 
-import { isLiveTask } from "../model";
+import { agentOf, isBotChat, isLiveTask } from "../model";
 import { timeOf } from "../time";
 import { chatRange, type DB } from "./db";
 
@@ -10,8 +10,8 @@ export const CACHED_CHATS = 5;
 
 /**
  * Trims the cache. Per agent it keeps the Bot Chat's newest `perAgent`
- * messages, and the newest `perChat` of its CACHED_CHATS other chats with the
- * latest messages; older chats go whole (they reload from history). Messages
+ * messages, and the newest `perChat` of its CACHED_CHATS most recently active
+ * other chats (by newest message); the rest go whole (they reload from history). Messages
  * waiting in the outbox are never removed. Closed prompts and ended tasks
  * older than a chat's oldest remaining message go too (their place in the
  * chat is gone). Returns the number of messages removed.
@@ -30,9 +30,8 @@ export async function purge(db: DB, perAgent = 2000, perChat = 200): Promise<num
   latest.sort((a, b) => b.ts - a.ts);
   const others = new Map<string, number>();
   const keep = (chat: string) => {
-    const slash = chat.indexOf("/");
-    if (slash < 0) return perAgent;
-    const agent = chat.slice(0, slash);
+    if (isBotChat(chat)) return perAgent;
+    const agent = agentOf(chat);
     const rank = others.get(agent) ?? 0;
     others.set(agent, rank + 1);
     return rank < CACHED_CHATS ? perChat : 0;
