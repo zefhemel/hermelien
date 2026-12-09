@@ -464,3 +464,62 @@ func TestNotifySeededKinds(t *testing.T) {
 		t.Errorf("want proactive: %+v", got)
 	}
 }
+
+func inChat(m protocol.Message, sid string) protocol.Message { m.SessionID = sid; return m }
+
+func TestNotifyChatReplyToOwnMessage(t *testing.T) {
+	n := testNotifier(t, protocol.Snapshot{}, nil)
+	none(t, observe(n, inChat(nUserMsg("u:s2", protocol.StateComplete), "s2")), "user message")
+	none(t, observe(n, inChat(nAgentMsg("a:s2", protocol.StateStreaming, "Look"), "s2")), "streaming")
+	got := one(t, observe(n, inChat(nAgentMsg("a:s2", protocol.StateComplete, "Looking into it"), "s2")))
+	if got.Tag != "default/chat/s2" || got.Path != "/?agent=default&session=s2" || got.Title != "Hermes" ||
+		got.audience != noneForeground || got.Body != "Looking into it" {
+		t.Errorf("chat reply: %+v", got)
+	}
+}
+
+func TestNotifyChatSilentOtherwise(t *testing.T) {
+	n := testNotifier(t, protocol.Snapshot{}, nil)
+	none(t, observe(n, inChat(nAgentMsg("a:1", protocol.StateComplete, "Unprompted"), "s2")), "unprompted")
+	rep := inChat(nReport("r:1", "Daily", "All good"), "s2")
+	none(t, observe(n, rep), "report")
+	none(t, observe(n, inChat(nNotice("n:1", protocol.RoleAgent, "Heads up"), "s2")), "notice")
+	p := nApproval("p:1", protocol.PromptOpen)
+	p.SessionID = "s2"
+	none(t, observe(n, p), "open prompt")
+	tk := nTask("t:1", protocol.TaskSubagent, protocol.TaskDone)
+	tk.SessionID = "s2"
+	none(t, observe(n, tk), "ended task")
+	// An ended task in s2 does not retag the Bot Chat's proactive message.
+	if got := one(t, observe(n, nAgentMsg("a:2", protocol.StateComplete, "Bot"))); got.Tag != "default/chat" {
+		t.Errorf("bot chat: %+v", got)
+	}
+}
+
+func TestNotifyUserSentPerChat(t *testing.T) {
+	n := testNotifier(t, protocol.Snapshot{}, nil)
+	observe(n, inChat(nUserMsg("u:s2", protocol.StateComplete), "s2"))
+	if got := one(t, observe(n, nAgentMsg("a:1", protocol.StateComplete, "Proactive"))); got.audience != notForeground {
+		t.Errorf("bot chat took s2's user message: %+v", got)
+	}
+	observe(n, nUserMsg("u:1", protocol.StateComplete))
+	none(t, observe(n, inChat(nAgentMsg("a:s2", protocol.StateComplete, "Other"), "s3")), "other chat")
+	if got := one(t, observe(n, inChat(nAgentMsg("a:s2b", protocol.StateComplete, "Reply"), "s2"))); got.Tag != "default/chat/s2" {
+		t.Errorf("s2 reply: %+v", got)
+	}
+	if got := one(t, observe(n, nAgentMsg("a:2", protocol.StateComplete, "Reply"))); got.audience != noneForeground {
+		t.Errorf("bot chat reply: %+v", got)
+	}
+	// A gap forgets every chat of the agent.
+	observe(n, inChat(nUserMsg("u:s2b", protocol.StateComplete), "s2"))
+	n.gap("default")
+	none(t, observe(n, inChat(nAgentMsg("a:s2c", protocol.StateComplete, "x"), "s2")), "after gap")
+}
+
+func TestNotifySeededUserSentPerChat(t *testing.T) {
+	snap := protocol.Snapshot{Messages: []protocol.Message{inChat(nUserMsg("u:s2", protocol.StateComplete), "s2")}}
+	n := testNotifier(t, snap, nil)
+	if got := one(t, observe(n, inChat(nAgentMsg("a:s2", protocol.StateComplete, "On it"), "s2"))); got.Tag != "default/chat/s2" {
+		t.Errorf("reply after restart: %+v", got)
+	}
+}
