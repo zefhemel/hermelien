@@ -1,13 +1,11 @@
 import { effect } from "@preact/signals";
 import { render } from "preact";
-import { AVATAR_CACHE } from "./avatarCache";
 import { ChatView, type ChatViewProps } from "./chat/ChatView";
 import { loadCards } from "./chat/lazyCards";
 import { loadChats, menuAtLaunch } from "./chat/lazyChats";
 import { ConnectionContext } from "./chat/ConnectionContext";
 import { draftSaver, drafts } from "./chat/drafts";
 import { freshIds } from "./chat/fresh";
-import { LOOK_KEY } from "./chat/look";
 import { setHeightStore } from "./chat/heightCache";
 import { installViewport } from "./chat/viewport";
 import {
@@ -20,9 +18,8 @@ import {
   mergeMessages,
   replaceAgents,
 } from "./store/chat";
-import { fetchSession, logout, needsLogin, session } from "./server";
+import { fetchSession, needsLogin, session } from "./server";
 import {
-  deleteDB,
   getAgents,
   getMeta,
   loadPrompts,
@@ -70,17 +67,6 @@ function App(props: Omit<ChatViewProps, "agentId">) {
       onLogout={session.value?.auth ? props.onLogout : undefined}
     />
   );
-}
-
-/** Forgets this device's copy of the chat (on logout). */
-async function deleteLocalData(): Promise<void> {
-  await deleteDB();
-  try {
-    await caches.delete(AVATAR_CACHE);
-  } catch {
-    // no Cache API (insecure context)
-  }
-  localStorage.removeItem(LOOK_KEY);
 }
 
 // Boot order: IndexedDB → cached messages → first render → network. The first
@@ -138,17 +124,8 @@ async function boot(): Promise<void> {
     request: ((f) => (conn ?? offlineConn).request(f as never)) as Connection["request"],
   };
 
-  const onLogout = async () => {
-    try {
-      await logout();
-    } catch {
-      // Offline: the session cookie is cleared server-side next time; still forget locally.
-    }
-    conn?.close();
-    db?.close();
-    await deleteLocalData();
-    location.reload();
-  };
+  // Its own chunk: most servers have no login.
+  const onLogout = () => void importWithRecovery(() => import("./logout")).then((m) => m.logOut(conn, db));
 
   root.textContent = "";
   render(
