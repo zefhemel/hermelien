@@ -8,7 +8,7 @@ import { tasks } from "../store/chat";
 
 export function NoticeRow({ msg, onOpenTask }: { msg: Message; onOpenTask?: (taskId: string) => void }) {
   const id = msg.taskId;
-  const known = id && onOpenTask && tasks(msg.agentId).value.some((t) => t.id === id);
+  const known = !!id && !!onOpenTask && tasks(msg.agentId).value.some((t) => t.id === id);
   return (
     <div class="notice-row" role="note">
       {known ? (

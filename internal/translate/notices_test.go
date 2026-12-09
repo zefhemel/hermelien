@@ -267,3 +267,34 @@ func TestFromHistoryNoticeTaskID(t *testing.T) {
 		t.Fatalf("history %+v", got)
 	}
 }
+
+// A live wake-up's notice names the task the wake-up really ends.
+func TestWakeUpNoticeNamesTheEndedTask(t *testing.T) {
+	wake := func(tr *Translator, adm, text string) (protocol.Message, []protocol.Task) {
+		evs, _ := tr.Apply(ev("message.start", adm, 4, `{"display_kind":"async_delegation_complete","display_text":"Subagent Task Completed: Sort","text":"`+text+`"}`))
+		return messages(t, evs)[0], tasks(t, evs)
+	}
+	t.Run("subagent of the delegation", func(t *testing.T) {
+		tr := newTest()
+		tr.Apply(ev("subagent.start", "adm", 3, `{"subagent_id":"s1","goal":"Sort","delegation_id":"deleg_1"}`))
+		n, ts := wake(tr, "w1", "[ASYNC DELEGATION BATCH COMPLETE — deleg_1]")
+		if n.TaskID != "t:s1" || len(ts) != 1 || ts[0].ID != n.TaskID || ts[0].State != protocol.TaskDone {
+			t.Errorf("notice %q, tasks %+v", n.TaskID, ts)
+		}
+	})
+	t.Run("two subagents: the first", func(t *testing.T) {
+		tr := newTest()
+		tr.Apply(ev("subagent.start", "adm", 3, `{"subagent_id":"s1","goal":"A","delegation_id":"deleg_1"}`))
+		tr.Apply(ev("subagent.start", "adm", 3, `{"subagent_id":"s2","goal":"B","delegation_id":"deleg_1"}`))
+		n, ts := wake(tr, "w1", "[ASYNC DELEGATION BATCH COMPLETE — deleg_1]")
+		if n.TaskID != "t:s1" || len(ts) != 2 {
+			t.Errorf("notice %q, tasks %+v", n.TaskID, ts)
+		}
+	})
+	t.Run("no delegation id", func(t *testing.T) {
+		n, ts := wake(newTest(), "w1", "[ASYNC DELEGATION BATCH COMPLETE]")
+		if n.TaskID != "t:wake:w1" || len(ts) != 1 || ts[0].ID != n.TaskID {
+			t.Errorf("notice %q, tasks %+v", n.TaskID, ts)
+		}
+	})
+}

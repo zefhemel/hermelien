@@ -117,7 +117,7 @@ func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []prot
 				Role:      protocol.RoleUser,
 				Kind:      protocol.KindNotice,
 				Text:      workNotice(b),
-				TaskID:    workTaskID(b),
+				TaskID:    t.wakeTaskID(e.AdmissionID, b),
 				State:     protocol.StateComplete,
 				CreatedAt: tr.msg.CreatedAt.Add(-time.Millisecond),
 			})}, events...)

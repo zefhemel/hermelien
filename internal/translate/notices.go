@@ -1,6 +1,9 @@
 package translate
 
-import "hermelien/internal/hermes"
+import (
+	"hermelien/internal/hermes"
+	"hermelien/internal/protocol"
+)
 
 // noticePrefix: a notice seen live, "n:" + admission id.
 const noticePrefix = "n:"
@@ -52,4 +55,36 @@ func workTaskID(w hermes.WakeUp) string {
 		return taskPrefix + w.Delegation.ID
 	}
 	return ""
+}
+
+// wakeTaskID is the id of the task the wake-up turn adm ends, as
+// endProcessByWake / endDelegationByWake find or create it, so a live notice
+// always names a real task: the first subagent of the delegation, else the
+// running command with that text, else the id workTaskID gives, else the
+// "wake:" task made for a wake-up that names nothing.
+func (t *Translator) wakeTaskID(adm string, w hermes.WakeUp) string {
+	switch {
+	case w.Delegation != nil:
+		if d := w.Delegation; d.ID != "" {
+			for _, te := range t.tasks.each {
+				if te.t.Kind == protocol.TaskSubagent && te.delegation == d.ID {
+					return te.t.ID
+				}
+			}
+		}
+	case w.Process != nil:
+		if p := w.Process; p.ProcID == "" {
+			for _, te := range t.tasks.each {
+				if te.t.Kind == protocol.TaskProcess && te.running() && te.command == p.Command {
+					return te.t.ID
+				}
+			}
+		}
+	default:
+		return ""
+	}
+	if id := workTaskID(w); id != "" {
+		return id
+	}
+	return taskPrefix + "wake:" + adm
 }
