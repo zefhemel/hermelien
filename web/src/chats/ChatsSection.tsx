@@ -66,10 +66,11 @@ interface List {
 /** The Bot Chat's label in the menu and above the chat. */
 export const MAIN_CHAT = "Main chat";
 
-/** Whether any of the agent's chats known here is unread (a collapsed agent's dot). */
-export function anyUnread(agentId: string): boolean {
+/** Whether any of the agent's chats known here is unread (a collapsed agent's dot), but `shown`, the key of the chat on screen. */
+export function anyUnread(agentId: string, shown: string): boolean {
   const l = lists.get(agentId);
-  return isUnread(agentId, timeOf(l?.home?.lastActiveAt)) || !!l?.rows.some((s) => isUnread(chatKey(agentId, s.id), timeOf(s.lastActiveAt)));
+  const unread = (key: string, at?: string) => key !== shown && isUnread(key, timeOf(at));
+  return unread(agentId, l?.home?.lastActiveAt) || !!l?.rows.some((s) => unread(chatKey(agentId, s.id), s.lastActiveAt));
 }
 
 /** Each agent's last list of this run: shown at once on mounting again, and offline. */

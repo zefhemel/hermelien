@@ -161,7 +161,7 @@ function AgentGroup({ agent, expanded, visible, q, onToggle, onPick, onNew }: Ag
         <button type="button" class="nav-agent-pick" aria-expanded={expanded} onClick={onToggle}>
           <BotFace mood="idle" picture={look.avatar} shape={look.shape} color={look.color || undefined} />
           <span class="nav-agent-name">{look.title}</span>
-          {!expanded && anyUnread(agent.id) && <span class="nav-unread" role="img" aria-label="Unread" />}
+          {!expanded && anyUnread(agent.id, visible) && <span class="nav-unread" role="img" aria-label="Unread" />}
         </button>
         <button type="button" class="nav-new" aria-label={`New chat with ${look.title}`} onClick={onNew}>
           <span aria-hidden="true">+</span>

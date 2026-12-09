@@ -7,7 +7,7 @@ import { ChatView } from "../chat/ChatView";
 import { Header } from "../chat/Header";
 import { draftSaver, drafts } from "../chat/drafts";
 import { chatsModule, MENU_KEY, menuAtLaunch } from "../chat/lazyChats";
-import { connection, currentAgent, menuOpen, replaceAgents, resetChat, visibleChat } from "../store/chat";
+import { connection, currentAgent, menuOpen, replaceAgents, resetChat, upsert, visibleChat } from "../store/chat";
 import { deleteDB, getMeta, setMeta, type DB } from "../store/db";
 import { resetLists } from "./ChatsSection";
 import { installMenu } from "./menu";
@@ -318,6 +318,25 @@ describe("the Chats section", () => {
     expect(groups()[1].querySelector(".nav-main .nav-unread")).not.toBeNull();
     act(() => groups()[1].querySelector<HTMLButtonElement>(".nav-toggle")!.click());
     expect(dot(groups()[1])).not.toBeNull();
+  });
+
+  it("never counts the chat on screen in a collapsed agent's dot", async () => {
+    stubApi(pages);
+    await loadViewed(Date.now() - 60 * 60_000);
+    showMenu();
+    await flush();
+    const dot = () => groups()[0].querySelector(".nav-agent .nav-unread");
+    // The current agent collapsed, on its Bot Chat: a reply arrives there.
+    act(() => groups()[0].querySelector<HTMLButtonElement>(".nav-toggle")!.click());
+    act(() => upsert({ id: "r1", agentId: "a", role: "agent", text: "hi", state: "complete", createdAt: new Date().toISOString() }));
+    expect(dot()).toBeNull();
+    // On another chat, a reply there doesn't count either; one in the Bot Chat does.
+    act(() => switchChat("a", "s2"));
+    await flush();
+    act(() => upsert({ id: "r2", agentId: "a", sessionId: "s2", role: "agent", text: "hi", state: "complete", createdAt: new Date(Date.now() + 1000).toISOString() }));
+    expect(dot()).toBeNull();
+    act(() => upsert({ id: "r3", agentId: "a", role: "agent", text: "hi", state: "complete", createdAt: new Date(Date.now() + 2000).toISOString() }));
+    expect(dot()).not.toBeNull();
   });
 
   it("keeps each agent's draft: typed for A stays A's, and B's composer starts from B's", async () => {
