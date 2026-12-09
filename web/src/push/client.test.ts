@@ -44,7 +44,9 @@ describe("pushSupport", () => {
 
 // A browser with push: Notification, PushManager, a service worker whose
 // pushManager records calls, and fetch recording API requests.
-function fakeBrowser(o: { permission: NotificationPermission; answer?: NotificationPermission; sub?: boolean }) {
+// The subscription's key is the server's ([1, 2, 3]) unless subKey says
+// otherwise.
+function fakeBrowser(o: { permission: NotificationPermission; answer?: NotificationPermission; sub?: boolean; subKey?: number[] }) {
   const calls = { requestPermission: 0, subscribe: [] as unknown[], unsubscribe: 0, fetch: [] as { url: string; method: string; body?: unknown }[] };
   const note = {
     permission: o.permission,
@@ -54,21 +56,22 @@ function fakeBrowser(o: { permission: NotificationPermission; answer?: Notificat
       return note.permission;
     }),
   };
-  const sub = () => ({
+  const sub = (key: number[]) => ({
     endpoint: ENDPOINT,
+    options: { applicationServerKey: new Uint8Array(key).buffer },
     toJSON: () => SUB_JSON,
     unsubscribe: async () => {
       calls.unsubscribe++;
       return true;
     },
   });
-  let current = o.sub ? sub() : null;
+  let current = o.sub ? sub(o.subKey ?? [1, 2, 3]) : null;
   const reg = {
     pushManager: {
       getSubscription: async () => current,
       subscribe: async (opts: unknown) => {
         calls.subscribe.push(opts);
-        current = sub();
+        current = sub([1, 2, 3]);
         return current;
       },
     },
@@ -111,6 +114,14 @@ describe("enablePush", () => {
     expect(pushState.value).toBe("granted");
   });
 
+  it("replaces a subscription made with another key", async () => {
+    const c = fakeBrowser({ permission: "default", answer: "granted", sub: true, subKey: [9, 9] });
+    expect(await enablePush()).toBe("granted");
+    expect(c.unsubscribe).toBe(1);
+    expect(c.subscribe).toEqual([{ userVisibleOnly: true, applicationServerKey: new Uint8Array([1, 2, 3]) }]);
+    expect(puts(c)).toHaveLength(1);
+  });
+
   it("does nothing more when the answer is no", async () => {
     const c = fakeBrowser({ permission: "default", answer: "denied" });
     expect(await enablePush()).toBe("denied");
@@ -135,6 +146,15 @@ describe("resyncPush", () => {
     expect(c.requestPermission).toBe(0);
     expect(c.subscribe).toHaveLength(1);
     expect(puts(c)).toHaveLength(1);
+  });
+
+  it("subscribes again without asking when the server's key changed", async () => {
+    const c = fakeBrowser({ permission: "granted", sub: true, subKey: [9, 9] });
+    await resyncPush();
+    expect(c.requestPermission).toBe(0);
+    expect(c.unsubscribe).toBe(1);
+    expect(c.subscribe).toEqual([{ userVisibleOnly: true, applicationServerKey: new Uint8Array([1, 2, 3]) }]);
+    expect(puts(c)).toEqual([{ url: "/api/push/subscription", method: "PUT", body: SUB_JSON }]);
   });
 
   it("does nothing when turned off here", async () => {

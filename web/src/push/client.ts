@@ -54,9 +54,16 @@ function setOff(off: boolean): void {
   }
 }
 
+/**
+ * reg's subscription, made with the server's current key: a missing one, or
+ * one made with another key (the server's key was regenerated), is replaced.
+ */
 async function subscribe(reg: ServiceWorkerRegistration): Promise<PushSubscription> {
-  const key = await getPushKey();
-  return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) as BufferSource });
+  const key = keyBytes(await getPushKey());
+  const sub = await reg.pushManager.getSubscription();
+  if (sub && String(new Uint8Array(sub.options.applicationServerKey ?? [])) === String(key)) return sub;
+  await sub?.unsubscribe();
+  return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key as BufferSource });
 }
 
 /**
@@ -94,15 +101,15 @@ export async function disablePush(): Promise<void> {
 /**
  * At launch: when push is allowed and not turned off here, stores the current
  * subscription again (the server may have lost it, or this device's cookie),
- * subscribing again without asking if it vanished. Errors are swallowed.
+ * subscribing again without asking if it vanished or was made with a key the
+ * server no longer has. Errors are swallowed.
  */
 export async function resyncPush(): Promise<void> {
   try {
     if (pushSupport() !== "granted" || isPushOff()) return;
     const reg = await navigator.serviceWorker.getRegistration();
     if (!reg) return;
-    const sub = (await reg.pushManager.getSubscription()) ?? (await subscribe(reg));
-    await putSubscription(sub.toJSON());
+    await putSubscription((await subscribe(reg)).toJSON());
   } catch {
     // Offline, or push off on the server: the next launch tries again.
   }
