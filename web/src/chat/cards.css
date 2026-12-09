@@ -380,6 +380,7 @@ a.ref-chip {
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
   text-underline-offset: 2px;
+}
 /* The notifications offer above the composer (src/push/PushBanner.tsx), in
    the up next tray's place and style. */
 .push-offer {
