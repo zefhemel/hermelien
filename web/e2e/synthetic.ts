@@ -152,13 +152,16 @@ export const TRIP_TURN = {
   command: "cat ~/trips/lisbon-forecast.txt",
   last: "Pack a rain jacket too.",
 };
+/** A Bot Chat message that comes after Trip notes' turn (the turn flow): its sync point on every device. */
+export const BOT_AFTER = "Reminder: water the plants tonight.";
 /** The reply of Trip notes' wake-up turn after its background command. */
 export const WAKE_REPLY = "The photo archive is ready.";
 
 /**
  * What runs in Trip notes after the Bot Chat is set up:
  * - turn: a turn for the next prompt.submit (into Trip notes), streaming
- *   text, then asking to approve a command; once approved, the rest;
+ *   text, then asking to approve a command; once approved, the rest, then
+ *   a Bot Chat message (BOT_AFTER);
  * - wake: Trip notes' resume is followed by a wake-up turn after a
  *   background command finished;
  * - archive: archive (a revision conflict, then the retry), then unarchive
@@ -252,6 +255,11 @@ export function chatsScript(flow: ChatsFlow): string {
       );
       trip("session.info", { pending: [], running: false, revision: 5, execution_generation: 1 }, adm);
       r.sessionsChanged();
+      // Then a message in the Bot Chat: every device shows it, after all of the turn above.
+      const home = (type: string, payload: unknown) => r.event(SESSION, "e1", type, payload, "adm-b1");
+      home("message.start", {});
+      home("message.delta", { offset: 0, segment: 0, text: BOT_AFTER });
+      home("message.complete", { admission_id: "adm-b1", text: BOT_AFTER, content: BOT_AFTER, outcome: "completed", status: "complete" });
       break;
     }
     case "wake": {

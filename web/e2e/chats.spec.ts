@@ -7,7 +7,7 @@ import type { Page } from "@playwright/test";
 import { bubbles, composer, expect, sendButton, test, waitOnline } from "./fixtures";
 import { CHATS_ANSWERS, chatsFixture } from "./global-setup";
 import { FIXTURES } from "./server";
-import { BOT_ROWS, GARDEN, TRIP, TRIP_ROWS, TRIP_TURN, WAKE_REPLY, type ChatsFlow } from "./synthetic";
+import { BOT_AFTER, BOT_ROWS, GARDEN, TRIP, TRIP_ROWS, TRIP_TURN, WAKE_REPLY, type ChatsFlow } from "./synthetic";
 
 const recordings = (flow: ChatsFlow) => ({
   serverOptions: { recordings: [path.join(FIXTURES, chatsFixture(flow)), path.join(FIXTURES, CHATS_ANSWERS)] },
@@ -24,6 +24,8 @@ const botChatShown = async (page: Page) => {
   // The chip's title is looked up after the list paints: wait for it, so the texts compare.
   await expect(page.locator("main.list .ref-chip.ref-session")).toHaveText(TRIP.title);
 };
+/** The Bot Chat message scripted after Trip notes' turn: once a device shows it, it has had all of the turn's events. */
+const afterTurn = (page: Page) => page.locator(".bubble-agent", { hasText: BOT_AFTER });
 const tripText = [TRIP_ROWS.user, TRIP_ROWS.reply, TRIP_TURN.first, TRIP_TURN.last, "Pack my bag"];
 
 /** Shows the menu: a sidebar by default on a wide screen (≥ 900 px), else behind the header's burger. */
@@ -49,9 +51,14 @@ test.describe("a turn in another chat", () => {
     await waitOnline(page);
     await botChatShown(page);
     const before = await bubbles(page).allTextContents();
+    const listRequests: string[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "GET" && new URL(r.url()).pathname === "/api/agents/default/sessions") listRequests.push(r.url());
+    });
 
     await openTrip(page);
     await expect(composer(page)).toHaveAttribute("placeholder", `Reply in ${TRIP.title}`);
+    const listed = listRequests.length;
     await composer(page).fill("Pack my bag for Lisbon");
     await sendButton(page).click();
     await expect(page.locator(".bubble-user", { hasText: "Pack my bag for Lisbon" })).toBeVisible();
@@ -61,6 +68,9 @@ test.describe("a turn in another chat", () => {
     const card = approvalCard(page);
     await expect(card).toBeVisible();
     await expect(card.locator(".prompt-detail")).toContainText(TRIP_TURN.command);
+    // The turn's sessions.changed reloads the menu's list, where the menu stays
+    // shown (a sidebar: the overlay on a narrow screen closed on the pick).
+    if (page.viewportSize()!.width >= 900) await expect.poll(() => listRequests.length).toBeGreaterThan(listed);
     await card.getByRole("button", { name: "Allow once" }).click();
     await expect(page.locator(".prompt-card.is-closed")).toContainText("You allowed this once");
     await expect(page.locator(".bubble-agent", { hasText: TRIP_TURN.last })).toBeVisible({ timeout: 15_000 });
@@ -68,8 +78,9 @@ test.describe("a turn in another chat", () => {
     await banner(page).getByRole("button", { name: "‹ Bot Chat" }).click();
     await expect(banner(page)).toHaveCount(0);
     await botChatShown(page);
+    await expect(afterTurn(page)).toBeVisible({ timeout: 15_000 });
     await expect(approvalCard(page)).toHaveCount(0);
-    expect(await bubbles(page).allTextContents()).toEqual(before);
+    expect(await bubbles(page).allTextContents()).toEqual([...before, `${BOT_AFTER}\n`]);
   });
 
   test("a second device stays on the Bot Chat and never shows the other chat", async ({ page, browser, server }) => {
@@ -89,10 +100,13 @@ test.describe("a turn in another chat", () => {
       await approvalCard(page).getByRole("button", { name: "Allow once" }).click();
       await expect(page.locator(".bubble-agent", { hasText: TRIP_TURN.last })).toBeVisible({ timeout: 15_000 });
 
-      // The other chat ran its whole turn meanwhile; the second device still shows its Bot Chat only.
+      // The other chat ran its whole turn meanwhile. Once the Bot Chat message
+      // that follows it shows, the second device has had all of the turn's
+      // events, and it still shows its Bot Chat only.
+      await expect(afterTurn(second)).toBeVisible({ timeout: 15_000 });
       await expect(banner(second)).toHaveCount(0);
       await botChatShown(second);
-      expect(await bubbles(second).allTextContents()).toEqual(before);
+      expect(await bubbles(second).allTextContents()).toEqual([...before, `${BOT_AFTER}\n`]);
       for (const text of tripText) await expect(second.locator("main.list", { hasText: text })).toHaveCount(0);
       await expect(second.locator(".prompt-card")).toHaveCount(0);
 
