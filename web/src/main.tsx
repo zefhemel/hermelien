@@ -2,7 +2,7 @@ import { effect } from "@preact/signals";
 import { render } from "preact";
 import { ChatView, type ChatViewProps } from "./chat/ChatView";
 import { loadCards } from "./chat/lazyCards";
-import { loadChats, menuAtLaunch, newChatKey } from "./chat/lazyChats";
+import { menuAtLaunch, newChatKey } from "./chat/lazyChats";
 import { ConnectionContext } from "./chat/ConnectionContext";
 import { draftSaver, drafts } from "./chat/drafts";
 import { freshIds } from "./chat/fresh";
@@ -144,9 +144,9 @@ async function boot(): Promise<void> {
     root,
   );
   // Opened from a link (push/link.ts, in the cards chunk) to a card or a
-  // chat: the cards chunk is needed at once, and for a chat the chats chunk.
-  if (/[?&](open|session)=/.test(location.search)) void loadCards();
-  if (/[?&]session=/.test(location.search)) void loadChats();
+  // chat, a Main chat's (?agent= alone) too: the cards chunk is needed at
+  // once (ChatView loads the chats chunk right after the first paint).
+  if (/[?&]agent=/.test(location.search)) void loadCards();
 
   if (db) {
     const cache = db;
