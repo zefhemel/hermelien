@@ -3,7 +3,6 @@ package server
 import (
 	"log/slog"
 	"net/url"
-	"strings"
 	"sync"
 	"time"
 
@@ -85,10 +84,13 @@ type notifier struct {
 	// streaming: per chat, the id of the agent message that is streaming (a
 	// user message sent meanwhile is steered into it, and makes no reply).
 	streaming map[string]string
-	name      func(agentID string) string
-	now       func() time.Time
-	jobs      chan job
-	log       *slog.Logger
+	// chats maps the chat keys in userSent and streaming to their agent, so
+	// gap clears exactly one agent's chats.
+	chats map[string]string
+	name  func(agentID string) string
+	now   func() time.Time
+	jobs  chan job
+	log   *slog.Logger
 }
 
 // job is a decided notification and who was looking when it was decided.
@@ -105,6 +107,7 @@ func newNotifier(seed protocol.Snapshot, name func(string) string, log *slog.Log
 		class:     bounded.New[string, msgClass](notifySeenMax),
 		userSent:  map[string]string{},
 		streaming: map[string]string{},
+		chats:     map[string]string{},
 		name:      name,
 		now:       time.Now,
 		jobs:      make(chan job, notifyQueue),
@@ -112,12 +115,12 @@ func newNotifier(seed protocol.Snapshot, name func(string) string, log *slog.Log
 	}
 	for _, p := range seed.Prompts {
 		if p.State == protocol.PromptOpen {
-			n.seen.Put("p|"+p.ID, struct{}{})
+			n.seen.Put("p|"+qid(p.SessionID, p.ID), struct{}{})
 		}
 	}
 	for _, t := range seed.Tasks {
 		if t.State == protocol.TaskDone || t.State == protocol.TaskFailed || t.State == protocol.TaskCancelled {
-			n.seen.Put("t|"+t.ID, struct{}{})
+			n.seen.Put("t|"+qid(t.SessionID, t.ID), struct{}{})
 		}
 	}
 	// Messages in order, classified as if they arrived live, so a user
@@ -129,20 +132,21 @@ func newNotifier(seed protocol.Snapshot, name func(string) string, log *slog.Log
 		}
 		if m.Kind != "" { // a report or notice: never the owner's message
 			if m.Kind == protocol.KindReport && m.State == protocol.StateComplete {
-				n.seen.Put("m|"+m.ID, struct{}{})
+				n.seen.Put("m|"+qid(m.SessionID, m.ID), struct{}{})
 			}
 			continue
 		}
 		switch m.Role {
 		case protocol.RoleUser:
 			if m.State == protocol.StateComplete {
-				n.seen.Put("u|"+m.ID, struct{}{})
+				n.seen.Put("u|"+qid(m.SessionID, m.ID), struct{}{})
 				n.userSent[chatOf(m)] = m.ID
+				n.chats[chatOf(m)] = m.AgentID
 			}
 		case protocol.RoleAgent:
 			n.classify(b, m)
 			if m.State == protocol.StateComplete || m.State == protocol.StateFailed {
-				n.seen.Put("m|"+m.ID, struct{}{})
+				n.seen.Put("m|"+qid(m.SessionID, m.ID), struct{}{})
 			}
 		}
 	}
@@ -163,7 +167,7 @@ func (n *notifier) observe(events []protocol.Event, p presence) []notification {
 			continue
 		}
 		decoded[i] = v
-		if t, ok := v.(protocol.Task); ok && t.SessionID == "" && pushesEnd(t) && !n.isSeen("t|"+t.ID) {
+		if t, ok := v.(protocol.Task); ok && t.SessionID == "" && pushesEnd(t) && !n.isSeen("t|"+qid(t.SessionID, t.ID)) {
 			b.endedTask[t.AgentID] = t.AgentID + "/" + t.ID
 		}
 	}
@@ -228,7 +232,7 @@ func chatPath(agentID, sessionID string) string {
 // an approval's Detail (the command), as notifications show on lock screens.
 func promptRule(n *notifier, _ *batch, _ protocol.Event, v any) (notification, bool) {
 	p, ok := v.(protocol.Prompt)
-	if !ok || p.SessionID != "" || p.State != protocol.PromptOpen || n.isSeen("p|"+p.ID) {
+	if !ok || p.SessionID != "" || p.State != protocol.PromptOpen || n.isSeen("p|"+qid(p.SessionID, p.ID)) {
 		return notification{}, false
 	}
 	body := push.PlainText(p.Title, bodyRunes)
@@ -242,7 +246,7 @@ func promptRule(n *notifier, _ *batch, _ protocol.Event, v any) (notification, b
 		ttl = min(max(p.ExpiresAt.Sub(n.now()), promptTTLMin), itemTTL)
 	}
 	return notification{
-		key: "p|" + p.ID,
+		key: "p|" + qid(p.SessionID, p.ID),
 		Notification: push.Notification{
 			AgentID: p.AgentID, Title: n.title(p.AgentID), Body: body,
 			Tag: p.AgentID + "/" + p.ID, Path: itemPath(p.AgentID, p.ID), Renotify: true,
@@ -254,7 +258,7 @@ func promptRule(n *notifier, _ *batch, _ protocol.Event, v any) (notification, b
 // taskRule: a subagent or process task that finished or failed.
 func taskRule(n *notifier, _ *batch, _ protocol.Event, v any) (notification, bool) {
 	t, ok := v.(protocol.Task)
-	if !ok || t.SessionID != "" || !pushesEnd(t) || n.isSeen("t|"+t.ID) {
+	if !ok || t.SessionID != "" || !pushesEnd(t) || n.isSeen("t|"+qid(t.SessionID, t.ID)) {
 		return notification{}, false
 	}
 	verb := "Finished: "
@@ -262,7 +266,7 @@ func taskRule(n *notifier, _ *batch, _ protocol.Event, v any) (notification, boo
 		verb = "Failed: "
 	}
 	return notification{
-		key: "t|" + t.ID,
+		key: "t|" + qid(t.SessionID, t.ID),
 		Notification: push.Notification{
 			AgentID: t.AgentID, Title: n.title(t.AgentID), Body: push.PlainText(verb+t.Title, bodyRunes),
 			Tag: t.AgentID + "/" + t.ID, Path: itemPath(t.AgentID, t.ID),
@@ -276,7 +280,7 @@ func taskRule(n *notifier, _ *batch, _ protocol.Event, v any) (notification, boo
 // but not the owner's message: the follow-up is proactive, not a reply.
 func reportRule(n *notifier, _ *batch, _ protocol.Event, v any) (notification, bool) {
 	m, ok := v.(protocol.Message)
-	if !ok || m.SessionID != "" || m.Kind != protocol.KindReport || m.State != protocol.StateComplete || n.isSeen("m|"+m.ID) {
+	if !ok || m.SessionID != "" || m.Kind != protocol.KindReport || m.State != protocol.StateComplete || n.isSeen("m|"+qid(m.SessionID, m.ID)) {
 		return notification{}, false
 	}
 	if _, hist := translate.HistoryRowID(m.ID); hist {
@@ -291,7 +295,7 @@ func reportRule(n *notifier, _ *batch, _ protocol.Event, v any) (notification, b
 		return notification{}, false
 	}
 	return notification{
-		key: "m|" + m.ID,
+		key: "m|" + qid(m.SessionID, m.ID),
 		Notification: push.Notification{
 			AgentID: m.AgentID, Title: n.title(m.AgentID), Body: body,
 			Tag: m.AgentID + "/chat", Path: chatPath(m.AgentID, ""),
@@ -318,10 +322,11 @@ func messageRule(n *notifier, b *batch, _ protocol.Event, v any) (notification, 
 	chat := chatOf(m)
 	if m.Role == protocol.RoleUser {
 		switch {
-		case m.State == protocol.StateComplete && !n.isSeen("u|"+m.ID):
-			n.seen.Put("u|"+m.ID, struct{}{})
+		case m.State == protocol.StateComplete && !n.isSeen("u|"+qid(m.SessionID, m.ID)):
+			n.seen.Put("u|"+qid(m.SessionID, m.ID), struct{}{})
 			if n.streaming[chat] == "" { // else steered into that reply
 				n.userSent[chat] = m.ID
+				n.chats[chat] = m.AgentID
 			}
 		case m.State == protocol.StateFailed || m.State == protocol.StateCancelled:
 			if n.userSent[chat] == m.ID { // it never ran
@@ -335,11 +340,12 @@ func messageRule(n *notifier, b *batch, _ protocol.Event, v any) (notification, 
 	}
 	if m.State == protocol.StateStreaming {
 		n.streaming[chat] = m.ID
+		n.chats[chat] = m.AgentID
 	} else if n.streaming[chat] == m.ID {
 		delete(n.streaming, chat)
 	}
 	c := n.classify(b, m)
-	if c.silent || m.State != protocol.StateComplete || n.isSeen("m|"+m.ID) {
+	if c.silent || m.State != protocol.StateComplete || n.isSeen("m|"+qid(m.SessionID, m.ID)) {
 		return notification{}, false
 	}
 	body := push.PlainText(m.Text, bodyRunes)
@@ -347,7 +353,7 @@ func messageRule(n *notifier, b *batch, _ protocol.Event, v any) (notification, 
 		return notification{}, false
 	}
 	return notification{
-		key: "m|" + m.ID,
+		key: "m|" + qid(m.SessionID, m.ID),
 		Notification: push.Notification{
 			AgentID: m.AgentID, Title: n.title(m.AgentID), Body: body,
 			Tag: c.tag, Path: chatPath(m.AgentID, m.SessionID),
@@ -358,7 +364,7 @@ func messageRule(n *notifier, b *batch, _ protocol.Event, v any) (notification, 
 
 // classify returns agent message m's class, deciding it on first sight.
 func (n *notifier) classify(b *batch, m protocol.Message) msgClass {
-	if c, ok := n.class.Get(m.ID); ok {
+	if c, ok := n.class.Get(qid(m.SessionID, m.ID)); ok {
 		return c
 	}
 	chat := chatOf(m)
@@ -368,7 +374,7 @@ func (n *notifier) classify(b *batch, m protocol.Message) msgClass {
 			c = msgClass{tag: m.AgentID + "/chat/" + m.SessionID, audience: noneForeground}
 			delete(n.userSent, chat)
 		}
-		n.class.Put(m.ID, c)
+		n.class.Put(qid(m.SessionID, m.ID), c)
 		return c
 	}
 	c := msgClass{tag: m.AgentID + "/chat", audience: notForeground} // proactive
@@ -379,7 +385,7 @@ func (n *notifier) classify(b *batch, m protocol.Message) msgClass {
 		c.audience = noneForeground // reply
 		delete(n.userSent, chat)
 	}
-	n.class.Put(m.ID, c)
+	n.class.Put(qid(m.SessionID, m.ID), c)
 	return c
 }
 
@@ -391,9 +397,18 @@ func (n *notifier) gap(agentID string) {
 	defer n.mu.Unlock()
 	for _, m := range []map[string]string{n.userSent, n.streaming} {
 		for k := range m {
-			if k == agentID || strings.HasPrefix(k, agentID+"/") {
+			if n.chats[k] == agentID {
 				delete(m, k)
 			}
 		}
 	}
+}
+
+// qid qualifies a message, prompt or task id by its chat, so equal ids in two
+// chats never share a dedupe or class entry. The Bot Chat's key is the bare id.
+func qid(sessionID, id string) string {
+	if sessionID == "" {
+		return id
+	}
+	return sessionID + "\x00" + id
 }

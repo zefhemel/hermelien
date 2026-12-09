@@ -523,3 +523,39 @@ func TestNotifySeededUserSentPerChat(t *testing.T) {
 		t.Errorf("reply after restart: %+v", got)
 	}
 }
+
+// Equal ids in two chats never share dedupe, class or user-sent state.
+func TestNotifySameIDInTwoChats(t *testing.T) {
+	n := testNotifier(t, protocol.Snapshot{}, nil)
+	// Bot Chat proactive message first: its class and seen entry exist.
+	if got := one(t, observe(n, nAgentMsg("a:1", protocol.StateComplete, "Proactive"))); got.audience != notForeground {
+		t.Errorf("bot chat: %+v", got)
+	}
+	observe(n, inChat(nUserMsg("u:1", protocol.StateComplete), "s2"))
+	got := one(t, observe(n, inChat(nAgentMsg("a:1", protocol.StateComplete, "Reply"), "s2")))
+	if got.Tag != "default/chat/s2" || got.audience != noneForeground {
+		t.Errorf("s2 with the Bot Chat's ids: %+v", got)
+	}
+	// And the other way: the Bot Chat's user message id seen in s2 first.
+	observe(n, nUserMsg("u:1", protocol.StateComplete))
+	if got := one(t, observe(n, nAgentMsg("a:9", protocol.StateComplete, "Reply"))); got.audience != noneForeground {
+		t.Errorf("bot chat reply: %+v", got)
+	}
+}
+
+// gap clears only the agent's own chats, not those of an agent whose id
+// extends it.
+func TestNotifyGapExactAgent(t *testing.T) {
+	n := testNotifier(t, protocol.Snapshot{}, nil)
+	m := nUserMsg("u:1", protocol.StateComplete)
+	m.AgentID = "a/b"
+	observe(n, m)
+	n.gap("a")
+	if n.userSent["a/b"] == "" {
+		t.Error("gap(a) cleared agent a/b")
+	}
+	n.gap("a/b")
+	if n.userSent["a/b"] != "" {
+		t.Error("gap(a/b) kept its state")
+	}
+}
