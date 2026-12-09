@@ -5,6 +5,7 @@ import { ChatView, type ChatViewProps } from "./chat/ChatView";
 import { loadCards } from "./chat/lazyCards";
 import { menuAtLaunch } from "./chat/lazyChats";
 import { ConnectionContext } from "./chat/ConnectionContext";
+import { draftSaver, drafts } from "./chat/drafts";
 import { freshIds } from "./chat/fresh";
 import { LOOK_KEY } from "./chat/look";
 import { setHeightStore } from "./chat/heightCache";
@@ -40,7 +41,6 @@ import { checkForUpdates, consumeRestoredDraft, importWithRecovery, startUpdates
 window.__hermelien = { build: __BUILD_ID__ };
 
 const DEFAULT_AGENT = "default";
-const DRAFT_SAVE_MS = 400;
 const draftKey = (agentId: string) => `draft:${agentId}` as const;
 
 function wsURL(): string {
@@ -60,7 +60,15 @@ function App(props: Omit<ChatViewProps, "agentId">) {
     const LoginView = loginModule.value?.LoginView;
     return LoginView ? <LoginView onLoggedIn={() => location.reload()} /> : null;
   }
-  return <ChatView {...props} agentId={currentAgent.value} onLogout={session.value?.auth ? props.onLogout : undefined} />;
+  const a = currentAgent.value;
+  return (
+    <ChatView
+      {...props}
+      agentId={a}
+      initialDraft={drafts.get(a)}
+      onLogout={session.value?.auth ? props.onLogout : undefined}
+    />
+  );
 }
 
 /** Forgets this device's copy of the chat (on logout). */
@@ -83,21 +91,21 @@ async function boot(): Promise<void> {
   // paint never waits on the network.)
   void fetchSession();
 
+  // Before the first render, so the sidebar's slot paints with the chat.
+  menuOpen.value = menuAtLaunch();
   let db: DB | null = null;
   let agentId = DEFAULT_AGENT;
   let draft = consumeRestoredDraft();
   try {
     db = await openDB();
     agentId = (await getMeta(db, "lastAgent")) ?? DEFAULT_AGENT;
-    const [recent, cachedAgents, cachedPrompts, cachedTasks, savedDraft, pinned] = await Promise.all([
+    const [recent, cachedAgents, cachedPrompts, cachedTasks, savedDraft] = await Promise.all([
       loadRecent(db, agentId),
       getAgents(db),
       loadPrompts(db, agentId),
       loadTasks(db, agentId),
       draft === null ? getMeta(db, draftKey(agentId)) : Promise.resolve(undefined),
-      getMeta(db, "menuPinned"),
     ]);
-    menuOpen.value = menuAtLaunch(pinned);
     replaceAgents(cachedAgents);
     hydrate(agentId, recent);
     hydratePrompts(agentId, cachedPrompts);
@@ -111,17 +119,15 @@ async function boot(): Promise<void> {
 
   // From here on the agent shown can change (the menu: chats/switch.ts).
   currentAgent.value = agentId;
+  drafts.set(agentId, draft ?? "");
   let conn: Connection | null = null;
-  const saveDraft = (text: string) => (db ? setMeta(db, draftKey(currentAgent.peek()), text) : undefined);
-  let draftTimer: ReturnType<typeof setTimeout> | undefined;
-  const onDraft = (text: string) => {
-    clearTimeout(draftTimer);
-    draftTimer = setTimeout(() => void saveDraft(text), DRAFT_SAVE_MS);
-  };
+  const saveDraft = (a: string, text: string) => (db ? setMeta(db, draftKey(a), text) : undefined);
+  const onDraft = draftSaver(saveDraft);
   const onSend = (text: string) => {
-    clearTimeout(draftTimer);
-    void saveDraft("");
-    const m = conn?.send(currentAgent.peek(), text);
+    // The composer then empties, which saves "" again a moment later.
+    const a = currentAgent.peek();
+    void saveDraft(a, "");
+    const m = conn?.send(a, text);
     if (m) freshIds.add(m.id);
   };
 
@@ -149,7 +155,6 @@ async function boot(): Promise<void> {
       <App
         onSend={onSend}
         onRetry={(m) => conn?.retry(m)}
-        initialDraft={draft ?? ""}
         onDraft={onDraft}
         onLogout={onLogout}
       />
@@ -206,7 +211,7 @@ async function boot(): Promise<void> {
   // Service worker registration and update checks start after first paint.
   // `pnpm dev` never registers a worker.
   if (import.meta.env.PROD) {
-    requestAnimationFrame(() => setTimeout(() => startUpdates({ saveDraft }), 0));
+    requestAnimationFrame(() => setTimeout(() => startUpdates({ saveDraft: (t) => saveDraft(currentAgent.peek(), t) }), 0));
   }
 
   // Prompt cards are a separate chunk: fetch it while idle, before one is needed.

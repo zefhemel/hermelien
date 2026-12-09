@@ -11,5 +11,14 @@ export const [chatsModule, loadChats] = lazy(() => import("../chats/chats"));
 /** Wide enough for the menu to sit beside the chat (also in chrome.css and chats.css). */
 export const WIDE = "(min-width: 900px)";
 
-/** Whether the menu opens at launch: on a wide screen, unless this device unpinned it. */
-export const menuAtLaunch = (pinned: boolean | undefined) => pinned !== false && matchMedia(WIDE).matches;
+/** Where this device keeps whether the sidebar is shown ("0": hidden). */
+export const MENU_KEY = "hermelien:menu";
+
+/** Whether the menu opens at launch: on a wide screen, unless this device hid it. */
+export function menuAtLaunch(): boolean {
+  try {
+    return localStorage.getItem(MENU_KEY) !== "0" && matchMedia(WIDE).matches;
+  } catch {
+    return false;
+  }
+}

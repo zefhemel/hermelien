@@ -49,6 +49,10 @@
     border-right: 1px solid var(--line);
     animation: none;
   }
+  /* The sidebar has its own burger (.nav-close): one is enough. */
+  #app:has(> .nav) .header-menu {
+    display: none;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .nav-panel,

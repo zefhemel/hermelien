@@ -82,12 +82,13 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
     void loadUpdate();
   }, [online]);
   // The menu's chunk loads once it opens: right after the first paint when
-  // it's pinned open on a wide screen.
+  // it's pinned open on a wide screen. A failed load is tried again when
+  // back online.
   const menu = menuOpen.value;
   const Chats = chatsModule.value;
   useEffect(() => {
     if (menu) void loadChats();
-  }, [menu]);
+  }, [menu, online]);
   const taskList = tasks(chat).value;
   const shownTask = openTask ? taskList.find((t) => t.id === openTask) : undefined;
   const [activity, setActivity] = useState(false);
@@ -176,7 +177,7 @@ export function ChatView({ agentId, onSend, initialDraft, onDraft, loadHistory, 
       />
       {/* In the composer's flow: the list gives it room, as when the composer grows. */}
       {cards && <cards.ComposerTop key={agentId} agentId={agentId} agentName={look.title} online={connection.value === "online"} />}
-      <Composer onSend={onSend} initialText={initialDraft} onDraft={onDraft} fieldRef={field} />
+      <Composer key={agentId} onSend={onSend} initialText={initialDraft} onDraft={onDraft} fieldRef={field} />
       {editing && cards && (
         <cards.BotSheet
           agentId={agentId}

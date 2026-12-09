@@ -5,20 +5,19 @@ import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionPage } from "../protocol";
 import { connection, currentAgent, menuOpen, replaceAgents, resetChat, sessionsChanged, upsert } from "../store/chat";
-import { deleteDB } from "../store/db";
-import { resetCacheDB } from "./cache";
+import { deleteDB, type DB } from "../store/db";
 import { ago, ChatsSection, resetLists, sourceWords, UNDO_MS } from "./ChatsSection";
 import { NavMenu, SEARCH_MS } from "./NavMenu";
-import { agent, iso, NOW, scrollToEnd, setWide, stubApi, stubMedia, stubObserver, summary } from "./testSetup";
+import { agent, freshCache, iso, NOW, scrollToEnd, setWide, stubApi, stubMedia, stubObserver, summary } from "./testSetup";
 import { loadViewed, markViewed, resetViewed } from "./viewed";
 
 let host: HTMLElement;
+let db: DB;
 beforeEach(async () => {
   resetChat();
   resetLists();
   resetViewed();
-  resetCacheDB();
-  await deleteDB();
+  db = await freshCache();
   stubMedia();
   stubObserver();
   setWide(true);
@@ -31,7 +30,8 @@ afterEach(() => {
   act(() => render(null, host));
   host.remove();
   menuOpen.value = false;
-  resetCacheDB();
+  db.close();
+  void deleteDB();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });

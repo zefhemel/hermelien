@@ -5,16 +5,20 @@ import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatView } from "../chat/ChatView";
 import { Header } from "../chat/Header";
-import { chatsModule, menuAtLaunch } from "../chat/lazyChats";
+import { draftSaver, drafts } from "../chat/drafts";
+import { chatsModule, MENU_KEY, menuAtLaunch } from "../chat/lazyChats";
 import { connection, currentAgent, menuOpen, replaceAgents, resetChat, visibleChat } from "../store/chat";
-import { deleteDB, getMeta, openDB } from "../store/db";
-import { resetCacheDB } from "./cache";
+import { deleteDB, getMeta, setMeta, type DB } from "../store/db";
 import { resetLists } from "./ChatsSection";
 import { installMenu } from "./menu";
-import { NavMenu } from "./NavMenu";
+import { NavMenu, SWIPE_PX } from "./NavMenu";
 import { switchChat } from "./switch";
-import { agent, setWide, stubApi, stubMedia, stubObserver, summary } from "./testSetup";
+import { agent, freshCache, setWide, stubApi, stubMedia, stubObserver, summary } from "./testSetup";
 import { resetViewed } from "./viewed";
+
+// ChatView loads the chunk when the menu opens: without installMenu() at
+// import, which would outlive the test that loaded it.
+vi.mock("./chats", async () => ({ NavMenu: (await import("./NavMenu")).NavMenu, switchChat: (await import("./switch")).switchChat }));
 
 const updateApi = {
   fetchVersion: () => new Promise<never>(() => {}),
@@ -22,13 +26,15 @@ const updateApi = {
 };
 
 let host: HTMLElement;
+let db: DB;
 let uninstall = () => {};
 beforeEach(async () => {
   resetChat();
   resetLists();
   resetViewed();
-  resetCacheDB();
-  await deleteDB();
+  drafts.clear();
+  localStorage.clear();
+  db = await freshCache();
   stubMedia();
   stubObserver();
   setWide(true);
@@ -46,7 +52,8 @@ afterEach(() => {
   uninstall = () => {};
   chatsModule.value = null;
   menuOpen.value = false;
-  resetCacheDB();
+  db.close();
+  void deleteDB();
   vi.unstubAllGlobals();
 });
 
@@ -78,13 +85,15 @@ describe("the burger", () => {
 });
 
 describe("wide screens (≥ 900 px)", () => {
-  it("open the menu at launch unless this device unpinned it", () => {
-    expect(menuAtLaunch(undefined)).toBe(true);
-    expect(menuAtLaunch(true)).toBe(true);
-    expect(menuAtLaunch(false)).toBe(false);
+  it("open the menu at launch unless this device hid it", () => {
+    expect(menuAtLaunch()).toBe(true);
+    localStorage.setItem(MENU_KEY, "1");
+    expect(menuAtLaunch()).toBe(true);
+    localStorage.setItem(MENU_KEY, "0");
+    expect(menuAtLaunch()).toBe(false);
+    localStorage.clear();
     setWide(false);
-    expect(menuAtLaunch(undefined)).toBe(false);
-    expect(menuAtLaunch(true)).toBe(false);
+    expect(menuAtLaunch()).toBe(false);
   });
 
   it("show the menu as a sidebar beside the chat, and remember the burger's toggle", async () => {
@@ -107,10 +116,8 @@ describe("wide screens (≥ 900 px)", () => {
 
     act(() => host.querySelector<HTMLButtonElement>(".header-menu")!.click());
     expect(host.querySelector("aside.nav")).toBeNull();
-    await flush();
-    const db = await openDB();
-    expect(await getMeta(db, "menuPinned")).toBe(false);
-    db.close();
+    expect(localStorage.getItem(MENU_KEY)).toBe("0");
+    expect(menuAtLaunch()).toBe(false);
   });
 
   it("bring the sidebar back as remembered when the window widens again, and close the overlay when it narrows", async () => {
@@ -119,8 +126,8 @@ describe("wide screens (≥ 900 px)", () => {
     await flush();
     setWide(false);
     expect(menuOpen.value).toBe(false);
+    expect(localStorage.getItem(MENU_KEY)).toBe("1");
     setWide(true);
-    await flush();
     expect(menuOpen.value).toBe(true);
   });
 });
@@ -142,6 +149,23 @@ describe("narrow screens", () => {
   it("close it on Escape", () => {
     showMenu();
     act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    expect(menuOpen.value).toBe(false);
+  });
+
+  it("close it on a swipe to the left, not on a scroll or a short swipe", () => {
+    showMenu();
+    const panel = host.querySelector<HTMLElement>(".nav-panel")!;
+    const swipe = (dx: number, dy: number) =>
+      act(() => {
+        const at = (x: number, y: number) => [{ clientX: x, clientY: y }] as unknown as TouchList;
+        panel.dispatchEvent(Object.assign(new Event("touchstart", { bubbles: true }), { touches: at(200, 300) }));
+        panel.dispatchEvent(Object.assign(new Event("touchend", { bubbles: true }), { touches: [], changedTouches: at(200 + dx, 300 + dy) }));
+      });
+    swipe(-(SWIPE_PX - 10), 0);
+    swipe(-80, 200);
+    swipe(80, 0);
+    expect(menuOpen.value).toBe(true);
+    swipe(-(SWIPE_PX + 10), 10);
     expect(menuOpen.value).toBe(false);
   });
 
@@ -184,16 +208,29 @@ describe("the Chats section", () => {
     act(() => groups()[1].querySelector<HTMLButtonElement>(".nav-agent")!.click());
     await flush();
     act(() => button("Deploy notes")!.click());
+    await flush();
     expect(currentAgent.value).toBe("b");
     expect(visibleChat.value.get("b")).toBe("s9");
     // And to another agent's Bot Chat.
     act(() => button("Bot Chat", groups()[0])!.click());
+    await flush();
     expect(currentAgent.value).toBe("a");
     expect(visibleChat.value.get("a")).toBeUndefined();
-    await flush();
-    const db = await openDB();
     expect(await getMeta(db, "lastAgent")).toBe("a");
-    db.close();
+  });
+
+  it("uses the app's cache, with no connection of its own", async () => {
+    const open = vi.spyOn(indexedDB, "open");
+    uninstall = installMenu();
+    stubApi(pages);
+    showMenu();
+    await flush();
+    act(() => switchChat("b", ""));
+    await flush();
+    expect(currentAgent.value).toBe("b");
+    expect(await getMeta(db, "lastAgent")).toBe("b");
+    expect(await getMeta(db, "viewed")).toBeDefined();
+    expect(open).not.toHaveBeenCalled();
   });
 
   it("marks the visible chat's row \"✓ open\"", async () => {
@@ -205,6 +242,41 @@ describe("the Chats section", () => {
     expect(host.querySelector(".nav-open")?.textContent).toBe("✓ open");
     act(() => switchChat("a", "s2"));
     expect(open()).toEqual(["Test conversation"]);
+  });
+
+  it("keeps each agent's draft: typed for A stays A's, and B's composer starts from B's", async () => {
+    stubApi(pages);
+    await setMeta(db, "draft:b", "B's draft");
+    const saved: [string, string][] = [];
+    const onDraft = draftSaver((a, text) => {
+      saved.push([a, text]);
+      return setMeta(db, `draft:${a}`, text);
+    });
+    const App = () => {
+      const a = currentAgent.value;
+      return <ChatView agentId={a} initialDraft={drafts.get(a)} onDraft={onDraft} onSend={() => {}} updateApi={updateApi as never} />;
+    };
+    drafts.set("a", "");
+    act(() => render(<App />, host));
+    const field = () => host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    act(() => {
+      field().value = "half a thought";
+      field().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    // Switch before the draft's save is due.
+    act(() => switchChat("b", ""));
+    await flush();
+    expect(currentAgent.value).toBe("b");
+    expect(field().value).toBe("B's draft");
+    expect(await getMeta(db, "draft:a")).toBe("half a thought");
+    await act(() => new Promise((r) => setTimeout(r, 450)));
+    expect(saved).toEqual([["a", "half a thought"]]);
+    expect(await getMeta(db, "draft:a")).toBe("half a thought");
+    expect(await getMeta(db, "draft:b")).toBe("B's draft");
+    // And back: A's draft is there again.
+    act(() => switchChat("a", ""));
+    await flush();
+    expect(field().value).toBe("half a thought");
   });
 
   it("has no Scheduled section", async () => {

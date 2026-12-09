@@ -4,7 +4,7 @@ import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "../protocol";
 import type { Prompt } from "../protocol";
-import { connection, hydratePrompts, hydrateTasks, jumpRequest, resetChat, setStatus, upsert } from "../store/chat";
+import { connection, menuOpen, hydratePrompts, hydrateTasks, jumpRequest, resetChat, setStatus, upsert } from "../store/chat";
 import { ChatView } from "./ChatView";
 import { ListRow } from "./list/ListRow";
 import { cardModule } from "./lazyCards";
@@ -16,6 +16,13 @@ const { loadCards } = vi.hoisted(() => ({ loadCards: vi.fn(() => Promise.resolve
 vi.mock("./lazyCards", async () => {
   const { signal } = await import("@preact/signals");
   return { cardModule: signal(null), loadCards };
+});
+
+// The menu's chunk can't be fetched either.
+const { loadChats } = vi.hoisted(() => ({ loadChats: vi.fn(() => Promise.resolve()) }));
+vi.mock("./lazyChats", async () => {
+  const { signal } = await import("@preact/signals");
+  return { chatsModule: signal(null), loadChats };
 });
 
 const updateApi = {
@@ -245,5 +252,22 @@ describe("ChatView notices that name a task", () => {
     await show();
     expect(host.querySelector(".notice-row")?.textContent).toBe("Background task finished");
     expect(host.querySelector(".notice-row button")).toBeNull();
+  });
+});
+
+describe("ChatView loading the menu's chunk", () => {
+  it("asks when the menu opens, and again when back online", async () => {
+    loadChats.mockClear();
+    act(() => {
+      connection.value = "offline";
+      render(<ChatView agentId="default" onSend={() => {}} updateApi={updateApi as never} />, host);
+    });
+    expect(loadChats).not.toHaveBeenCalled();
+    act(() => void (menuOpen.value = true));
+    expect(host.querySelector("aside.nav")).not.toBeNull();
+    expect(loadChats).toHaveBeenCalledTimes(1);
+    act(() => void (connection.value = "online"));
+    expect(loadChats).toHaveBeenCalledTimes(2);
+    act(() => void (menuOpen.value = false));
   });
 });

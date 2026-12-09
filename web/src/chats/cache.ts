@@ -1,15 +1,17 @@
-// The menu chunk's own handle on the IndexedDB cache (main.tsx keeps its
-// own): for meta rows (menuPinned, viewed, lastAgent) and loading a chat's
-// cached messages on a switch. Null without IndexedDB.
+// The menu chunk's meta rows (viewed, lastAgent, drafts), in the cache main.tsx
+// opened (store/db.ts `cache`): no connection of its own. Without IndexedDB,
+// reads find nothing and writes are dropped.
 
-import { openDB, type DB } from "../store/db";
+import { cache, type Meta, type MetaKey } from "../store/db";
 
-let db: Promise<DB | null> | undefined;
+export async function readMeta<K extends MetaKey>(k: K): Promise<Meta[K] | undefined> {
+  try {
+    return (await cache?.get("meta", k))?.v as Meta[K] | undefined;
+  } catch {
+    return undefined;
+  }
+}
 
-export const cacheDB = (): Promise<DB | null> => (db ??= openDB().catch(() => null));
-
-/** For tests: open the cache again next time. */
-export function resetCacheDB(): void {
-  void db?.then((d) => d?.close());
-  db = undefined;
+export function writeMeta<K extends MetaKey>(k: K, v: Meta[K]): void {
+  cache?.put("meta", { k, v }).catch(() => {});
 }

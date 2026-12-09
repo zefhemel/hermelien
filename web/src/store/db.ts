@@ -72,16 +72,23 @@ let upgradeFailed = false;
 export async function openDB(name: string = DB_NAME): Promise<DB> {
   upgradeFailed = false;
   try {
-    return await openCache(name);
+    return (cache = await openCache(name));
   } catch (err) {
     if (!upgradeFailed) throw err;
     await deleteDB(name);
-    return openCache(name);
+    return (cache = await openCache(name));
   }
 }
 
+/**
+ * The cache opened last (main.tsx's at boot), shared with the lazy chunks so
+ * they open no connection of their own; null without one, or once deleted.
+ */
+export let cache: DB | null = null;
+
 /** Deletes the cache (a failed upgrade, or logout). Never rejects. */
 export function deleteDB(name: string = DB_NAME): Promise<void> {
+  cache = null;
   return new Promise<void>((resolve) => {
     try {
       const req = indexedDB.deleteDatabase(name);
@@ -406,8 +413,6 @@ export interface Meta {
   cursor: number;
   /** The agent shown last. */
   lastAgent: string;
-  /** The navigation menu is shown as a sidebar (wide screens; src/chats/menu.ts). */
-  menuPinned: boolean;
   /** When this device last viewed each chat, by chat key, for the unread dot (src/chats/viewed.ts). */
   viewed: Viewed;
   /** The composer draft per agent (main.tsx). */

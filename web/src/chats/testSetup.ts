@@ -3,6 +3,7 @@
 
 import { vi } from "vitest";
 import type { Agent, SessionPage, SessionSummary } from "../protocol";
+import { deleteDB, openDB, type DB } from "../store/db";
 
 export const screen = { wide: true };
 const mediaListeners = new Set<() => void>();
@@ -101,4 +102,10 @@ export function scrollToEnd(): void {
   for (const o of observers) {
     if (o.els.length) o.cb(o.els.map((target) => ({ target, isIntersecting: true }) as IntersectionObserverEntry), {} as IntersectionObserver);
   }
+}
+
+/** Opens a fresh app cache (store/db.ts `cache`, as main.tsx does) for a test; close it after. */
+export async function freshCache(): Promise<DB> {
+  await deleteDB();
+  return openDB();
 }

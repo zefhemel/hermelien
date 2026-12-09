@@ -4,10 +4,10 @@
 // narrow one it's an overlay that closes on a tap outside, on Escape and
 // after picking a row. Its first section is Chats: every served agent, each
 // a group headed by its face and name, with its Bot Chat first and then its
-// chats (ChatsSection.tsx). The current agent's group is open; the others
+// chats (ChatsSection.tsx). A swipe to the left closes the overlay too. The current agent's group is open; the others
 // show their Bot Chat only, until tapped. Search applies to the open groups.
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { BotFace } from "../chat/Header";
 import { WIDE } from "./menu";
 import { lookOf } from "../chat/look";
@@ -19,6 +19,9 @@ import { isUnread, loadViewed, markViewed } from "./viewed";
 
 /** The search waits this long after the last keystroke. */
 export const SEARCH_MS = 250;
+
+/** A swipe at least this far to the left (and more sideways than down) closes the overlay. */
+export const SWIPE_PX = 50;
 
 const wideNow = () => typeof matchMedia === "function" && matchMedia(WIDE).matches;
 
@@ -44,6 +47,7 @@ export function NavMenu() {
   const current = currentAgent.value;
   const visible = currentChatKey(current);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set([current]));
+  const touch = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     const t = setTimeout(() => setQ(text.trim()), SEARCH_MS);
@@ -79,7 +83,22 @@ export function NavMenu() {
   return (
     <>
       {!wide && <div class="nav-scrim" onClick={close} />}
-      <nav class={`nav-panel ${wide ? "is-sidebar" : "is-overlay"}`} aria-label="Menu">
+      <nav
+        class={`nav-panel ${wide ? "is-sidebar" : "is-overlay"}`}
+        aria-label="Menu"
+        onTouchStart={(e) => {
+          const t = e.touches[0];
+          touch.current = !wide && e.touches.length === 1 ? { x: t.clientX, y: t.clientY } : null;
+        }}
+        onTouchEnd={(e) => {
+          const start = touch.current;
+          touch.current = null;
+          const t = e.changedTouches[0];
+          if (!start || !t) return;
+          const dx = t.clientX - start.x;
+          if (dx < -SWIPE_PX && Math.abs(dx) > Math.abs(t.clientY - start.y)) close();
+        }}
+      >
         <div class="nav-head">
           <button type="button" class="nav-close" aria-label="Close menu" onClick={close} />
           <h2>Menu</h2>

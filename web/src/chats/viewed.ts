@@ -5,9 +5,9 @@
 
 import { signal } from "@preact/signals";
 import { messages } from "../store/chat";
-import { getMeta, setMeta, type Viewed } from "../store/db";
+import type { Viewed } from "../store/db";
 import { timeOf } from "../time";
-import { cacheDB } from "./cache";
+import { readMeta, writeMeta } from "./cache";
 
 /** View times kept, newest first; older chats count from `since` again. */
 const KEEP = 500;
@@ -21,20 +21,18 @@ let loading: Promise<void> | undefined;
 /** Loads the view times once (and starts keeping them on first use). */
 export function loadViewed(now = Date.now()): Promise<void> {
   loading ??= (async () => {
-    const db = await cacheDB();
-    const v = (db && (await getMeta(db, "viewed"))) || { since: now, at: {} };
+    const v = (await readMeta("viewed")) ?? { since: now, at: {} };
     viewed.value = { since: v.since, at: { ...v.at, ...early } };
-    await save();
+    save();
   })();
   return loading;
 }
 
-async function save(): Promise<void> {
-  const db = await cacheDB();
+function save(): void {
   const v = viewed.peek();
-  if (!db || !v) return;
+  if (!v) return;
   const at = Object.fromEntries(Object.entries(v.at).sort((a, b) => b[1] - a[1]).slice(0, KEEP));
-  await setMeta(db, "viewed", { since: v.since, at });
+  writeMeta("viewed", { since: v.since, at });
 }
 
 /** This device viewed the chat now (switching to it or away from it). */
@@ -46,7 +44,7 @@ export function markViewed(chat: string, t = Date.now()): void {
     return;
   }
   viewed.value = { since: v.since, at: { ...v.at, [chat]: t } };
-  void save();
+  save();
 }
 
 /** When the chat's newest agent reply in memory was written; 0 for none. */
