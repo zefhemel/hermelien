@@ -407,4 +407,18 @@ func TestHistorySteerKeepsTheTurnsKnownReply(t *testing.T) {
 		}
 		t.Errorf("kept %s, want none", strings.Join(ids, ","))
 	}
+
+	// A user message typed in another app after the steer is no steer: it
+	// starts a turn the journal lacks, whose reply is kept.
+	page = append(page,
+		row("r:5", protocol.RoleUser, "", "And book a hotel", base.Add(2*time.Minute)),
+		row("r:6", protocol.RoleAgent, "", "Booked the Alfama hotel.", base.Add(2*time.Minute+time.Second)),
+	)
+	var ids []string
+	for _, m := range s.historyPage(page, map[string]bool{"r:3": true}) {
+		ids = append(ids, m.ID)
+	}
+	if got := strings.Join(ids, ","); got != "r:5,r:6" {
+		t.Errorf("kept %s, want r:5,r:6", got)
+	}
 }
