@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -129,6 +130,44 @@ func (s *Server) serveArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// serveCreateChat answers POST /api/agents/{id}/sessions {requestId} with
+// 201 {id}: a new chat, created in Hermes (untitled: Hermes titles it from
+// its first message). requestId is passed on as the create's idempotency
+// key, so a retried POST gets the same chat. It is refused (409, before
+// anything is created) when it couldn't be opened, every open chat being
+// viewed or busy; 502 when Hermes can't be reached. The new chat is known
+// writable, so its first send needs no lookup (Hermes may not list it
+// before its first message).
+func (s *Server) serveCreateChat(w http.ResponseWriter, r *http.Request) {
+	a := s.agents[r.PathValue("id")]
+	if a == nil {
+		httpx.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown agent."})
+		return
+	}
+	var body struct {
+		RequestID string `json:"requestId"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request."})
+		return
+	}
+	if s.chats.full(a.id) {
+		httpx.WriteJSON(w, http.StatusConflict, map[string]string{"error": errCopyChatLimit})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), sessionsTimeout)
+	defer cancel()
+	sid, err := a.port.CreateChat(ctx, body.RequestID)
+	if err != nil {
+		s.log.Warn("creating a chat failed", "agent", a.id, "err", err)
+		httpx.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": errCopyUnreachable})
+		return
+	}
+	s.chats.noteCreated(a.id, sid)
+	s.chats.sessionsChanged(a.id)
+	httpx.WriteJSON(w, http.StatusCreated, map[string]string{"id": sid})
 }
 
 const errCopyArchiveRunning = "It's still working. Try again when it's done."

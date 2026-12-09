@@ -29,6 +29,8 @@ type chatStub struct {
 	page        hermes.SessionPage
 	pageErr     error
 	archiveErr  error
+	createErr   error
+	created     int // how many chats CreateChat made (n1, n2, ...)
 	transcripts map[string][]hermes.RawMessage
 	// closeGate, if set, holds every CloseChat (after it is recorded)
 	// until it is closed.
@@ -128,6 +130,18 @@ func (p *stubPort) ArchiveSession(_ context.Context, sid string, archived bool, 
 	}
 	delete(c.open, sid) // Hermes closes an open chat first
 	return nil
+}
+
+func (p *stubPort) CreateChat(_ context.Context, requestID string) (string, error) {
+	c := &p.chats
+	c.record("create " + requestID)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.createErr != nil {
+		return "", c.createErr
+	}
+	c.created++
+	return "n" + strconv.Itoa(c.created), nil
 }
 
 // fakeClock is a clock the test moves (Advance fires the timers due).

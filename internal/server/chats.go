@@ -230,16 +230,7 @@ func (c *chatSubs) openLocked(agentID, sid string, requester *session) (act func
 	}
 	victim := ""
 	if len(ac.open) >= maxOpenChats {
-		var best *openChat
-		for _, id := range sortedKeys(ac.open) {
-			o := ac.open[id]
-			if o.opening || o.ownTurn || ac.viewed[id] {
-				continue
-			}
-			if best == nil || o.lastViewed.Before(best.lastViewed) {
-				victim, best = id, o
-			}
-		}
+		victim = ac.victim()
 		if victim == "" {
 			to := []*session{requester}
 			if requester == nil {
@@ -247,7 +238,7 @@ func (c *chatSubs) openLocked(agentID, sid string, requester *session) (act func
 			}
 			return func() { c.s.tellClosed(to, agentID, sid, protocol.ChatLimit) }, nil, errChatLimit
 		}
-		stopTimer(best)
+		stopTimer(ac.open[victim])
 		delete(ac.open, victim)
 	}
 	var victimClosed func()
@@ -539,6 +530,40 @@ func (c *chatSubs) noteSessions(agentID string, sessions []hermes.SessionSummary
 			ac.readOnly[sum.ID] = sum.ReadOnly
 		}
 	}
+}
+
+// noteCreated remembers that chat sid, made by Hermelien, is writable.
+func (c *chatSubs) noteCreated(agentID, sid string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.agent(agentID).readOnly[sid] = false
+}
+
+// full reports whether another chat of agentID would be refused now
+// (openLocked's errChatLimit): maxOpenChats are open and none may be closed.
+func (c *chatSubs) full(agentID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ac := c.agent(agentID)
+	return len(ac.open) >= maxOpenChats && ac.victim() == ""
+}
+
+// victim is the open chat to close to make room for another: the least
+// recently viewed one that no visible socket views, opening or running no
+// turn sent from Hermelien; "" if none. Callers hold mu.
+func (ac *agentChats) victim() string {
+	victim := ""
+	var best *openChat
+	for _, id := range sortedKeys(ac.open) {
+		o := ac.open[id]
+		if o.opening || o.ownTurn || ac.viewed[id] {
+			continue
+		}
+		if best == nil || o.lastViewed.Before(best.lastViewed) {
+			victim, best = id, o
+		}
+	}
+	return victim
 }
 
 // readOnly is chat sid's verdict (a messaging lane), and false if it was

@@ -55,6 +55,9 @@ type AgentPort interface {
 	Sessions(ctx context.Context, q hermes.SessionQuery) (hermes.SessionPage, error)
 	SessionTranscript(ctx context.Context, sid, before string, limit int) ([]hermes.RawMessage, error)
 	ArchiveSession(ctx context.Context, sid string, archived bool, requestID string) error
+	// CreateChat creates a new (untitled) chat and returns its id;
+	// requestID is its idempotency key.
+	CreateChat(ctx context.Context, requestID string) (string, error)
 }
 
 // Config configures a Server.
@@ -166,6 +169,7 @@ func New(cfg Config, ports map[string]AgentPort, j *journal.Journal) *Server {
 	s.mux.HandleFunc("GET /api/history", s.serveHistory)
 	s.mux.HandleFunc("GET /api/sessions/title", s.serveSessionTitle)
 	s.mux.HandleFunc("GET /api/agents/{id}/sessions", s.serveSessions)
+	s.mux.HandleFunc("POST /api/agents/{id}/sessions", s.serveCreateChat)
 	s.mux.HandleFunc("POST /api/agents/{id}/sessions/{sid}/archive", s.serveArchive)
 	s.mux.HandleFunc("GET /api/agents/{id}/avatar", s.serveAvatar)
 	s.mux.HandleFunc("GET /api/agents/{id}/settings", s.getBotSettings)

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -161,6 +162,9 @@ func TestSessionsEndpointsNeedLogin(t *testing.T) {
 	if got := postJSON(t, e.hs.URL+"/api/agents/default/sessions/s2/archive", `{"archived":true}`); got != 401 {
 		t.Errorf("archive: %d", got)
 	}
+	if got := postJSON(t, e.hs.URL+"/api/agents/default/sessions", `{"requestId":"r1"}`); got != 401 {
+		t.Errorf("create: %d", got)
+	}
 	if res, _ := http.Get(e.hs.URL + "/api/history?agentId=default&sessionId=s2"); res.StatusCode != 401 {
 		t.Errorf("history: %d", res.StatusCode)
 	}
@@ -168,5 +172,75 @@ func TestSessionsEndpointsNeedLogin(t *testing.T) {
 	defer p.chats.mu.Unlock()
 	if len(p.chats.log) != 0 {
 		t.Errorf("Hermes was asked: %v", p.chats.log)
+	}
+}
+
+// postCreate posts a create and returns its status and decoded body.
+func postCreate(t *testing.T, url, body string) (int, map[string]string) {
+	t.Helper()
+	res, err := http.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var out map[string]string
+	_ = json.NewDecoder(res.Body).Decode(&out)
+	return res.StatusCode, out
+}
+
+// A new chat is created in Hermes (untitled; the request id passed on) and
+// named by its id; a send into it goes straight through, though no list
+// has shown it yet.
+func TestCreateChatEndpoint(t *testing.T) {
+	e := stubChatEnv(t)
+	url := e.hs.URL + "/api/agents/default/sessions"
+	if got, _ := postCreate(t, e.hs.URL+"/api/agents/nope/sessions", `{"requestId":"r0"}`); got != 404 {
+		t.Errorf("unknown agent: %d", got)
+	}
+	if got, _ := postCreate(t, url, `{`); got != 400 {
+		t.Errorf("bad body: %d", got)
+	}
+	e.port.chats.mu.Lock()
+	e.port.chats.createErr = hermes.ErrNotConnected
+	e.port.chats.mu.Unlock()
+	if got, body := postCreate(t, url, `{"requestId":"r1"}`); got != 502 || body["error"] != errCopyUnreachable {
+		t.Errorf("hermes down: %d %v", got, body)
+	}
+	e.port.chats.mu.Lock()
+	e.port.chats.createErr = nil
+	e.port.chats.mu.Unlock()
+	got, body := postCreate(t, url, `{"requestId":"r2"}`)
+	if got != 201 || body["id"] != "n1" {
+		t.Fatalf("create: %d %v", got, body)
+	}
+	if calls := e.port.chats.calls("create"); !slices.Equal(calls, []string{"create r1", "create r2"}) {
+		t.Errorf("creates %v", calls)
+	}
+
+	c := e.chatClient()
+	c.view("n1")
+	c.send(protocol.SendFrame{ClientID: "c1", AgentID: "default", SessionID: "n1", Text: "hello"})
+	c.ack("c1")
+	e.waitCalls("submit", "submit n1")
+	if calls := e.port.chats.calls("sessions"); len(calls) != 0 {
+		t.Errorf("looked the new chat up: %v", calls)
+	}
+}
+
+// With every open chat viewed, a new chat couldn't be opened: it is refused
+// before anything is created.
+func TestCreateChatAtLimit(t *testing.T) {
+	e := stubChatEnv(t)
+	for _, sid := range []string{"s1", "s2", "s3"} {
+		c := e.chatClient()
+		c.view(sid)
+		e.opened(sid)
+	}
+	got, body := postCreate(t, e.hs.URL+"/api/agents/default/sessions", `{"requestId":"r1"}`)
+	if got != 409 || body["error"] != errCopyChatLimit {
+		t.Errorf("at the limit: %d %v", got, body)
+	}
+	if calls := e.port.chats.calls("create"); len(calls) != 0 {
+		t.Errorf("created at the limit: %v", calls)
 	}
 }
