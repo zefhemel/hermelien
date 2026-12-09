@@ -84,8 +84,12 @@ func TestStartupUpgradesOldRows(t *testing.T) {
 		"r:1": func(m protocol.Message) bool {
 			return m.Kind == protocol.KindReport && m.Title == "Plant check" && m.Text == "The ferns need water."
 		},
-		"r:2":  func(m protocol.Message) bool { return m.Kind == protocol.KindNotice && m.Text == "Background task finished" },
-		"r:3":  func(m protocol.Message) bool { return m.Kind == protocol.KindNotice && m.Text == "Background task finished" },
+		"r:2": func(m protocol.Message) bool {
+			return m.Kind == protocol.KindNotice && m.Text == "Background task finished"
+		},
+		"r:3": func(m protocol.Message) bool {
+			return m.Kind == protocol.KindNotice && m.Text == "Background task finished"
+		},
 		"a:x":  func(m protocol.Message) bool { return m.State == protocol.StateSilent && m.Text == "" },
 		"r:4":  func(m protocol.Message) bool { return m.State == protocol.StateSilent && m.Text == "" },
 		"a:y":  func(m protocol.Message) bool { return m.State == protocol.StateSilent && m.Text == "" },
