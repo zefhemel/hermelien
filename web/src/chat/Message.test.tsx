@@ -217,6 +217,20 @@ describe("Message activity", () => {
     expect(host.querySelector(".activity-list")).not.toBeNull();
   });
 
+  it("summarizes a reply loaded from history, whose steps have no times", () => {
+    const history: Msg["activity"] = [
+      { id: "c1", tool: "terminal", detail: "ls", state: "done" },
+      { id: "c2", tool: "clarify", detail: "Which day?", state: "done" },
+    ];
+    act(() => render(<Message msg={msg({ id: "r:5", text: "Done.", activity: history })} />, host));
+    expect(host.querySelector(".activity-line")).toBeNull();
+    const chip = host.querySelector<HTMLButtonElement>(".activity-chip")!;
+    expect(chip.textContent).toBe("Used 2 tools");
+    act(() => chip.click());
+    const items = [...host.querySelectorAll(".activity-list li")].map((li) => li.textContent);
+    expect(items).toEqual(["Ran a command", "Asked youWhich day?"]);
+  });
+
   it("shows nothing extra for replies without activity", () => {
     act(() => render(<Message msg={msg({ text: "plain" })} />, host));
     expect(host.querySelector(".activity, .activity-line")).toBeNull();

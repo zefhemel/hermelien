@@ -184,6 +184,15 @@ type transcriptRow struct {
 		SubmissionID string `json:"submission_id"`
 		DisplayText  string `json:"display_text"` // a wake-up row's line naming the finished work
 	} `json:"display_metadata"`
+	// A tool row's tool name, short context and call id (its args and
+	// content, the tool's input and output, are never read).
+	Name       string `json:"name"`
+	Context    string `json:"context"`
+	ToolCallID string `json:"tool_call_id"`
+	// Labels name the tool when Name is Hermes's generic "tool_call".
+	Labels []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
 }
 
 // Answers to prompts: exactly the keys the authority accepts.

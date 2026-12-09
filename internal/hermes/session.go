@@ -259,11 +259,7 @@ func (s *Session) Transcript(ctx context.Context, q TranscriptQuery) (Transcript
 	if len(res.Rows) == 0 {
 		page.Next = ""
 	}
-	for _, r := range res.Rows {
-		if m, ok := r.bubble(); ok {
-			page.Messages = append(page.Messages, m)
-		}
-	}
+	page.Messages = pageBubbles(res.Rows)
 	return page, nil
 }
 

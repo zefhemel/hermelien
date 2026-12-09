@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"hermelien/internal/hermes"
 	"hermelien/internal/protocol"
@@ -120,5 +121,27 @@ func TestTranslateThinkingLine(t *testing.T) {
 	}
 	if want := "(⌐■_■) cogitating…|(◔_◔) formulating…"; strings.Join(got, "|") != want {
 		t.Errorf("statuses %q, want %q", got, want)
+	}
+}
+
+// A reply loaded from history shows what the agent did: its folded tool
+// steps become done activity, the detail shortened as live.
+func TestFromHistoryActivity(t *testing.T) {
+	at := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	got := FromHistory("default", []hermes.RawMessage{
+		{ID: "1", Role: "user", Text: "U", CreatedAt: at},
+		{ID: "5", Role: "assistant", Text: "Done.", CreatedAt: at.Add(time.Second), Steps: []hermes.ToolStep{
+			{Name: "terminal", Context: "ls\n-la"},
+			{ID: "c2", Name: "clarify", Context: "Which day?"},
+		}},
+	})
+	if len(got) != 2 || got[0].Activity != nil || len(got[1].Activity) != 2 {
+		t.Fatalf("messages = %+v", got)
+	}
+	if want := (protocol.Step{ID: "h0", Tool: "terminal", Detail: "ls …", State: protocol.StepDone}); got[1].Activity[0] != want {
+		t.Errorf("Activity[0] = %+v, want %+v", got[1].Activity[0], want)
+	}
+	if want := (protocol.Step{ID: "c2", Tool: "clarify", Detail: "Which day?", State: "done"}); got[1].Activity[1] != want {
+		t.Errorf("Activity[1] = %+v, want %+v", got[1].Activity[1], want)
 	}
 }

@@ -45,6 +45,16 @@ type RawMessage struct {
 	// untyped row); a user chat row's is "steer" (the owner's words handed
 	// to the running turn) or "skill_invocation" (a slash skill command).
 	DisplayKind string
+	// Steps are the tool calls the agent made for an assistant row, from
+	// the tool rows before it in its turn (nil for a user row).
+	Steps []ToolStep
+}
+
+// ToolStep is one tool call read from a transcript tool row: its call id,
+// tool name and short context. The tool's arguments and output are never
+// read.
+type ToolStep struct {
+	ID, Name, Context string
 }
 
 // DialFunc attaches to the gateway (a fresh single-use ticket every time) and

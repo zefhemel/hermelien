@@ -172,6 +172,31 @@ func TestGapSettledReplyAnswersItsTurn(t *testing.T) {
 	}
 }
 
+// A reply settled at the gap keeps the activity it streamed: the
+// transcript copy's steps never replace it (settling uses only the text).
+func TestGapSettledReplyKeepsLiveActivity(t *testing.T) {
+	now := time.Now()
+	rows := []hermes.RawMessage{
+		{ID: "1", Role: "user", Text: "hi", CreatedAt: now.Add(-time.Hour), SubmissionID: "old"},
+		{ID: "2", Role: "assistant", Text: "hello", CreatedAt: now.Add(-time.Hour + time.Second)},
+	}
+	e, port := reconcileEnv(t, rows)
+	port.events <- delivered(hev("message.start", "A", 0, `{}`), "e:sA")
+	port.events <- delivered(hev("tool.start", "A", 0, `{"tool_id":"t1","name":"web_search","context":"sea otters"}`), "e:tA")
+	waitMessages(t, e.j, func(ms []protocol.Message) bool { return len(byID(ms)["a:A"].Activity) == 1 })
+	port.mu.Lock()
+	port.rows = append(port.rows, hermes.RawMessage{ID: "3", Role: "assistant", Text: "Otters hold hands.", CreatedAt: time.Now().Add(time.Second),
+		Steps: []hermes.ToolStep{{ID: "c9", Name: "terminal", Context: "cat otters.txt"}}})
+	port.mu.Unlock()
+	port.events <- hermes.Event{AgentID: "default", Body: hermes.ResumeSnapshot{Gap: true}}
+	ms := waitMessages(t, e.j, func(ms []protocol.Message) bool { return byID(ms)["a:A"].State == protocol.StateComplete })
+	a := byID(ms)["a:A"]
+	if a.Text != "Otters hold hands." || len(a.Activity) != 1 || a.Activity[0].ID != "t1" || a.Activity[0].Tool != "web_search" ||
+		a.Activity[0].State != protocol.StepDone {
+		t.Errorf("settled reply %+v", a)
+	}
+}
+
 // A cancelled (or waiting) user message journaled inside a turn does not
 // split it: the turn's reply still counts as journaled, so the transcript's
 // copy of it is not journaled again.

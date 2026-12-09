@@ -141,6 +141,42 @@ func transcriptPage(ctx context.Context, s *Session, cursor string, limit int) (
 	return page.Messages, page.Next, nil
 }
 
+// pageBubbles converts one transcript page's rows (oldest first) to chat
+// bubbles. Each tool row's call is folded into the Steps of the next
+// assistant bubble; steps reset at every user row, and those whose
+// assistant bubble falls on a newer page are dropped.
+func pageBubbles(rows []transcriptRow) []RawMessage {
+	var out []RawMessage
+	var steps []ToolStep
+	for _, r := range rows {
+		switch r.Role {
+		case "tool":
+			steps = append(steps, ToolStep{ID: r.ToolCallID, Name: r.toolName(), Context: r.Context})
+			continue
+		case "user":
+			steps = nil
+		}
+		m, ok := r.bubble()
+		if !ok {
+			continue
+		}
+		if m.Role == "assistant" {
+			m.Steps, steps = steps, nil
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// toolName is a tool row's tool: its name, or its first label's when Hermes
+// wrote the generic "tool_call".
+func (r transcriptRow) toolName() string {
+	if (r.Name == "" || r.Name == "tool_call") && len(r.Labels) > 0 && r.Labels[0].Name != "" {
+		return r.Labels[0].Name
+	}
+	return r.Name
+}
+
 // bubble converts a transcript row to a chat message; tool rows, compaction
 // markers, assistant rows without text (tool calls) and the other machine
 // user rows Hermes writes are not bubbles. A wake-up after background work

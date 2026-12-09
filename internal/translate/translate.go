@@ -7,6 +7,7 @@
 package translate
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -387,7 +388,25 @@ func FromHistory(agentID string, msgs []hermes.RawMessage) []protocol.Message {
 			CreatedAt: m.CreatedAt.UTC(),
 			Kind:      kind,
 			Title:     m.Title,
+			Activity:  historySteps(m.Steps),
 		})
+	}
+	return out
+}
+
+// historySteps is the activity of a reply loaded from history: its tool
+// calls, all done. A call without an id gets "h" + its index.
+func historySteps(steps []hermes.ToolStep) []protocol.Step {
+	if len(steps) == 0 {
+		return nil
+	}
+	out := make([]protocol.Step, len(steps))
+	for i, s := range steps {
+		id := s.ID
+		if id == "" {
+			id = "h" + strconv.Itoa(i)
+		}
+		out[i] = protocol.Step{ID: id, Tool: s.Name, Detail: shortDetail(s.Context), State: protocol.StepDone}
 	}
 	return out
 }

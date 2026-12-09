@@ -2,6 +2,8 @@ package hermes
 
 import (
 	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -112,5 +114,73 @@ func TestBubbleKeepsSteerAndSkillRows(t *testing.T) {
 	}
 	if m, ok := row(t, `{"role":"user","row_id":22,"row_kind":"message","display_kind":"auto_continue","text":"Continue.","timestamp":1796737115.5}`).bubble(); ok {
 		t.Errorf("auto_continue row became a bubble: %+v", m)
+	}
+}
+
+// page decodes a synthetic session.transcript page's rows.
+func page(t *testing.T, rows ...string) []transcriptRow {
+	t.Helper()
+	var res transcriptResult
+	if err := json.Unmarshal([]byte(`{"rows":[`+strings.Join(rows, ",")+`]}`), &res); err != nil {
+		t.Fatal(err)
+	}
+	return res.Rows
+}
+
+// Tool rows fold into the Steps of the next assistant bubble: only their
+// name and context (never their output) are read.
+func TestTranscriptFoldsToolRowsIntoSteps(t *testing.T) {
+	got := pageBubbles(page(t,
+		`{"role":"user","row_id":1,"row_kind":"message","text":"U","timestamp":1796737115.5}`,
+		`{"role":"assistant","row_id":2,"row_kind":"message","text":"","tool_calls":[{"id":"c1"},{"id":"c2"}],"timestamp":1796737116}`,
+		`{"role":"tool","row_kind":"message","name":"terminal","context":"ls","args":"{\"command\":\"ls\"}","content":"a.txt","tool_call_id":"c1","timestamp":1796737117}`,
+		`{"role":"tool","row_kind":"message","name":"clarify","context":"Which day?","content":"Tuesday","tool_call_id":"c2","timestamp":1796737118}`,
+		`{"role":"assistant","row_id":5,"row_kind":"message","text":"Done.","timestamp":1796737119}`,
+	))
+	if len(got) != 2 || got[0].Text != "U" || len(got[0].Steps) != 0 || got[1].Text != "Done." {
+		t.Fatalf("bubbles = %+v", got)
+	}
+	want := []ToolStep{{ID: "c1", Name: "terminal", Context: "ls"}, {ID: "c2", Name: "clarify", Context: "Which day?"}}
+	if !reflect.DeepEqual(got[1].Steps, want) {
+		t.Errorf("steps = %+v, want %+v", got[1].Steps, want)
+	}
+}
+
+// Steps never cross a user row: tools before it belong to a turn whose
+// reply never came.
+func TestTranscriptStepsResetAtUserRows(t *testing.T) {
+	got := pageBubbles(page(t,
+		`{"role":"tool","row_kind":"message","name":"terminal","context":"ls","tool_call_id":"c1","timestamp":1796737115}`,
+		`{"role":"user","row_id":2,"row_kind":"message","text":"U","timestamp":1796737116}`,
+		`{"role":"assistant","row_id":3,"row_kind":"message","text":"Hi.","timestamp":1796737117}`,
+	))
+	if len(got) != 2 || got[1].Text != "Hi." || got[1].Steps != nil {
+		t.Errorf("bubbles = %+v", got)
+	}
+}
+
+// Steps whose assistant row is on a newer page are dropped, not handed to
+// another bubble.
+func TestTranscriptDropsStepsWithoutTheirReply(t *testing.T) {
+	got := pageBubbles(page(t,
+		`{"role":"assistant","row_id":1,"row_kind":"message","text":"Earlier.","timestamp":1796737114}`,
+		`{"role":"user","row_id":2,"row_kind":"message","text":"U","timestamp":1796737115}`,
+		`{"role":"assistant","row_id":3,"row_kind":"message","text":"","timestamp":1796737116}`,
+		`{"role":"tool","row_kind":"message","name":"terminal","context":"ls","tool_call_id":"c1","timestamp":1796737117}`,
+	))
+	if len(got) != 2 || got[0].Steps != nil || got[1].Steps != nil {
+		t.Errorf("bubbles = %+v", got)
+	}
+}
+
+// A tool row Hermes names "tool_call" is named by its label, as the live
+// tool.start names it.
+func TestTranscriptToolNameFromLabel(t *testing.T) {
+	got := pageBubbles(page(t,
+		`{"role":"tool","row_kind":"message","name":"tool_call","labels":[{"kind":"tool","name":"process_manage","text":"Process Manage"}],"context":"poll proc_1","tool_call_id":"c1","timestamp":1796737115}`,
+		`{"role":"assistant","row_id":2,"row_kind":"message","text":"Still running.","timestamp":1796737116}`,
+	))
+	if len(got) != 1 || len(got[0].Steps) != 1 || got[0].Steps[0].Name != "process_manage" {
+		t.Errorf("bubbles = %+v", got)
 	}
 }
