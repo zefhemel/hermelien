@@ -12,11 +12,11 @@ import { deleteDB, getMeta, setMeta, type DB } from "../store/db";
 import { resetLists } from "./ChatsSection";
 import { installMenu } from "./menu";
 import { ChatComposer } from "./ChatBanner";
-import { NavMenu, SWIPE_PX } from "./NavMenu";
+import { NavMenu, SEARCH_MS, SWIPE_PX } from "./NavMenu";
 import { newChatFor, switchChat } from "./switch";
 import { NewChat } from "./newChat";
 import { agent, freshCache, setWide, stubApi, stubMedia, stubObserver, summary } from "./testSetup";
-import { resetViewed } from "./viewed";
+import { loadViewed, resetViewed } from "./viewed";
 
 // ChatView loads the chunk when the menu opens: without installMenu() at
 // import, which would outlive the test that loaded it.
@@ -63,6 +63,7 @@ afterEach(() => {
   db.close();
   void deleteDB();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 const pages = {
@@ -189,7 +190,7 @@ describe("narrow screens", () => {
 });
 
 describe("the Chats section", () => {
-  it("has a group per served agent, headed by its Bot Chat: the current one open, the others their header only", async () => {
+  it("has a group per served agent, headed by the agent: the current one open, the others their header only", async () => {
     const calls = stubApi(pages);
     showMenu();
     await flush();
@@ -199,8 +200,8 @@ describe("the Chats section", () => {
     expect(a.querySelector(".nav-agent .face")).not.toBeNull();
     expect(b.querySelector(".nav-agent-name")?.textContent).toBe("Ops");
     expect(b.querySelector(".nav-agent .face")).not.toBeNull();
-    // The header is the Bot Chat; under it the agent's other chats (its home summary isn't listed again).
-    expect(titles(a)).toEqual(["Trip planning", "Test conversation"]);
+    // Under the agent its chats as siblings: the Bot Chat first, as "Main chat", then the others.
+    expect(titles(a)).toEqual(["Main chat", "Trip planning", "Test conversation"]);
     expect(titles(b)).toEqual([]);
     expect(calls.map((c) => c.path)).toEqual(["/api/agents/a/sessions"]);
 
@@ -208,11 +209,30 @@ describe("the Chats section", () => {
     act(() => b.querySelector<HTMLButtonElement>(".nav-toggle")!.click());
     await flush();
     expect(calls.map((c) => c.path)).toEqual(["/api/agents/a/sessions", "/api/agents/b/sessions"]);
-    expect(titles(b)).toEqual(["Deploy notes"]);
+    expect(titles(b)).toEqual(["Main chat", "Deploy notes"]);
     expect(b.querySelector(".nav-toggle")?.getAttribute("aria-expanded")).toBe("true");
     expect(b.querySelector(".nav-toggle")?.getAttribute("aria-label")).toBe("Hide Ops's chats");
     // Expanding doesn't switch: the agent on screen stays.
     expect(currentAgent.value).toBe("a");
+  });
+
+  it("toggles an agent's chats from its name too, which opens no chat", async () => {
+    stubApi(pages);
+    showMenu();
+    await flush();
+    const name = () => groups()[1].querySelector<HTMLButtonElement>(".nav-agent-pick")!;
+    expect(name().getAttribute("aria-expanded")).toBe("false");
+    act(() => name().click());
+    await flush();
+    expect(titles(groups()[1])).toEqual(["Main chat", "Deploy notes"]);
+    expect(name().getAttribute("aria-expanded")).toBe("true");
+    expect(currentAgent.value).toBe("a");
+    act(() => name().click());
+    expect(titles(groups()[1])).toEqual([]);
+    // The current agent's too.
+    act(() => groups()[0].querySelector<HTMLButtonElement>(".nav-agent-pick")!.click());
+    expect(titles(groups()[0])).toEqual([]);
+    expect(visibleChat.value.get("a")).toBeUndefined();
   });
 
   it("switches agent and chat together when another agent's chat is tapped", async () => {
@@ -224,8 +244,8 @@ describe("the Chats section", () => {
     await flush();
     expect(currentAgent.value).toBe("b");
     expect(visibleChat.value.get("b")).toBe("s9");
-    // And to another agent's Bot Chat: its header.
-    act(() => groups()[0].querySelector<HTMLButtonElement>(".nav-agent-pick")!.click());
+    // And to another agent's Bot Chat: its Main chat row.
+    act(() => groups()[0].querySelector<HTMLButtonElement>(".nav-main")!.click());
     await flush();
     expect(currentAgent.value).toBe("a");
     expect(visibleChat.value.get("a")).toBeUndefined();
@@ -246,20 +266,57 @@ describe("the Chats section", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it("marks the visible chat: its agent's header for the Bot Chat, else its row \"✓ open\"", async () => {
+  it("marks the visible chat's row \"✓ open\", Main chat's too; never the agent's header", async () => {
     stubApi(pages);
     showMenu();
     await flush();
     const open = () => [...host.querySelectorAll(".nav-row")].filter((r) => r.querySelector(".nav-open")).map((r) => r.querySelector(".nav-title")?.textContent);
     const header = () => groups()[0].querySelector(".nav-agent")!;
-    expect(open()).toEqual([]);
-    expect(header().classList.contains("is-open")).toBe(true);
-    expect(header().querySelector(".nav-agent-pick")?.getAttribute("aria-current")).toBe("true");
+    const main = () => groups()[0].querySelector(".nav-main")!;
+    expect(open()).toEqual(["Main chat"]);
+    expect(main().getAttribute("aria-current")).toBe("true");
+    expect(header().classList.contains("is-open")).toBe(false);
+    expect(header().querySelector("[aria-current]")).toBeNull();
     act(() => switchChat("a", "s2"));
     await flush();
     expect(open()).toEqual(["Test conversation"]);
     expect(host.querySelector(".nav-open")?.textContent).toBe("✓ open");
-    expect(header().classList.contains("is-open")).toBe(false);
+    expect(main().getAttribute("aria-current")).toBeNull();
+  });
+
+  it("shows Main chat when the search matches it, as any title", async () => {
+    vi.useFakeTimers();
+    stubApi({ a: { "": { sessions: [summary({ id: "s1" })] } } });
+    showMenu();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    const search = async (q: string) => {
+      act(() => {
+        const input = host.querySelector<HTMLInputElement>(".nav-search")!;
+        input.value = q;
+        input.dispatchEvent(new Event("input"));
+      });
+      await act(async () => void (await vi.advanceTimersByTimeAsync(SEARCH_MS + 10)));
+    };
+    await search("MAIN");
+    expect(titles(groups()[0])[0]).toBe("Main chat");
+    await search("trip");
+    expect(titles(groups()[0])).not.toContain("Main chat");
+    vi.useRealTimers();
+  });
+
+  it("puts a dot on a collapsed agent's header when one of its chats is unread", async () => {
+    stubApi({ ...pages, b: { "": { sessions: [summary({ id: "home-b", home: true, title: "", lastActiveAt: new Date().toISOString() })] } } });
+    await loadViewed(Date.now() - 60 * 60_000);
+    showMenu();
+    await flush();
+    const dot = (g: Element) => g.querySelector(".nav-agent .nav-unread");
+    act(() => groups()[1].querySelector<HTMLButtonElement>(".nav-toggle")!.click());
+    await flush();
+    // Expanded, the dot is on the chat's row: Main chat here.
+    expect(dot(groups()[1])).toBeNull();
+    expect(groups()[1].querySelector(".nav-main .nav-unread")).not.toBeNull();
+    act(() => groups()[1].querySelector<HTMLButtonElement>(".nav-toggle")!.click());
+    expect(dot(groups()[1])).not.toBeNull();
   });
 
   it("keeps each agent's draft: typed for A stays A's, and B's composer starts from B's", async () => {

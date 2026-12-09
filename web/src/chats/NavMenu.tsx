@@ -3,12 +3,14 @@
 // default; the burger toggles it and this device remembers (menu.ts). On a
 // narrow one it's an overlay that closes on a tap outside, on Escape and
 // after picking a row. Its first section is Chats: every served agent, each
-// a group headed by its face and name. The header is the agent's Bot Chat:
-// tapping it opens it, its "+" starts a New chat with the agent (newChat.tsx),
-// and its chevron shows or hides the agent's other chats underneath
-// (ChatsSection.tsx). A swipe to the left closes the overlay too.
-// The current agent's group is open; the others show their header only,
-// until expanded. Search applies to the open groups.
+// a group headed by its face and name. Under the header, the agent's chats
+// as siblings: its Bot Chat ("Main chat") first, then the others
+// (ChatsSection.tsx). Tapping the header's name, or its chevron, shows or
+// hides them; its "+" starts a New chat with the agent (newChat.tsx). A
+// collapsed agent's header has a dot when one of its chats is unread. A
+// swipe to the left closes the overlay too. The current agent's group is
+// open; the others show their header only, until expanded. Search applies
+// to the open groups.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { BotFace } from "../chat/Header";
@@ -16,9 +18,9 @@ import { WIDE } from "./menu";
 import { lookOf } from "../chat/look";
 import type { Agent } from "../protocol";
 import { agents, currentAgent, currentChatKey, menuOpen } from "../store/chat";
-import { ChatsSection } from "./ChatsSection";
+import { anyUnread, ChatsSection } from "./ChatsSection";
 import { newChatFor, startNewChat, switchChat } from "./switch";
-import { isUnread, loadViewed, markViewed } from "./viewed";
+import { loadViewed, markViewed } from "./viewed";
 
 /** The search waits this long after the last keystroke. */
 export const SEARCH_MS = 250;
@@ -153,14 +155,13 @@ interface AgentGroupProps {
 
 function AgentGroup({ agent, expanded, visible, q, onToggle, onPick, onNew }: AgentGroupProps) {
   const look = lookOf(agent);
-  const open = visible === agent.id;
   return (
     <div class={`nav-group${expanded ? " is-expanded" : ""}`}>
-      <div class={`nav-agent${open ? " is-open" : ""}`}>
-        <button type="button" class="nav-agent-pick" aria-current={open || undefined} onClick={() => onPick(agent.id, "")}>
+      <div class="nav-agent">
+        <button type="button" class="nav-agent-pick" aria-expanded={expanded} onClick={onToggle}>
           <BotFace mood="idle" picture={look.avatar} shape={look.shape} color={look.color || undefined} />
           <span class="nav-agent-name">{look.title}</span>
-          {!open && isUnread(agent.id) && <span class="nav-unread" role="img" aria-label="Unread" />}
+          {!expanded && anyUnread(agent.id) && <span class="nav-unread" role="img" aria-label="Unread" />}
         </button>
         <button type="button" class="nav-new" aria-label={`New chat with ${look.title}`} onClick={onNew}>
           <span aria-hidden="true">+</span>

@@ -139,9 +139,6 @@
   align-items: center;
   border-radius: 12px;
 }
-.nav-agent.is-open {
-  background: color-mix(in srgb, var(--tint, var(--ink)) 13%, transparent);
-}
 .nav-agent-pick {
   flex: 1 1 auto;
   min-width: 0;

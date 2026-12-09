@@ -1,5 +1,8 @@
-// One agent's chats in the menu (NavMenu.tsx), under its header (the Bot Chat): a page
-// of the sessions list, more on scrolling to the end, searched by title.
+// One agent's chats in the menu (NavMenu.tsx), under its header, as
+// siblings: first its Bot Chat, as "Main chat" (Hermelien's word; the
+// session keeps its name), then a page of the other chats, more on
+// scrolling to the end, searched by title (Main chat shows when the search
+// matches its words, as a title would).
 // A row shows its title, a preview, where it started and when it was last
 // active, "● working" while a turn runs and a dot when unread. "⋯" offers
 // Archive (not for a running chat): the row goes at once (and the chat, if
@@ -56,6 +59,17 @@ export function ago(iso: string, now = Date.now()): string {
 interface List {
   rows: SessionSummary[];
   next?: string;
+  /** The Bot Chat's row, from a first page that listed it. */
+  home?: SessionSummary;
+}
+
+/** The Bot Chat's label in the menu and above the chat. */
+export const MAIN_CHAT = "Main chat";
+
+/** Whether any of the agent's chats known here is unread (a collapsed agent's dot). */
+export function anyUnread(agentId: string): boolean {
+  const l = lists.get(agentId);
+  return isUnread(agentId, timeOf(l?.home?.lastActiveAt)) || !!l?.rows.some((s) => isUnread(chatKey(agentId, s.id), timeOf(s.lastActiveAt)));
 }
 
 /** Each agent's last list of this run: shown at once on mounting again, and offline. */
@@ -113,10 +127,12 @@ export function ChatsSection({ agentId, q, visible, onPick }: ChatsSectionProps)
       const page = await listSessions(agentId, { q, cursor });
       remember(agentId, page.sessions);
       if (n !== seq.current) return;
-      const prev = cursor ? (lists.get(agentId)?.rows ?? []) : [];
+      const last = lists.get(agentId);
+      const prev = cursor ? (last?.rows ?? []) : [];
       const have = new Set(prev.map((r) => r.id));
       const rows = page.sessions.filter((s) => !s.home && !have.has(s.id));
-      keep({ rows: [...prev, ...rows], next: page.next ?? undefined });
+      const home = page.sessions.find((s) => s.home) ?? last?.home;
+      keep({ rows: [...prev, ...rows], next: page.next ?? undefined, home });
       setError("");
     } catch (e) {
       if (n === seq.current) setError(failure(e, "Couldn't load chats"));
@@ -197,13 +213,31 @@ export function ChatsSection({ agentId, q, visible, onPick }: ChatsSectionProps)
   };
 
   const rows = list?.rows ?? [];
+  const home = list?.home;
+  const withMain = MAIN_CHAT.toLowerCase().includes(q.toLowerCase());
+  const mainOpen = visible === agentId;
   return (
     <div class={`nav-chats${online ? "" : " is-offline"}`}>
       {!online && <p class="nav-note">Offline</p>}
       {error && online && <p class="nav-note is-error">{error}</p>}
-      {list === null && online && !error && <p class="nav-note">Loading…</p>}
-      {list !== null && rows.length === 0 && <p class="nav-note">{q ? "No chats match" : "No other chats"}</p>}
       <ul class="nav-rows">
+        {withMain && (
+          <li class="nav-item">
+            <button type="button" class={`nav-row nav-main${mainOpen ? " is-open" : ""}`} aria-current={mainOpen || undefined} onClick={() => onPick("")}>
+              <span class="nav-row-top">
+                <span class="nav-title">{MAIN_CHAT}</span>
+                {!mainOpen && isUnread(agentId, timeOf(home?.lastActiveAt)) && <span class="nav-unread" role="img" aria-label="Unread" />}
+                {mainOpen && <span class="nav-open">✓ open</span>}
+              </span>
+              {home && (
+                <span class="nav-row-sub">
+                  <span class="nav-preview">{home.preview}</span>
+                  <span class="nav-meta">{ago(home.lastActiveAt)}</span>
+                </span>
+              )}
+            </button>
+          </li>
+        )}
         {rows.map((s) => {
           const key = chatKey(agentId, s.id);
           const open = key === visible;
@@ -242,6 +276,8 @@ export function ChatsSection({ agentId, q, visible, onPick }: ChatsSectionProps)
         })}
         {next && <li ref={end} class="nav-end" aria-hidden="true" />}
       </ul>
+      {list === null && online && !error && <p class="nav-note">Loading…</p>}
+      {list !== null && rows.length === 0 && !(q && withMain) && <p class="nav-note">{q ? "No chats match" : "No other chats"}</p>}
       {archived && (
         <div class="nav-toast" role="status">
           <span>Archived</span> · <button type="button" onClick={() => void undo(archived)}>Undo</button>

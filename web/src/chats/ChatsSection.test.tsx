@@ -42,7 +42,9 @@ const flush = () =>
   });
 /** Advances the fake timers inside act. */
 const tick = async (ms: number) => void (await vi.advanceTimersByTimeAsync(ms));
-const rows = () => [...host.querySelectorAll(".nav-row")];
+/** The rows of the other chats (Main chat, the Bot Chat, comes first: its own tests). */
+const rows = () => [...host.querySelectorAll(".nav-row:not(.nav-main)")];
+const main = () => host.querySelector<HTMLButtonElement>(".nav-row.nav-main");
 const titles = () => rows().map((r) => r.querySelector(".nav-title")?.textContent);
 const button = (label: string) =>
   [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === label || b.getAttribute("aria-label") === label);
@@ -89,6 +91,33 @@ describe("ChatsSection rows", () => {
     await flush();
     act(() => (rows()[0] as HTMLButtonElement).click());
     expect(picked).toEqual(["s1"]);
+  });
+});
+
+describe("ChatsSection Main chat", () => {
+  it("comes first: the Bot Chat, with its preview and time, picked by \"\"", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    stubApi({ a: page(summary({ id: "home-a", home: true, title: "Bot Chat", preview: "Morning!", source: "gui", lastActiveAt: iso(4) }), summary({ id: "s1" })) });
+    const picked: string[] = [];
+    act(() => render(<ChatsSection agentId="a" q="" visible="a/s1" onPick={(sid) => picked.push(sid)} />, host));
+    await flush();
+    expect(main()?.querySelector(".nav-title")?.textContent).toBe("Main chat");
+    expect(main()?.querySelector(".nav-preview")?.textContent).toBe("Morning!");
+    expect(main()?.querySelector(".nav-meta")?.textContent).toBe("4m");
+    expect(main()?.getAttribute("aria-current")).toBeNull();
+    // Never archived: no ⋯.
+    expect(button("More for Main chat")).toBeUndefined();
+    act(() => main()!.click());
+    expect(picked).toEqual([""]);
+    expect(host.querySelector(".nav-note")).toBeNull();
+  });
+
+  it("shows before the list is in, and says so when there are no others", async () => {
+    stubApi({ a: page() });
+    show();
+    expect(main()).not.toBeNull();
+    await flush();
+    expect(host.querySelector(".nav-note")?.textContent).toBe("No other chats");
   });
 });
 
