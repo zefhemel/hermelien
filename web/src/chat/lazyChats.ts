@@ -10,11 +10,12 @@ export const [chatsModule, loadChats] = lazy(() => import("../chats/chats"));
 
 /**
  * The window's keydown (main.tsx): ⌘⇧O (Ctrl+Shift+O off a Mac) starts a
- * New chat with the agent on screen, the chunk loaded first if need be. Not
- * while an IME composes.
+ * New chat with the agent on screen, the chunk loaded first if need be; O by
+ * its place too, for layouts without one. Not while an IME composes. The
+ * chunk's newChat ignores it on the login form and under a sheet.
  */
 export function newChatKey(e: KeyboardEvent): void {
-  if (e.shiftKey && /^o$/i.test(e.key) && !e.isComposing && (/Mac|iP/.test(navigator.platform) ? e.metaKey : e.ctrlKey)) {
+  if (e.shiftKey && (e.code == "KeyO" || /^o$/i.test(e.key)) && !e.isComposing && (/Mac|iP/.test(navigator.platform) ? e.metaKey : e.ctrlKey)) {
     e.preventDefault();
     void loadChats().then(() => chatsModule.peek()?.newChat());
   }

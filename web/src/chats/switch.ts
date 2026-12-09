@@ -22,6 +22,7 @@
 // newChatFor names the agent. Any switch leaves it.
 
 import { effect, signal } from "@preact/signals";
+import { needsLogin } from "../api";
 import { drafts } from "../chat/drafts";
 import { chatKey } from "../model";
 import type { ChatClosedReason } from "../protocol";
@@ -43,8 +44,10 @@ export function startNewChat(agentId: string): void {
   show(agentId, "", true);
 }
 
-/** A New chat with the agent on screen (the shortcut, chat/lazyChats.ts). */
-export const newChat = () => startNewChat(currentAgent.peek());
+/** A New chat with the agent on screen (the shortcut, chat/lazyChats.ts): not on the login form, nor under a sheet. */
+export function newChat(): void {
+  if (!needsLogin.peek() && !document.querySelector(".sheet-backdrop")) startNewChat(currentAgent.peek());
+}
 
 /** Shows the chat: sessionId "" is the agent's Bot Chat. */
 export function switchChat(agentId: string, sessionId: string): void {

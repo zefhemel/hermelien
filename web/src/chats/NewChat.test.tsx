@@ -12,6 +12,7 @@ import { drafts } from "../chat/drafts";
 import { chatsModule, newChatKey } from "../chat/lazyChats";
 import type { SessionPage } from "../protocol";
 import { chatsFrame, connection, currentAgent, currentChatKey, menuOpen, replaceAgents, resetChat, visibleChat } from "../store/chat";
+import { needsLogin } from "../api";
 import { deleteDB, type DB } from "../store/db";
 import { ChatComposer } from "./ChatBanner";
 import { resetLists } from "./ChatsSection";
@@ -190,6 +191,34 @@ describe("the shortcut", () => {
     expect(press({ key: "O", ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(false);
     await flush();
     expect(newChatFor.value).toBeNull();
+  });
+
+  it("is the key in O's place on any layout", async () => {
+    loaded();
+    platform("Linux x86_64");
+    show();
+    expect(press({ key: "щ", code: "KeyO", ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(true);
+    await flush();
+    expectNewChat("Hermie");
+  });
+
+  it("does nothing on the login form or with a sheet open", async () => {
+    loaded();
+    platform("Linux x86_64");
+    show();
+    needsLogin.value = true;
+    press({ key: "O", code: "KeyO", ctrlKey: true, shiftKey: true });
+    await flush();
+    expect(newChatFor.value).toBeNull();
+    needsLogin.value = false;
+    const sheet = document.createElement("div");
+    sheet.className = "sheet-backdrop";
+    document.body.append(sheet);
+    press({ key: "O", code: "KeyO", ctrlKey: true, shiftKey: true });
+    await flush();
+    sheet.remove();
+    expect(newChatFor.value).toBeNull();
+    expect(bannerTitle()).toBeUndefined();
   });
 
   it("works from another chat, with the menu closed, on a narrow screen", async () => {
