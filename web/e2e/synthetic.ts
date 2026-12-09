@@ -18,6 +18,8 @@ export interface Row {
   row_id: number | string;
   row_kind?: string;
   display_kind?: string | null;
+  /** A user row's submission_id (its sender's clientId when Hermelien sent it). */
+  display_metadata?: { submission_id: string };
 }
 
 export interface ScriptOptions {
@@ -196,16 +198,33 @@ function conflict(revision: number): object {
   };
 }
 
+/** The Bot Chat's transcript (chats.spec.ts). */
+const botRows = (now: number): Row[] => [
+  { role: "user", text: BOT_ROWS.user, timestamp: now - 600, row_id: 1 },
+  { role: "assistant", text: BOT_ROWS.reply, timestamp: now - 590, row_id: 2 },
+];
+
+/** Trip notes' transcript before its turn. */
+const tripRows = (now: number): Row[] => [
+  { role: "user", text: TRIP_ROWS.user, timestamp: now - 400, row_id: 11 },
+  { role: "assistant", text: TRIP_ROWS.reply, timestamp: now - 390, row_id: 12 },
+];
+
+/** Trip notes' turn (the turn flow) as its transcript stores it, sent with submission id sub. */
+const tripTurnRows = (now: number, sub: string): Row[] => [
+  { role: "user", text: "Pack my bag for Lisbon", timestamp: now - 30, row_id: 13, display_metadata: { submission_id: sub } },
+  { role: "assistant", text: TRIP_TURN.first, timestamp: now - 25, row_id: 14 },
+  { role: "tool", text: null, timestamp: now - 24, row_id: 15 },
+  { role: "assistant", text: TRIP_TURN.last, timestamp: now - 20, row_id: 16 },
+];
+
 export function chatsScript(flow: ChatsFlow): string {
   const now = Math.floor(Date.now() / 1000);
   const r = recorder();
   const trip = (type: string, payload: unknown, admission?: string) => r.event(TRIP.id, TRIP_EPOCH, type, payload, admission);
   botChatSetup(
     r,
-    [
-      { role: "user", text: BOT_ROWS.user, timestamp: now - 600, row_id: 1 },
-      { role: "assistant", text: BOT_ROWS.reply, timestamp: now - 590, row_id: 2 },
-    ],
+    botRows(now),
     [{ id: TRIP.id, session_id: TRIP.id, resolved_id: TRIP.id, title: TRIP.title, source: "desktop" }],
   );
 
@@ -260,6 +279,23 @@ export function chatsScript(flow: ChatsFlow): string {
       home("message.start", {});
       home("message.delta", { offset: 0, segment: 0, text: BOT_AFTER });
       home("message.complete", { admission_id: "adm-b1", text: BOT_AFTER, content: BOT_AFTER, outcome: "completed", status: "complete" });
+      // That turn was not announced, so the server reads the Bot Chat's
+      // transcript for a report (server/reports.go): the next read, as it
+      // was. The two after it (back in Trip notes; or a second device
+      // opening it, whose view reconciles the chat first) have Trip notes'
+      // turn, its reply split around the tool call as Hermes stores it; the
+      // fake gateway maps sub to the caller's submission id. Earlier and
+      // later reads get chatsAnswers' transcript: the cursors recorded here
+      // keep these answers out of the fake's fallbacks (they match in order
+      // only).
+      r.call("session.transcript", { rows: botRows(now), next_cursor: "" }, { session_id: SESSION, cursor: "reports" });
+      for (let i = 0; i < 2; i++) {
+        r.call(
+          "session.transcript",
+          { next_cursor: null, rows: [...tripRows(now), ...tripTurnRows(now, sub)] },
+          { session_id: TRIP.id, cursor: "after-turn" },
+        );
+      }
       break;
     }
     case "wake": {
@@ -321,10 +357,7 @@ export function chatsAnswers(): string {
     "session.transcript",
     {
       next_cursor: null,
-      rows: [
-        { role: "user", text: TRIP_ROWS.user, timestamp: now - 400, row_id: 11 },
-        { role: "assistant", text: TRIP_ROWS.reply, timestamp: now - 390, row_id: 12 },
-      ],
+      rows: tripRows(now),
     },
     { session_id: TRIP.id },
   );

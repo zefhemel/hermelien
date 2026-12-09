@@ -185,13 +185,17 @@ describe("switching chats", () => {
   it("shows that chat: its cached messages, then its newest page de-duped against live ones, and its banner", async () => {
     upsert(msg("home1", 1));
     await applyEvents(db, [{ seq: 1, agentId: "a", type: "message.upserted", data: msg("c1", 2, { sessionId: "s2" }) } as never], 1);
-    history["a/s2"] = [msg("h0", 0, { sessionId: "s2" }), msg("c1", 2, { sessionId: "s2" }), msg("h3", 3, { sessionId: "s2" })];
+    // As the server serves it: the transcript's copy of the journaled reply
+    // c1 (another id, "r:…") is left out of the page (internal/server/history.go,
+    // historyPage); a row the cache already has under its own id merges once.
+    history["a/s2"] = [msg("h0", 0, { sessionId: "s2" }), msg("h3", 3, { sessionId: "s2" })];
     show();
     expect(ids()).toEqual(["home1"]);
     expect(bannerEl()).toBeNull();
     await go("a", "s2");
     expect(visibleChat.value.get("a")).toBe("s2");
     expect(ids()).toEqual(["h0", "c1", "h3"]);
+    expect([...host.querySelectorAll(".list [data-id]")].filter((r) => r.textContent?.includes("c1"))).toHaveLength(1);
     expect(calls.filter((c) => c.path === "/api/history").map((c) => c.params.get("sessionId"))).toContain("s2");
     // A live event of the chat takes over from there.
     act(() => upsert(msg("live", 4, { sessionId: "s2" })));

@@ -28,6 +28,22 @@ const botChatShown = async (page: Page) => {
 const afterTurn = (page: Page) => page.locator(".bubble-agent", { hasText: BOT_AFTER });
 const tripText = [TRIP_ROWS.user, TRIP_ROWS.reply, TRIP_TURN.first, TRIP_TURN.last, "Pack my bag"];
 
+/** Trip notes' newest history page, as the switch to it fetches it. */
+const tripHistory = (page: Page) =>
+  page.waitForResponse((r) => {
+    const u = new URL(r.url());
+    return u.pathname === "/api/history" && u.searchParams.get("sessionId") === TRIP.id && !u.searchParams.get("before");
+  });
+/** Trip notes' turn shows each of its messages once (its live copies; the transcript's are left out). */
+async function expectTurnOnce(page: Page): Promise<void> {
+  await expect(page.locator(".bubble-agent", { hasText: TRIP_TURN.last })).toBeVisible();
+  // The page's rows are merged after the response: let the list render them.
+  await page.waitForTimeout(300);
+  await expect(page.locator(".bubble-user", { hasText: "Pack my bag for Lisbon" })).toHaveCount(1);
+  await expect(page.locator(".bubble-agent", { hasText: TRIP_TURN.first })).toHaveCount(1);
+  await expect(page.locator(".bubble-agent", { hasText: TRIP_TURN.last })).toHaveCount(1);
+}
+
 /** Shows the menu: a sidebar by default on a wide screen (≥ 900 px), else behind the header's burger. */
 async function showMenu(page: Page): Promise<void> {
   if (page.viewportSize()!.width < 900) await page.locator("header").getByRole("button", { name: "Menu" }).click();
@@ -81,6 +97,12 @@ test.describe("a turn in another chat", () => {
     await expect(afterTurn(page)).toBeVisible({ timeout: 15_000 });
     await expect(approvalCard(page)).toHaveCount(0);
     expect(await bubbles(page).allTextContents()).toEqual([...before, `${BOT_AFTER}\n`]);
+
+    // Back in Trip notes, whose newest transcript page now holds the turn: each message once.
+    const page1 = tripHistory(page);
+    await openTrip(page);
+    await page1;
+    await expectTurnOnce(page);
   });
 
   test("a second device stays on the Bot Chat and never shows the other chat", async ({ page, browser, server }) => {
@@ -110,9 +132,11 @@ test.describe("a turn in another chat", () => {
       for (const text of tripText) await expect(second.locator("main.list", { hasText: text })).toHaveCount(0);
       await expect(second.locator(".prompt-card")).toHaveCount(0);
 
-      // It had the other chat's turn all along (the gateway's transcript doesn't): there once it switches.
+      // It had the other chat's turn all along, and the transcript has it too: there once, once it switches.
+      const page1 = tripHistory(second);
       await openTrip(second);
-      await expect(second.locator(".bubble-agent", { hasText: TRIP_TURN.last })).toBeVisible();
+      await page1;
+      await expectTurnOnce(second);
     } finally {
       await other.close();
     }

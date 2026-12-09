@@ -105,6 +105,9 @@ type turnMark struct {
 	sentUser bool
 	// reply: an agent message that answers a turn (isReply).
 	reply bool
+	// agentChat: an agent chat message (no Kind), streaming too: a turn
+	// that has one has its reply in the journal (see journaledReplies).
+	agentChat bool
 }
 
 // recentUser is a user message past waiting, as last journaled.
@@ -229,6 +232,7 @@ func (x *msgIndex) markTurn(m protocol.Message) {
 		createdAt: m.CreatedAt,
 		sentUser:  m.Role == protocol.RoleUser && (m.State == protocol.StateComplete || m.State == protocol.StateFailed),
 		reply:     m.Role != protocol.RoleUser && isReply(m),
+		agentChat: m.Role == protocol.RoleAgent && m.Kind == "",
 	}
 	if len(marks) <= turnMemory {
 		return
@@ -373,12 +377,76 @@ func (x *msgIndex) hasMessagesFor(chat string) bool {
 func (x *msgIndex) knownReply(chat, text string) bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	return x.knownReplyLocked(chat, text)
+}
+
+func (x *msgIndex) knownReplyLocked(chat, text string) bool {
 	texts := x.agentTexts[chat]
 	if texts == nil {
 		return false
 	}
 	_, ok := texts.Get(textHash(text))
 	return ok
+}
+
+// journaledReplies marks the transcript rows (of one chat, oldest first)
+// that copy agent replies the journal has under other ids (admission ids):
+// the agent chat rows of a turn whose user message is journaled and has a
+// journaled agent chat message (finished or streaming) before the chat's
+// next sent user message (the transcript splits a reply around its tool
+// calls, the journal does not), and agent chat rows with the text of a
+// known reply of that chat. A row journaled under its own id is no copy.
+func (x *msgIndex) journaledReplies(rows []protocol.Message) []bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	out := make([]bool, len(rows))
+	known := false // the current turn's reply is journaled
+	for i, m := range rows {
+		chat := chatOf(m)
+		if m.Role == protocol.RoleUser {
+			at, ok := x.userTimeLocked(m)
+			known = ok && x.repliedLocked(chat, at)
+			continue
+		}
+		if m.Role != protocol.RoleAgent || m.Kind != "" || x.hasMessageLocked(m.ID) {
+			continue
+		}
+		out[i] = known || x.knownReplyLocked(chat, m.Text)
+	}
+	return out
+}
+
+// userTimeLocked is the journaled CreatedAt of transcript user row m: under
+// the id its clientId was journaled as, else its own. Callers hold mu.
+func (x *msgIndex) userTimeLocked(m protocol.Message) (time.Time, bool) {
+	if m.ClientID != "" {
+		if id := x.journaledAsLocked(m.ClientID); id != "" {
+			if t, ok := x.msgTimes[id]; ok {
+				return t, true
+			}
+		}
+	}
+	t, ok := x.msgTimes[m.ID]
+	return t, ok
+}
+
+// repliedLocked reports whether an agent chat message of chat is among its
+// turn marks at or after from and before the chat's next sent user message
+// after from. Callers hold mu.
+func (x *msgIndex) repliedLocked(chat string, from time.Time) bool {
+	marks := x.turnMarks[chat]
+	var next time.Time
+	for _, mk := range marks {
+		if mk.sentUser && mk.createdAt.After(from) && (next.IsZero() || mk.createdAt.Before(next)) {
+			next = mk.createdAt
+		}
+	}
+	for _, mk := range marks {
+		if mk.agentChat && !mk.createdAt.Before(from) && (next.IsZero() || mk.createdAt.Before(next)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (x *msgIndex) messageTime(id string) (time.Time, bool) {

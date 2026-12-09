@@ -31,6 +31,25 @@ func (s *Server) filterHistory(msgs []protocol.Message) []protocol.Message {
 	return out
 }
 
+// historyPage is one chat's transcript rows (oldest first) as a history
+// page: filterHistory, and in a chat other than the Bot Chat also without
+// the copies of replies journaled live (journaledReplies). The client fills
+// such a chat with its newest page, which overlaps the chat's journaled
+// messages; the Bot Chat pages back only from its oldest loaded message.
+func (s *Server) historyPage(msgs []protocol.Message) []protocol.Message {
+	if len(msgs) > 0 && msgs[0].SessionID != "" {
+		replies := s.idx.journaledReplies(msgs)
+		kept := msgs[:0]
+		for i, m := range msgs {
+			if !replies[i] {
+				kept = append(kept, m)
+			}
+		}
+		msgs = kept
+	}
+	return s.filterHistory(msgs)
+}
+
 // serveHistory answers GET /api/history?agentId=&sessionId=&before=&limit=
 // with the messages of the chat (sessionId omitted: the Bot Chat; open or
 // not) older than before (a message id), oldest first, read from Hermes.
@@ -81,7 +100,7 @@ func (s *Server) history(ctx context.Context, a *agent, sid, before string, limi
 	if err != nil {
 		return nil, err
 	}
-	return s.filterHistory(translate.FromChatHistory(a.id, sid, raw)), nil
+	return s.historyPage(translate.FromChatHistory(a.id, sid, raw)), nil
 }
 
 // historyBefore returns up to limit messages of chat sid created before t,
@@ -98,7 +117,7 @@ func (s *Server) historyBefore(ctx context.Context, a *agent, sid string, t time
 			break
 		}
 		var page []protocol.Message
-		for _, m := range s.filterHistory(translate.FromChatHistory(a.id, sid, raw)) {
+		for _, m := range s.historyPage(translate.FromChatHistory(a.id, sid, raw)) {
 			if m.CreatedAt.Before(t) {
 				page = append(page, m)
 			}

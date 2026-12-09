@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -299,5 +300,57 @@ func TestMachineRowAt(t *testing.T) {
 	r2.ID, r2.CreatedAt = "r:15", t0.Add(time.Minute)
 	if at, ok := idx.machineRowAt(r2); ok {
 		t.Errorf("transcript copy matched transcript copy at %v", at)
+	}
+}
+
+// Returning to a chat fetches its newest transcript page, which holds the
+// chat's replies the journal has under admission ids: those copies are
+// dropped (a turn the journal answers, or a known reply text), in that chat
+// only. Other rows stay.
+func TestHistoryDropsTranscriptCopiesOfJournaledReplies(t *testing.T) {
+	idx := newMsgIndex()
+	base := time.Now().UTC()
+	sent := userMsg("c1", protocol.StateComplete, base)
+	sent.SessionID = "s1"
+	idx.claimSend("c1", sent.ID, base)
+	idx.index(sent)
+	idx.finishSend("c1", sendDone)
+	idx.index(protocol.Message{ID: translate.MessageIDForAdmission("a1"), AgentID: "default", SessionID: "s1",
+		Role: protocol.RoleAgent, Text: "Packed the bags.", State: protocol.StateComplete, CreatedAt: base.Add(time.Second)})
+	running := userMsg("c2", protocol.StateComplete, base.Add(time.Minute))
+	running.SessionID = "s1"
+	idx.claimSend("c2", running.ID, running.CreatedAt)
+	idx.index(running)
+	idx.finishSend("c2", sendDone)
+	idx.index(protocol.Message{ID: translate.MessageIDForAdmission("a2"), AgentID: "default", SessionID: "s1",
+		Role: protocol.RoleAgent, Text: "Looking", State: protocol.StateStreaming, CreatedAt: base.Add(61 * time.Second)})
+
+	row := func(id string, role protocol.Role, cid, text string, at time.Time) protocol.Message {
+		return protocol.Message{ID: id, AgentID: "default", SessionID: "s1", Role: role, ClientID: cid,
+			Text: text, State: protocol.StateComplete, CreatedAt: at}
+	}
+	page := []protocol.Message{
+		row("r:1", protocol.RoleUser, "", "older prompt", base.Add(-time.Hour)),
+		row("r:2", protocol.RoleAgent, "", "Older answer.", base.Add(-time.Hour+time.Second)),
+		row("r:3", protocol.RoleUser, "c1", "text of c1", base),
+		row("r:4", protocol.RoleAgent, "", "Checking the list.", base.Add(2*time.Second)),
+		row("r:5", protocol.RoleAgent, "", "Packed the bags.", base.Add(3*time.Second)),
+		row("r:6", protocol.RoleUser, "c2", "text of c2", base.Add(time.Minute)),
+		row("r:7", protocol.RoleAgent, "", "Looking at flights.", base.Add(62*time.Second)),
+	}
+	s := &Server{idx: idx}
+	var ids []string
+	for _, m := range s.historyPage(page) {
+		ids = append(ids, m.ID)
+	}
+	if got := strings.Join(ids, ","); got != "r:1,r:2" {
+		t.Errorf("kept %s, want r:1,r:2", got)
+	}
+
+	// The same reply text in another chat is that chat's own.
+	other := row("r:9", protocol.RoleAgent, "", "Packed the bags.", base)
+	other.SessionID = "s2"
+	if got := s.historyPage([]protocol.Message{other}); len(got) != 1 {
+		t.Errorf("another chat's row with a known text dropped")
 	}
 }
