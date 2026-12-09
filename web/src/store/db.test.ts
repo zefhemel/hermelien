@@ -6,6 +6,7 @@ import {
   ackOutbox,
   applyEvents,
   applySnapshot,
+  cache,
   failOutbox,
   getCursor,
   getMeta,
@@ -214,6 +215,44 @@ describe("db", () => {
       expect(await again.getAll("outbox")).toHaveLength(1);
       again.close();
     } finally {
+      indexedDB.deleteDatabase(name);
+    }
+  });
+
+  it("doesn't wait on a tab of an older build holding the cache open: the open fails and the app runs without it", async () => {
+    const name = `${dbName}-held`;
+    await v3Cache(name);
+    // An older build never closes on versionchange.
+    const old = await idbOpen(name, 3);
+    try {
+      await expect(openDB(name)).rejects.toBeTruthy();
+      expect(cache).toBe(db);
+      // Once the old tab goes, the late open upgrades the cache and closes:
+      // it blocks no one, and is not the shared cache.
+      old.close();
+      let blocked = false;
+      const later = await idbOpen(name, 5, { blocked: () => (blocked = true) });
+      expect(blocked).toBe(false);
+      expect([...later.objectStoreNames]).toContain("prompts");
+      expect(cache).toBe(db);
+      later.close();
+    } finally {
+      old.close();
+      indexedDB.deleteDatabase(name);
+    }
+  });
+
+  it("closes its connection when a newer build opens the cache, so that open isn't blocked", async () => {
+    const name = `${dbName}-newer`;
+    const mine = await openDB(name);
+    expect(cache).toBe(mine);
+    let blocked = false;
+    const newer = await idbOpen(name, 5, { blocked: () => (blocked = true) });
+    try {
+      expect(blocked).toBe(false);
+      expect(cache).toBeNull();
+    } finally {
+      newer.close();
       indexedDB.deleteDatabase(name);
     }
   });

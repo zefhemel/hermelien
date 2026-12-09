@@ -15,7 +15,7 @@ const doneOf = new WeakMap<IDBTransaction, Promise<void>>();
 const requestOf = new WeakMap<IDBCursor, IDBRequest>();
 
 function promised<T>(r: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
+  return new Promise<any>((resolve, reject) => {
     r.onsuccess = () => {
       if (r.result instanceof IDBCursor) requestOf.set(r.result, r);
       resolve(wrap(r.result) as T);
@@ -70,7 +70,12 @@ function wrap(v: any): any {
     : v;
 }
 
-/** Opens (and if needed upgrades) a database, as idb's openDB. */
+/**
+ * Opens (and if needed upgrades) a database, as idb's openDB. Unlike idb's,
+ * it never waits on a connection that blocks it (another tab, of a build
+ * that doesn't close on versionchange): it rejects at once, and the open,
+ * should it complete later, closes.
+ */
 export function openDB<S extends DBSchema>(
   name: string,
   version: number,
@@ -80,6 +85,13 @@ export function openDB<S extends DBSchema>(
   if (upgrade) {
     r.onupgradeneeded = (e) => upgrade(wrap(r.result), e.oldVersion, e.newVersion, wrap(r.transaction), e);
   }
-  return promised(r) as Promise<any>;
+  const opened = promised(r);
+  return new Promise<any>((resolve, reject) => {
+    opened.then(resolve, reject);
+    r.onblocked = (e) => {
+      r.onsuccess = () => r.result.close();
+      reject(e);
+    };
+  });
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */

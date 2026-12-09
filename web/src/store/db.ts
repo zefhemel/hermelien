@@ -73,13 +73,21 @@ let upgradeFailed = false;
  */
 export async function openDB(name: string = DB_NAME): Promise<DB> {
   upgradeFailed = false;
+  let db: DB;
   try {
-    return (cache = await openCache(name));
+    db = await openCache(name);
   } catch (err) {
     if (!upgradeFailed) throw err;
     await deleteDB(name);
-    return (cache = await openCache(name));
+    db = await openCache(name);
   }
+  // A newer build (another tab) or a delete wants the database: close, so
+  // that open isn't blocked (idb.ts), and run on without a cache.
+  db.addEventListener("versionchange", () => {
+    db.close();
+    cache = null;
+  });
+  return (cache = db);
 }
 
 /**
@@ -266,26 +274,21 @@ export async function applyEvents(db: DB, events: Event[], cursor: number): Prom
 export async function applySnapshot(db: DB, s: Snapshot): Promise<void> {
   const tx = db.transaction(["messages", "agents", "prompts", "tasks", "outbox", "meta"], "readwrite");
   const pending = new Set(await tx.objectStore("outbox").getAllKeys());
-  const messages = tx.objectStore("messages");
-  let cur = await messages.openCursor();
-  while (cur) {
-    if (!pending.has(cur.value.id)) await cur.delete();
-    cur = await cur.continue();
-  }
+  // Deletes the rows of a store that match.
+  const drop = async <T>(name: "messages" | "prompts" | "tasks", match: (row: T) => boolean) => {
+    for (let c = await tx.objectStore(name).openCursor(); c; c = await c.continue()) {
+      if (match(c.value as T)) await c.delete();
+    }
+  };
+  await drop<StoredMessage>("messages", (m) => !pending.has(m.id));
   const agents = tx.objectStore("agents");
   await agents.clear();
   for (const a of s.agents) await agents.put(a);
   for (const m of s.messages) await putServerMessage(tx as RWTx<StoreName[]>, m);
-  const prompts = tx.objectStore("prompts");
-  for (let pc = await prompts.openCursor(); pc; pc = await pc.continue()) {
-    if (pc.value.state === "open") await pc.delete();
-  }
-  for (const p of s.prompts) await prompts.put(withChat(p));
-  const tasks = tx.objectStore("tasks");
-  for (let tc = await tasks.openCursor(); tc; tc = await tc.continue()) {
-    if (isLiveTask(tc.value)) await tc.delete();
-  }
-  for (const t of s.tasks) await tasks.put(withChat(t));
+  await drop<Prompt>("prompts", (p) => p.state === "open");
+  for (const p of s.prompts) await tx.objectStore("prompts").put(withChat(p));
+  await drop("tasks", isLiveTask);
+  for (const t of s.tasks) await tx.objectStore("tasks").put(withChat(t));
   await tx.objectStore("meta").put({ k: "cursor", v: s.cursor });
   await tx.done;
 }
