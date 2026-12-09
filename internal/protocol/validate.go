@@ -31,6 +31,7 @@ var (
 	_ ClientFrame = QueueActionFrame{}
 	_ ClientFrame = PingFrame{}
 	_ ClientFrame = VisibilityFrame{}
+	_ ClientFrame = ViewFrame{}
 )
 
 // InvalidFrameError is the error of a client frame that decoded but broke
@@ -69,6 +70,14 @@ func (f PingFrame) Validate() error { return nil }
 
 // Validate: a visibility frame's one field is a bool.
 func (f VisibilityFrame) Validate() error { return nil }
+
+// Validate: a view names its agent (an unknown one is the server's to refuse).
+func (f ViewFrame) Validate() error {
+	if f.AgentID == "" {
+		return errors.New("agentId missing")
+	}
+	return nil
+}
 
 // Validate checks the clientId and that the text is not blank, at most
 // MaxSendBytes and UTF-8. (An unknown agentId is the server's to refuse.)

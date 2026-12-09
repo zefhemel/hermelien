@@ -316,3 +316,128 @@ func TestDecodeVisibilityFrame(t *testing.T) {
 		t.Fatalf("decoded %#v, want Visible false", f)
 	}
 }
+
+func TestChatKey(t *testing.T) {
+	if got := protocol.ChatKey("a", ""); got != "a" {
+		t.Errorf("ChatKey(a, \"\") = %q", got)
+	}
+	if got := protocol.ChatKey("a", "s"); got != "a/s" {
+		t.Errorf("ChatKey(a, s) = %q", got)
+	}
+}
+
+func TestChatFramesRoundTrip(t *testing.T) {
+	client := []string{
+		`{"t":"hello","cursor":3,"features":["chats"]}`,
+		`{"t":"view","agentId":"default","sessionId":"s-1"}`,
+		`{"t":"view","agentId":"default"}`,
+		`{"t":"send","clientId":"c1","agentId":"default","sessionId":"s-1","text":"hi"}`,
+		`{"t":"answer","clientId":"c2","promptId":"p","agentId":"default","sessionId":"s-1","choice":"once"}`,
+		`{"t":"task","clientId":"c3","taskId":"t","agentId":"default","sessionId":"s-1","action":"stop"}`,
+		`{"t":"queueAction","clientId":"c4","agentId":"default","sessionId":"s-1","messageId":"u:c","action":"cancel"}`,
+	}
+	for _, raw := range client {
+		f, err := protocol.DecodeClientFrame([]byte(raw))
+		if err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		b, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jsonEqual(t, []byte(raw), b)
+	}
+	server := []string{
+		`{"t":"sessionsChanged","agentId":"default"}`,
+		`{"t":"chatClosed","agentId":"default","sessionId":"s-1","reason":"limit"}`,
+		`{"t":"chatClosed","agentId":"default","sessionId":"s-1","reason":"archived"}`,
+		`{"t":"chatClosed","agentId":"default","sessionId":"s-1","reason":"unreachable"}`,
+		`{"t":"live","agentId":"default","sessionId":"s-1","messageId":"a:1","offset":0,"delta":"x"}`,
+	}
+	for _, raw := range server {
+		f, err := protocol.DecodeServerFrame([]byte(raw))
+		if err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		b, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jsonEqual(t, []byte(raw), b)
+	}
+}
+
+func TestSessionIDIsOmittedWhenEmpty(t *testing.T) {
+	for _, v := range []any{
+		protocol.Message{}, protocol.Prompt{}, protocol.Task{}, protocol.Status{},
+		protocol.SendFrame{}, protocol.AnswerFrame{}, protocol.TaskActionFrame{}, protocol.QueueActionFrame{},
+		protocol.ViewFrame{}, protocol.LiveFrame{},
+	} {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "sessionId") {
+			t.Errorf("%T marshals a sessionId: %s", v, b)
+		}
+	}
+	b, _ := json.Marshal(protocol.Message{SessionID: "s"})
+	if !strings.Contains(string(b), `"sessionId":"s"`) {
+		t.Errorf("Message with SessionID: %s", b)
+	}
+	ev := protocol.AgentStatus("a", "x")
+	v, _ := ev.Decode()
+	if v != (protocol.Status{Status: "x"}) {
+		t.Errorf("AgentStatus decodes to %#v", v)
+	}
+}
+
+func TestSessionPageRoundTrip(t *testing.T) {
+	next := "cur"
+	in := protocol.SessionPage{
+		Sessions: []protocol.SessionSummary{{
+			ID: "s-1", Title: "Trip", Preview: "hello", Source: "desktop",
+			LastActiveAt: time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC), Messages: 4,
+			Running: true, Open: true,
+		}},
+		Next: &next,
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out protocol.SessionPage
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(in, out) {
+		t.Errorf("round trip: %#v != %#v", in, out)
+	}
+	if !strings.Contains(string(b), `"lastActiveAt":"2026-12-09T10:00:00Z"`) {
+		t.Errorf("lastActiveAt not RFC 3339: %s", b)
+	}
+}
+
+func TestSessionAwareFixtures(t *testing.T) {
+	var view, closed, changed, sess bool
+	f := loadFixtures(t)
+	for _, raw := range f.Client {
+		fr, _ := protocol.DecodeClientFrame(raw)
+		if v, ok := fr.(protocol.ViewFrame); ok {
+			view = true
+			sess = sess || v.SessionID != ""
+		}
+	}
+	for _, raw := range f.Server {
+		fr, _ := protocol.DecodeServerFrame(raw)
+		switch fr.(type) {
+		case protocol.ChatClosedFrame:
+			closed = true
+		case protocol.SessionsChangedFrame:
+			changed = true
+		}
+	}
+	if !view || !closed || !changed || !sess {
+		t.Errorf("fixtures lack view %v, chatClosed %v, sessionsChanged %v, a sessionId %v", view, closed, changed, sess)
+	}
+}

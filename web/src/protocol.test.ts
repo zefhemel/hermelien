@@ -15,6 +15,7 @@ import {
   type QuestionAnswer,
   type ServerFrame,
   type Snapshot,
+  type Status,
   type Step,
   type Task,
 } from "./protocol";
@@ -34,15 +35,21 @@ type Exact<T, K extends readonly PropertyKey[]> = [Exclude<keyof T, K[number]>] 
 const keys = <T,>() => <const K extends readonly (keyof T)[]>(k: K & Exact<T, K>) => k;
 type Fields<T> = { [P in keyof T]: unknown };
 const OPTIONAL: Record<string, readonly string[]> = {
-  message: ["clientId", "activity", "canSteer", "kind", "title", "taskId"],
+  message: ["sessionId", "clientId", "activity", "canSteer", "kind", "title", "taskId"],
   step: ["detail", "durationMs"],
   error: ["clientId"],
-  prompt: ["expiresAt", "choices", "questions"],
+  prompt: ["sessionId", "expiresAt", "choices", "questions"],
   question: ["choices"],
-  task: ["steps", "endedAt"],
-  answer: ["choice", "answers"],
+  task: ["sessionId", "steps", "endedAt"],
+  answer: ["sessionId", "choice", "answers"],
   questionAnswer: ["choices", "other", "skipped"],
-  "task-action": ["text"],
+  "task-action": ["sessionId", "text"],
+  hello: ["features"],
+  send: ["sessionId"],
+  queueAction: ["sessionId"],
+  view: ["sessionId"],
+  live: ["sessionId"],
+  status: ["sessionId"],
   ack: ["result"],
 };
 const FIELDS: Record<string, readonly string[]> = {
@@ -50,6 +57,7 @@ const FIELDS: Record<string, readonly string[]> = {
   message: keys<Message>()([
     "id",
     "agentId",
+    "sessionId",
     "clientId",
     "role",
     "text",
@@ -63,15 +71,16 @@ const FIELDS: Record<string, readonly string[]> = {
   ]),
   step: keys<Step>()(["id", "tool", "detail", "state", "durationMs"]),
   event: keys<Fields<Event>>()(["seq", "type", "agentId", "data"]),
-  hello: keys<Extract<ClientFrame, { t: "hello" }>>()(["t", "cursor"]),
-  send: keys<Extract<ClientFrame, { t: "send" }>>()(["t", "clientId", "agentId", "text"]),
-  answer: keys<Extract<ClientFrame, { t: "answer" }>>()(["t", "clientId", "promptId", "agentId", "choice", "answers"]),
-  "task-action": keys<Extract<ClientFrame, { t: "task" }>>()(["t", "clientId", "taskId", "agentId", "action", "text"]),
-  queueAction: keys<Extract<ClientFrame, { t: "queueAction" }>>()(["t", "clientId", "agentId", "messageId", "action"]),
+  hello: keys<Extract<ClientFrame, { t: "hello" }>>()(["t", "cursor", "features"]),
+  send: keys<Extract<ClientFrame, { t: "send" }>>()(["t", "clientId", "agentId", "sessionId", "text"]),
+  answer: keys<Extract<ClientFrame, { t: "answer" }>>()(["t", "clientId", "promptId", "agentId", "sessionId", "choice", "answers"]),
+  "task-action": keys<Extract<ClientFrame, { t: "task" }>>()(["t", "clientId", "taskId", "agentId", "sessionId", "action", "text"]),
+  queueAction: keys<Extract<ClientFrame, { t: "queueAction" }>>()(["t", "clientId", "agentId", "sessionId", "messageId", "action"]),
   questionAnswer: keys<QuestionAnswer>()(["questionId", "choices", "other", "skipped"]),
   prompt: keys<Prompt>()([
     "id",
     "agentId",
+    "sessionId",
     "kind",
     "state",
     "createdAt",
@@ -88,6 +97,7 @@ const FIELDS: Record<string, readonly string[]> = {
   task: keys<Task>()([
     "id",
     "agentId",
+    "sessionId",
     "kind",
     "state",
     "title",
@@ -101,12 +111,16 @@ const FIELDS: Record<string, readonly string[]> = {
   ]),
   events: keys<Extract<ServerFrame, { t: "events" }>>()(["t", "events", "cursor"]),
   snapshot: keys<Snapshot & { t: "snapshot" }>()(["t", "cursor", "agents", "messages", "prompts", "tasks"]),
-  live: keys<Live & { t: "live" }>()(["t", "agentId", "messageId", "offset", "delta"]),
+  live: keys<Live & { t: "live" }>()(["t", "agentId", "sessionId", "messageId", "offset", "delta"]),
   ack: keys<Extract<ServerFrame, { t: "ack" }>>()(["t", "clientId", "messageId", "result"]),
   error: keys<Extract<ServerFrame, { t: "error" }>>()(["t", "clientId", "message"]),
   ping: keys<Extract<ClientFrame, { t: "ping" }>>()(["t"]),
   visibility: keys<Extract<ClientFrame, { t: "visibility" }>>()(["t", "visible"]),
   pong: keys<Extract<ServerFrame, { t: "pong" }>>()(["t"]),
+  view: keys<Extract<ClientFrame, { t: "view" }>>()(["t", "agentId", "sessionId"]),
+  sessionsChanged: keys<Extract<ServerFrame, { t: "sessionsChanged" }>>()(["t", "agentId"]),
+  chatClosed: keys<Extract<ServerFrame, { t: "chatClosed" }>>()(["t", "agentId", "sessionId", "reason"]),
+  status: keys<Status>()(["status", "sessionId"]),
 };
 
 /** Asserts obj has exactly the TS fields of `kind` (optional ones may be absent). */
@@ -137,7 +151,7 @@ function expectExactShape(raw: Record<string, unknown>) {
     else if (e.type === "message.upserted") msgs.push(data);
     else if (e.type === "prompt.upserted") prompts.push(data);
     else if (e.type === "task.upserted") tasks.push(data);
-    else if (e.type === "agent.status") expect(Object.keys(data)).toEqual(["status"]);
+    else if (e.type === "agent.status") expectFields("status", data);
   }
   for (const a of agents) expectFields("agent", a);
   for (const m of msgs) {
@@ -181,6 +195,10 @@ function describeServer(f: ServerFrame): string {
       return `error ${f.message}`;
     case "pong":
       return "pong";
+    case "sessionsChanged":
+      return `sessionsChanged ${f.agentId}`;
+    case "chatClosed":
+      return `chatClosed ${f.agentId}/${f.sessionId} ${f.reason}`;
   }
 }
 
@@ -200,6 +218,8 @@ function describeClient(f: ClientFrame): string {
       return "ping";
     case "visibility":
       return `visibility ${f.visible}`;
+    case "view":
+      return `view ${f.agentId} ${f.sessionId ?? ""}`;
   }
 }
 
@@ -212,6 +232,7 @@ const CLIENT_TAGS: Record<ClientFrame["t"], true> = {
   queueAction: true,
   ping: true,
   visibility: true,
+  view: true,
 };
 
 describe("protocol fixtures", () => {

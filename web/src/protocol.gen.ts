@@ -56,6 +56,10 @@ export type TaskKind = (typeof TASK_KINDS)[number];
 export const TASK_STATES = ["running", "needs_you", "done", "failed", "cancelled"] as const;
 export type TaskState = (typeof TASK_STATES)[number];
 
+/** ChatClosedReason is why the server closed a chat. */
+export const CHAT_CLOSED_REASONS = ["unreachable", "archived", "limit"] as const;
+export type ChatClosedReason = (typeof CHAT_CLOSED_REASONS)[number];
+
 /** TaskAction is what a task frame does to its task. */
 export const TASK_ACTIONS = ["stop", "steer"] as const;
 export type TaskAction = (typeof TASK_ACTIONS)[number];
@@ -89,6 +93,8 @@ export interface Agent {
 export interface Message {
   id: string;
   agentId: string;
+  /** SessionID is the Hermes session (chat) it belongs to; "" is the Bot Chat. */
+  sessionId?: string;
   /**
    * ClientID is the client-generated idempotency key of a user message
    * (empty for agent messages and for user messages sent elsewhere).
@@ -141,6 +147,8 @@ export interface Step {
 export interface Prompt {
   id: string;
   agentId: string;
+  /** SessionID is the Hermes session (chat) it belongs to; "" is the Bot Chat. */
+  sessionId?: string;
   kind: PromptKind;
   state: PromptState;
   /** RFC 3339 timestamp. */
@@ -186,6 +194,8 @@ export interface Question {
 export interface Task {
   id: string;
   agentId: string;
+  /** SessionID is the Hermes session (chat) it belongs to; "" is the Bot Chat. */
+  sessionId?: string;
   kind: TaskKind;
   state: TaskState;
   title: string;
@@ -207,6 +217,8 @@ export interface Task {
  */
 export interface Status {
   status: string;
+  /** SessionID is the Hermes session (chat) it belongs to; "" is the Bot Chat. */
+  sessionId?: string;
 }
 
 /**
@@ -247,6 +259,8 @@ export type Event = AgentUpsertedEvent | MessageUpsertedEvent | AgentStatusEvent
 export interface Live {
   agentId: string;
   messageId: string;
+  /** SessionID is the Hermes session (chat) it belongs to; "" is the Bot Chat. */
+  sessionId?: string;
   offset: number;
   delta: string;
 }
@@ -268,12 +282,29 @@ export interface Snapshot {
 export interface HelloFrame {
   t: "hello";
   cursor: number;
+  /**
+   * Features are what the client understands beyond the base protocol
+   * (FeatureChats). Absent from older clients.
+   */
+  features?: string[];
+}
+
+/**
+ * ViewFrame says which chat of an agent the client has in front: the
+ * server keeps that chat's session open while it is viewed. An empty
+ * SessionID is the Bot Chat.
+ */
+export interface ViewFrame {
+  t: "view";
+  agentId: string;
+  sessionId?: string;
 }
 
 export interface SendFrame {
   t: "send";
   clientId: string;
   agentId: string;
+  sessionId?: string;
   text: string;
 }
 
@@ -286,6 +317,7 @@ export interface AnswerFrame {
   clientId: string;
   promptId: string;
   agentId: string;
+  sessionId?: string;
   choice?: ApprovalChoice;
   answers?: QuestionAnswer[];
 }
@@ -296,6 +328,7 @@ export interface TaskActionFrame {
   clientId: string;
   taskId: string;
   agentId: string;
+  sessionId?: string;
   action: TaskAction;
   text?: string;
 }
@@ -308,6 +341,7 @@ export interface QueueActionFrame {
   t: "queueAction";
   clientId: string;
   agentId: string;
+  sessionId?: string;
   messageId: string;
   action: QueueAction;
 }
@@ -382,8 +416,25 @@ export interface PongFrame {
   t: "pong";
 }
 
-export type ClientFrame = HelloFrame | SendFrame | AnswerFrame | TaskActionFrame | QueueActionFrame | PingFrame | VisibilityFrame;
-export type ServerFrame = EventsFrame | SnapshotFrame | LiveFrame | AckFrame | ErrorFrame | PongFrame;
+/**
+ * SessionsChangedFrame says an agent's list of chats changed; the client
+ * refetches it if it shows it. Throttled by the server.
+ */
+export interface SessionsChangedFrame {
+  t: "sessionsChanged";
+  agentId: string;
+}
+
+/** ChatClosedFrame says the server closed an open chat (see Reason). */
+export interface ChatClosedFrame {
+  t: "chatClosed";
+  agentId: string;
+  sessionId: string;
+  reason: ChatClosedReason;
+}
+
+export type ClientFrame = HelloFrame | SendFrame | AnswerFrame | TaskActionFrame | QueueActionFrame | PingFrame | VisibilityFrame | ViewFrame;
+export type ServerFrame = EventsFrame | SnapshotFrame | LiveFrame | AckFrame | ErrorFrame | PongFrame | SessionsChangedFrame | ChatClosedFrame;
 
 // ---- Runtime specs for the validator in protocol.ts ------------------------
 // A spec is string, number, boolean, an enum or a type below; "[]" marks an
@@ -404,21 +455,25 @@ export interface Wire {
   AckFrame: AckFrame;
   ErrorFrame: ErrorFrame;
   PongFrame: PongFrame;
+  SessionsChangedFrame: SessionsChangedFrame;
+  ChatClosedFrame: ChatClosedFrame;
 }
 export const SCHEMAS: Readonly<Record<keyof Wire, Readonly<Record<string, string>>>> = {
   Agent: { id: "string", name: "string", title: "string", avatar: "string", color: "string?", shape: "string?", status: "string", unread: "number" },
-  Message: { id: "string", agentId: "string", clientId: "string?", role: "Role", text: "string", state: "MessageState", createdAt: "string", activity: "Step[]?", canSteer: "boolean?", kind: "MessageKind?", title: "string?", taskId: "string?" },
+  Message: { id: "string", agentId: "string", sessionId: "string?", clientId: "string?", role: "Role", text: "string", state: "MessageState", createdAt: "string", activity: "Step[]?", canSteer: "boolean?", kind: "MessageKind?", title: "string?", taskId: "string?" },
   Step: { id: "string", tool: "string", detail: "string?", state: "StepState", durationMs: "number?" },
-  Prompt: { id: "string", agentId: "string", kind: "PromptKind", state: "PromptState", createdAt: "string", expiresAt: "string?", messageId: "string", title: "string", detail: "string", cautious: "boolean", choices: "ApprovalChoice[]?", questions: "Question[]?", answer: "string" },
+  Prompt: { id: "string", agentId: "string", sessionId: "string?", kind: "PromptKind", state: "PromptState", createdAt: "string", expiresAt: "string?", messageId: "string", title: "string", detail: "string", cautious: "boolean", choices: "ApprovalChoice[]?", questions: "Question[]?", answer: "string" },
   Question: { id: "string", text: "string", choices: "string[]?", recommended: "number", multi: "boolean" },
-  Task: { id: "string", agentId: "string", kind: "TaskKind", state: "TaskState", title: "string", summary: "string", steps: "Step[]?", startedAt: "string", endedAt: "string?", canSteer: "boolean", canStop: "boolean", messageId: "string" },
-  Status: { status: "string" },
+  Task: { id: "string", agentId: "string", sessionId: "string?", kind: "TaskKind", state: "TaskState", title: "string", summary: "string", steps: "Step[]?", startedAt: "string", endedAt: "string?", canSteer: "boolean", canStop: "boolean", messageId: "string" },
+  Status: { status: "string", sessionId: "string?" },
   EventsFrame: { events: "Event[]", cursor: "number" },
   SnapshotFrame: { cursor: "number", agents: "Agent[]", messages: "Message[]", prompts: "Prompt[]", tasks: "Task[]" },
-  LiveFrame: { agentId: "string", messageId: "string", offset: "number", delta: "string" },
+  LiveFrame: { agentId: "string", messageId: "string", sessionId: "string?", offset: "number", delta: "string" },
   AckFrame: { clientId: "string", messageId: "string", result: "AnswerResult|QueueResult?" },
   ErrorFrame: { clientId: "string?", message: "string" },
   PongFrame: {},
+  SessionsChangedFrame: { agentId: "string" },
+  ChatClosedFrame: { agentId: "string", sessionId: "string", reason: "ChatClosedReason" },
 };
 export const ENUMS: Readonly<Record<string, readonly string[]>> = {
   Role: ROLES,
@@ -432,6 +487,7 @@ export const ENUMS: Readonly<Record<string, readonly string[]>> = {
   QueueResult: QUEUE_RESULTS,
   TaskKind: TASK_KINDS,
   TaskState: TASK_STATES,
+  ChatClosedReason: CHAT_CLOSED_REASONS,
 };
 /** The type of each event's data. */
 export const EVENT_DATA: Readonly<Partial<Record<string, "Agent" | "Message" | "Status" | "Prompt" | "Task">>> = {
@@ -442,11 +498,13 @@ export const EVENT_DATA: Readonly<Partial<Record<string, "Agent" | "Message" | "
   "task.upserted": "Task",
 };
 /** The type of each server frame, by its "t". */
-export const SERVER_FRAMES: Readonly<Partial<Record<string, "EventsFrame" | "SnapshotFrame" | "LiveFrame" | "AckFrame" | "ErrorFrame" | "PongFrame">>> = {
+export const SERVER_FRAMES: Readonly<Partial<Record<string, "EventsFrame" | "SnapshotFrame" | "LiveFrame" | "AckFrame" | "ErrorFrame" | "PongFrame" | "SessionsChangedFrame" | "ChatClosedFrame">>> = {
   events: "EventsFrame",
   snapshot: "SnapshotFrame",
   live: "LiveFrame",
   ack: "AckFrame",
   error: "ErrorFrame",
   pong: "PongFrame",
+  sessionsChanged: "SessionsChangedFrame",
+  chatClosed: "ChatClosedFrame",
 };

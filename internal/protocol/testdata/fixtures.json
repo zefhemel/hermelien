@@ -21,6 +21,11 @@
     { "t": "task", "clientId": "c-t2", "taskId": "t:sa-2", "agentId": "default", "action": "steer", "text": "Only look at direct flights" },
     { "t": "queueAction", "clientId": "c-q1", "agentId": "default", "messageId": "u:c-9b1e", "action": "steer" },
     { "t": "queueAction", "clientId": "c-q2", "agentId": "default", "messageId": "u:c-9b1e", "action": "cancel" }
+,
+    { "t": "hello", "cursor": 7, "features": ["chats"] },
+    { "t": "view", "agentId": "default" },
+    { "t": "view", "agentId": "default", "sessionId": "20261209_101500_ab12cd" },
+    { "t": "send", "clientId": "c-s1", "agentId": "default", "sessionId": "20261209_101500_ab12cd", "text": "Continue here" }
   ],
   "server": [
     { "t": "pong" },
@@ -263,6 +268,32 @@
     { "t": "ack", "clientId": "c-q3", "messageId": "", "result": "gone" },
     { "t": "ack", "clientId": "c-q4", "messageId": "", "result": "unavailable" },
     { "t": "error", "clientId": "c-7f3a", "message": "Couldn't reach Hermes. We'll keep trying." },
-    { "t": "error", "message": "Something went wrong. Try again in a moment." }
+    { "t": "error", "message": "Something went wrong. Try again in a moment." },
+    { "t": "sessionsChanged", "agentId": "default" },
+    { "t": "chatClosed", "agentId": "default", "sessionId": "20261209_101500_ab12cd", "reason": "limit" },
+    { "t": "chatClosed", "agentId": "default", "sessionId": "20261209_101500_ab12cd", "reason": "archived" },
+    { "t": "chatClosed", "agentId": "default", "sessionId": "20261209_101500_ab12cd", "reason": "unreachable" },
+    { "t": "live", "agentId": "default", "sessionId": "20261209_101500_ab12cd", "messageId": "a:5e1f", "offset": 0, "delta": "Hel" },
+    {
+      "t": "events",
+      "cursor": 99,
+      "events": [
+        {
+          "seq": 98,
+          "type": "message.upserted",
+          "agentId": "default",
+          "data": {
+            "id": "a:5e1f",
+            "agentId": "default",
+            "sessionId": "20261209_101500_ab12cd",
+            "role": "agent",
+            "text": "Hello from a side chat",
+            "state": "complete",
+            "createdAt": "2026-12-09T10:15:30Z"
+          }
+        },
+        { "seq": 99, "type": "agent.status", "agentId": "default", "data": { "status": "Typing…", "sessionId": "20261209_101500_ab12cd" } }
+      ]
+    }
   ]
 }

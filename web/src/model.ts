@@ -4,6 +4,9 @@
 
 import type { Message, Step, Task } from "./protocol";
 
+/** The key of a chat: the agent id for the Bot Chat, else `agentId/sessionId` (Go: protocol.ChatKey). */
+export const chatKey = (agentId: string, sessionId?: string) => (sessionId ? `${agentId}/${sessionId}` : agentId);
+
 /** Running, or waiting for the owner: not ended. */
 export const isLiveTask = (t: Pick<Task, "state">) => t.state === "running" || t.state === "needs_you";
 

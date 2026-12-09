@@ -74,3 +74,13 @@ func TestHistoryFrameIsUnknown(t *testing.T) {
 		t.Errorf("history frame: %v; want an unknown-frame error", err)
 	}
 }
+
+func TestDecodeViewFrameRejectsEmptyAgent(t *testing.T) {
+	for _, raw := range []string{`{"t":"view"}`, `{"t":"view","agentId":"","sessionId":"s"}`} {
+		_, err := protocol.DecodeClientFrame([]byte(raw))
+		var inv *protocol.InvalidFrameError
+		if !errors.As(err, &inv) {
+			t.Errorf("DecodeClientFrame(%s) = %v, want *InvalidFrameError", raw, err)
+		}
+	}
+}

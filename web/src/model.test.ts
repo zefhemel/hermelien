@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { currentStep, isHiddenMessage, isLiveTask, isWaitingMessage, stateClass } from "./model";
+import { chatKey, currentStep, isHiddenMessage, isLiveTask, isWaitingMessage, stateClass } from "./model";
 import { timeOf } from "./time";
 import type { Message, Step } from "./protocol";
 
@@ -40,5 +40,12 @@ describe("model", () => {
     expect(stateClass("answered_elsewhere")).toBe("is-answered-elsewhere");
     expect(timeOf("2026-12-08T10:00:00.000Z")).toBe(Date.UTC(2026, 11, 8, 10));
     expect(timeOf(undefined)).toBe(0);
+  });
+
+  it("keys the Bot Chat by agent and any other chat by agent and session", () => {
+    expect(chatKey("a")).toBe("a");
+    expect(chatKey("a", undefined)).toBe("a");
+    expect(chatKey("a", "")).toBe("a");
+    expect(chatKey("a", "s")).toBe("a/s");
   });
 });

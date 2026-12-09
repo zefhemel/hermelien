@@ -87,6 +87,8 @@ type Agent struct {
 type Message struct {
 	ID      string `json:"id"`
 	AgentID string `json:"agentId"`
+	// SessionID is the Hermes session (chat) it belongs to; "" is the Bot Chat.
+	SessionID string `json:"sessionId,omitempty" ts:"string?"`
 	// ClientID is the client-generated idempotency key of a user message
 	// (empty for agent messages and for user messages sent elsewhere).
 	ClientID string `json:"clientId,omitempty"`
@@ -182,8 +184,10 @@ const (
 // Prompt is something the agent is waiting on the owner for: an approval, a
 // question, or something only possible at the computer.
 type Prompt struct {
-	ID        string      `json:"id"`
-	AgentID   string      `json:"agentId"`
+	ID      string `json:"id"`
+	AgentID string `json:"agentId"`
+	// SessionID is the Hermes session (chat) it belongs to; "" is the Bot Chat.
+	SessionID string      `json:"sessionId,omitempty" ts:"string?"`
 	Kind      PromptKind  `json:"kind"`
 	State     PromptState `json:"state"`
 	CreatedAt time.Time   `json:"createdAt"`
@@ -239,8 +243,10 @@ const (
 // Task is a piece of background work: a delegated subagent, a background
 // process, or a long turn.
 type Task struct {
-	ID        string     `json:"id"`
-	AgentID   string     `json:"agentId"`
+	ID      string `json:"id"`
+	AgentID string `json:"agentId"`
+	// SessionID is the Hermes session (chat) it belongs to; "" is the Bot Chat.
+	SessionID string     `json:"sessionId,omitempty" ts:"string?"`
 	Kind      TaskKind   `json:"kind"`
 	State     TaskState  `json:"state"`
 	Title     string     `json:"title"`
@@ -258,6 +264,8 @@ type Task struct {
 // ("Thinking…", "Typing…", or "" when idle).
 type Status struct {
 	Status string `json:"status"`
+	// SessionID is the Hermes session (chat) it belongs to; "" is the Bot Chat.
+	SessionID string `json:"sessionId,omitempty" ts:"string?"`
 }
 
 // Event is one journaled event. Seq is assigned by the journal (0 before
@@ -379,6 +387,8 @@ func (e Event) EntityID() string {
 type Live struct {
 	AgentID   string `json:"agentId"`
 	MessageID string `json:"messageId"`
+	// SessionID is the Hermes session (chat) it belongs to; "" is the Bot Chat.
+	SessionID string `json:"sessionId,omitempty" ts:"string?"`
 	Offset    int    `json:"offset"`
 	Delta     string `json:"delta"`
 }
@@ -405,34 +415,48 @@ type Snapshot struct {
 type (
 	HelloFrame struct {
 		Cursor int64 `json:"cursor"`
+		// Features are what the client understands beyond the base protocol
+		// (FeatureChats). Absent from older clients.
+		Features []string `json:"features,omitempty"`
+	}
+	// ViewFrame says which chat of an agent the client has in front: the
+	// server keeps that chat's session open while it is viewed. An empty
+	// SessionID is the Bot Chat.
+	ViewFrame struct {
+		AgentID   string `json:"agentId"`
+		SessionID string `json:"sessionId,omitempty"`
 	}
 	SendFrame struct {
-		ClientID string `json:"clientId"`
-		AgentID  string `json:"agentId"`
-		Text     string `json:"text"`
+		ClientID  string `json:"clientId"`
+		AgentID   string `json:"agentId"`
+		SessionID string `json:"sessionId,omitempty"`
+		Text      string `json:"text"`
 	}
 	// AnswerFrame answers a prompt: Choice for an approval (once|always|deny),
 	// Answers (one per question, in order) for a question prompt.
 	AnswerFrame struct {
-		ClientID string           `json:"clientId"`
-		PromptID string           `json:"promptId"`
-		AgentID  string           `json:"agentId"`
-		Choice   ApprovalChoice   `json:"choice,omitempty"`
-		Answers  []QuestionAnswer `json:"answers,omitempty"`
+		ClientID  string           `json:"clientId"`
+		PromptID  string           `json:"promptId"`
+		AgentID   string           `json:"agentId"`
+		SessionID string           `json:"sessionId,omitempty"`
+		Choice    ApprovalChoice   `json:"choice,omitempty"`
+		Answers   []QuestionAnswer `json:"answers,omitempty"`
 	}
 	// TaskActionFrame stops a task or steers it with new instructions (Text).
 	TaskActionFrame struct {
-		ClientID string     `json:"clientId"`
-		TaskID   string     `json:"taskId"`
-		AgentID  string     `json:"agentId"`
-		Action   TaskAction `json:"action"`
-		Text     string     `json:"text,omitempty"`
+		ClientID  string     `json:"clientId"`
+		TaskID    string     `json:"taskId"`
+		AgentID   string     `json:"agentId"`
+		SessionID string     `json:"sessionId,omitempty"`
+		Action    TaskAction `json:"action"`
+		Text      string     `json:"text,omitempty"`
 	}
 	// QueueActionFrame steers or cancels a waiting message (MessageID, a
 	// user message in StateQueued).
 	QueueActionFrame struct {
 		ClientID  string      `json:"clientId"`
 		AgentID   string      `json:"agentId"`
+		SessionID string      `json:"sessionId,omitempty"`
 		MessageID string      `json:"messageId"`
 		Action    QueueAction `json:"action"`
 	}
@@ -447,6 +471,55 @@ type (
 		Visible bool `json:"visible"`
 	}
 )
+
+// FeatureChats is the hello feature of a client that speaks about several
+// chats per agent (sessionId, view, chatClosed).
+const FeatureChats = "chats"
+
+// ChatClosedReason is why the server closed a chat.
+type ChatClosedReason string
+
+const (
+	ChatUnreachable ChatClosedReason = "unreachable" // Hermes could not keep or reopen it
+	ChatArchived    ChatClosedReason = "archived"    // it was archived
+	ChatLimit       ChatClosedReason = "limit"       // too many chats were open; this one was dropped
+)
+
+// ChatKey is the key of a chat: the agent id for the Bot Chat (sessionID
+// ""), else agentID + "/" + sessionID.
+func ChatKey(agentID, sessionID string) string {
+	if sessionID == "" {
+		return agentID
+	}
+	return agentID + "/" + sessionID
+}
+
+// SessionSummary is one chat of an agent in the sessions list.
+type SessionSummary struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	// Preview is a short line of the chat: Hermes's preview, else the last reply.
+	Preview string `json:"preview"`
+	// Source is where the chat started (e.g. "desktop", "telegram").
+	Source       string    `json:"source"`
+	LastActiveAt time.Time `json:"lastActiveAt"`
+	Messages     int       `json:"messages"`
+	Running      bool      `json:"running"`
+	// Home: it is the agent's Bot Chat.
+	Home bool `json:"home"`
+	// Open: the server holds it open now.
+	Open bool `json:"open"`
+	// ReadOnly: a messaging-lane chat (the server's verdict; the client never
+	// guesses from Source). It has no composer and refuses sends.
+	ReadOnly bool `json:"readOnly"`
+}
+
+// SessionPage is one page of an agent's sessions list; Next is the cursor of
+// the following page, nil on the last.
+type SessionPage struct {
+	Sessions []SessionSummary `json:"sessions"`
+	Next     *string          `json:"next,omitempty"`
+}
 
 // QuestionAnswer is the answer to one question: the picked choices, free
 // text ("Other"), or skipped.
@@ -496,6 +569,17 @@ type (
 	}
 	// PongFrame answers a PingFrame.
 	PongFrame struct{}
+	// SessionsChangedFrame says an agent's list of chats changed; the client
+	// refetches it if it shows it. Throttled by the server.
+	SessionsChangedFrame struct {
+		AgentID string `json:"agentId"`
+	}
+	// ChatClosedFrame says the server closed an open chat (see Reason).
+	ChatClosedFrame struct {
+		AgentID   string           `json:"agentId"`
+		SessionID string           `json:"sessionId"`
+		Reason    ChatClosedReason `json:"reason"`
+	}
 )
 
 // frameDef is one row of the frame table: a frame's "t" tag, which side
@@ -516,6 +600,7 @@ var frameTable = map[reflect.Type]frameDef{
 	reflect.TypeFor[QueueActionFrame](): {"queueAction", true, decodeAs[QueueActionFrame]},
 	reflect.TypeFor[PingFrame]():        {"ping", true, decodeAs[PingFrame]},
 	reflect.TypeFor[VisibilityFrame]():  {"visibility", true, decodeAs[VisibilityFrame]},
+	reflect.TypeFor[ViewFrame]():        {"view", true, decodeAs[ViewFrame]},
 	reflect.TypeFor[EventsFrame]():      {"events", false, decodeAs[EventsFrame]},
 	reflect.TypeFor[SnapshotFrame](): {"snapshot", false, func(b []byte) (any, error) {
 		s, err := decodeInto[Snapshot](b)
@@ -525,9 +610,11 @@ var frameTable = map[reflect.Type]frameDef{
 		l, err := decodeInto[Live](b)
 		return LiveFrame{l}, err
 	}},
-	reflect.TypeFor[AckFrame]():   {"ack", false, decodeAs[AckFrame]},
-	reflect.TypeFor[ErrorFrame](): {"error", false, decodeAs[ErrorFrame]},
-	reflect.TypeFor[PongFrame]():  {"pong", false, decodeAs[PongFrame]},
+	reflect.TypeFor[AckFrame]():             {"ack", false, decodeAs[AckFrame]},
+	reflect.TypeFor[ErrorFrame]():           {"error", false, decodeAs[ErrorFrame]},
+	reflect.TypeFor[PongFrame]():            {"pong", false, decodeAs[PongFrame]},
+	reflect.TypeFor[SessionsChangedFrame](): {"sessionsChanged", false, decodeAs[SessionsChangedFrame]},
+	reflect.TypeFor[ChatClosedFrame]():      {"chatClosed", false, decodeAs[ChatClosedFrame]},
 }
 
 // decodeFrame decodes b as the frame its "t" tag names, from the client
@@ -604,6 +691,21 @@ func (f VisibilityFrame) MarshalJSON() ([]byte, error) {
 	return tagged(tagFor[VisibilityFrame](), plain(f))
 }
 
+func (f ViewFrame) MarshalJSON() ([]byte, error) {
+	type plain ViewFrame
+	return tagged(tagFor[ViewFrame](), plain(f))
+}
+
+func (f SessionsChangedFrame) MarshalJSON() ([]byte, error) {
+	type plain SessionsChangedFrame
+	return tagged(tagFor[SessionsChangedFrame](), plain(f))
+}
+
+func (f ChatClosedFrame) MarshalJSON() ([]byte, error) {
+	type plain ChatClosedFrame
+	return tagged(tagFor[ChatClosedFrame](), plain(f))
+}
+
 func (f PongFrame) MarshalJSON() ([]byte, error) {
 	type plain PongFrame
 	return tagged(tagFor[PongFrame](), plain(f))
@@ -669,8 +771,8 @@ func decodeInto[T any](b []byte) (T, error) {
 func decodeAs[T any](b []byte) (any, error) { return decodeInto[T](b) }
 
 // DecodeClientFrame decodes a client → server frame into HelloFrame,
-// SendFrame, AnswerFrame, TaskActionFrame, QueueActionFrame, PingFrame or
-// VisibilityFrame.
+// SendFrame, AnswerFrame, TaskActionFrame, QueueActionFrame, PingFrame,
+// VisibilityFrame or ViewFrame.
 // A frame that decodes but breaks its rules (Validate) is returned only in
 // the error, an *InvalidFrameError.
 func DecodeClientFrame(b []byte) (ClientFrame, error) {
