@@ -111,9 +111,9 @@ async function boot(): Promise<void> {
   let conn: Connection | null = null;
   const saveDraft = (a: string, text: string) => (db ? setMeta(db, draftKey(a), text) : undefined);
   const onDraft = draftSaver(saveDraft);
-  const onSend = (text: string) => {
+  // Into the chat shown, or the one named (a New chat's, newChat.tsx).
+  const onSend = (text: string, chat = currentChatKey(currentAgent.peek())) => {
     // The composer then empties, which saves "" again a moment later.
-    const chat = currentChatKey(currentAgent.peek());
     void saveDraft(chat, "");
     const m = conn?.send(chat, text);
     if (m) freshIds.add(m.id);

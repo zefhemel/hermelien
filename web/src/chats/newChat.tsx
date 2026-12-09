@@ -9,7 +9,7 @@
 // the message is sent into it as any send (ChatView's onSend: optimistic
 // bubble, outbox, retries). Messages sent while it's being created follow
 // in order. A failed create stays here, the text back in the composer, with
-// a toast. The text typed here is kept in memory only, never as a draft:
+// a toast. One that finishes after you left doesn't take you there. The text typed here is kept in memory only, never as a draft:
 // leaving leaves nothing behind. The new chat is untitled until Hermes
 // titles it from that message (watchTitles).
 
@@ -48,8 +48,8 @@ export function watchTitles(): () => void {
 
 export interface NewChatProps {
   agentId: string;
-  /** Sends text into the chat shown (main.tsx). */
-  onSend: (text: string) => void;
+  /** Sends text into the chat shown, or the chat key named (main.tsx). */
+  onSend: (text: string, chat?: string) => void;
 }
 
 /** A New chat with the agent: anew for each agent. */
@@ -66,6 +66,9 @@ function NewChatView({ agentId, onSend }: NewChatProps) {
   // The create: its request id (kept until one succeeds), and the messages waiting for it.
   const create = useRef<{ requestId: string; waiting: string[] | null }>({ requestId: "", waiting: null });
 
+  // Whether this view is still shown: once left, a create that finishes doesn't come back here.
+  const shown = useRef(true);
+  useEffect(() => () => void (shown.current = false), []);
   useEffect(() => field.current?.focus({ preventScroll: true }), [restored]);
 
   const send = async (value: string) => {
@@ -105,10 +108,15 @@ function NewChatView({ agentId, onSend }: NewChatProps) {
         readOnly: false,
       },
     ]);
-    // No draft to read: the switch is at once, so the sends go into the new chat.
-    drafts.set(chatKey(agentId, id), "");
-    switchChat(agentId, id);
-    for (const t of waiting) onSend(t);
+    const chat = chatKey(agentId, id);
+    if (shown.current) {
+      // No draft to read: the switch is at once, so the sends go into the new chat.
+      drafts.set(chat, "");
+      switchChat(agentId, id);
+    }
+    // Left meanwhile (the create may wait for Hermes): you stay where you
+    // went, and the messages still go into the new chat (the menu lists it).
+    for (const t of waiting) onSend(t, chat);
   };
 
   return (

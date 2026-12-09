@@ -33,7 +33,8 @@ const AT_BOTTOM_PX = 24;
 
 export interface ChatViewProps {
   agentId: string;
-  onSend: (text: string) => void;
+  /** Sends text into the chat shown, or the chat key named. */
+  onSend: (text: string, chat?: string) => void;
   onDraft?: (text: string) => void;
   loadHistory?: FetchHistory;
   onRetry?: (msg: Message) => void;

@@ -78,7 +78,7 @@ let host: HTMLElement;
 let db: DB;
 /** What main.tsx's onSend would send: the chat shown when it's called, and the text. */
 let sent: { chat: string; text: string }[] = [];
-const onSend = (text: string) => sent.push({ chat: currentChatKey(currentAgent.peek()), text });
+const onSend = (text: string, chat = currentChatKey(currentAgent.peek())) => sent.push({ chat, text });
 
 beforeEach(async () => {
   resetChat();
@@ -266,6 +266,30 @@ describe("the first message", () => {
       { chat: "a/n1", text: "and more" },
     ]);
     expect(host.querySelector(".chat-banner-title")?.textContent).not.toBe("New chat");
+  });
+
+  it("finishing after you left doesn't take you there: it goes into the new chat by its key", async () => {
+    loaded();
+    showApp();
+    act(() => startNewChat("a"));
+    await flush();
+    let open!: () => void;
+    createGate = new Promise((r) => (open = r));
+    type("hello");
+    sendKey();
+    await flush();
+    // Off to a New chat with Ops, typing there.
+    act(() => startNewChat("b"));
+    await flush();
+    type("for Ops");
+    open();
+    await flush();
+    expect(currentAgent.value).toBe("b");
+    expect(newChatFor.value).toBe("b");
+    expect(visibleChat.value.get("a")).toBeUndefined();
+    expect(field()!.value).toBe("for Ops");
+    expect(bannerTitle()).toBe("New chat");
+    expect(sent).toEqual([{ chat: "a/n1", text: "hello" }]);
   });
 
   it("that fails keeps the view and the text, with a toast; a retry is the same create", async () => {
