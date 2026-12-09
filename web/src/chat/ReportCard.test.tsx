@@ -124,3 +124,10 @@ describe("ReportCard", () => {
     expect(host.querySelector(".report-card.is-clamped")).not.toBeNull();
   });
 });
+
+describe("ReportCard refs", () => {
+  it("shows a ref in the body as a chip, as in a reply", () => {
+    act(() => render(<ReportCard msg={report({ text: "Saved to @file:/tmp/garden/log.md" })} />, host));
+    expect(host.querySelector(".report-body .ref-chip.ref-file")?.textContent).toBe("log.md");
+  });
+});

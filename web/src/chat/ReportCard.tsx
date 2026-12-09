@@ -1,12 +1,13 @@
 // A scheduled job's report (a message of kind "scheduled_report"): the job's
 // title, its markdown body clamped to about 8 lines with "Show all" when it
 // overflows, and when it arrived. The agent's reply, if it said anything,
-// is a normal bubble below. Part of the cards chunk (cards.ts).
+// is a normal bubble below. Refs in the body are chips (refs.ts). Part of the
+// cards chunk (cards.ts).
 
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Message } from "../protocol";
 import { openReports } from "./estimate";
-import { renderMarkdown } from "./markdown";
+import { richRenderer } from "./refs";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -21,7 +22,9 @@ export function ReportCard({ msg }: { msg: Message }) {
   // Opened before, so it overflowed then; measured again whenever it is clamped.
   const [overflows, setOverflows] = useState(open);
   const body = useRef<HTMLDivElement>(null);
-  const html = useMemo(() => renderMarkdown(msg.text), [msg.text]);
+  // Refs show as chips, as in a reply (a new renderer when a title it shows arrives).
+  const render = richRenderer(msg.agentId);
+  const html = useMemo(() => render(msg.text), [msg.text, render]);
   useLayoutEffect(() => {
     const el = body.current;
     if (!el || open) return;
