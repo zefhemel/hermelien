@@ -461,6 +461,9 @@
   pointer-events: none;
   animation: nav-fade-in 160ms ease both;
 }
+.chat-toast:empty {
+  display: none;
+}
 @keyframes nav-fade-in {
   from {
     opacity: 0;

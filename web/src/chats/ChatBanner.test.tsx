@@ -6,14 +6,12 @@ import "fake-indexeddb/auto";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ActivitySheet } from "../chat/ActivitySheet";
 import { ChatView } from "../chat/ChatView";
 import { ConnectionContext } from "../chat/ConnectionContext";
 import { drafts } from "../chat/drafts";
 import { chatsModule } from "../chat/lazyChats";
-import { TaskSheet } from "../chat/TaskSheet";
 import { task } from "../chat/testTask";
-import type { ClientFrame, Message, Prompt, SessionPage, Task } from "../protocol";
+import type { ClientFrame, Message, Prompt, SessionPage } from "../protocol";
 import {
   chatsFrame,
   connection,
@@ -35,7 +33,7 @@ import { ChatComposer } from "./ChatBanner";
 import { resetLists } from "./ChatsSection";
 import { chatTitle, resetInfo } from "./info";
 import { NavMenu } from "./NavMenu";
-import { chatsShown, switchChat, watchClosed } from "./switch";
+import { switchChat, watchClosed } from "./switch";
 import { agent, freshCache, stubMedia, stubObserver, summary } from "./testSetup";
 import { resetViewed } from "./viewed";
 
@@ -44,7 +42,6 @@ import { resetViewed } from "./viewed";
 vi.mock("./chats", async () => ({
   NavMenu: (await import("./NavMenu")).NavMenu,
   switchChat: (await import("./switch")).switchChat,
-  chatsShown: (await import("./switch")).chatsShown,
   ChatComposer: (await import("./ChatBanner")).ChatComposer,
   chatTitle: (await import("./info")).chatTitle,
 }));
@@ -136,7 +133,7 @@ beforeEach(async () => {
   menuOpen.value = false;
   connection.value = "online";
   replaceAgents([agent("a", "Hermie"), agent("b", "Ops")]);
-  chatsModule.value = { NavMenu, switchChat, chatsShown, ChatComposer, chatTitle } as never;
+  chatsModule.value = { NavMenu, switchChat, ChatComposer, chatTitle } as never;
   unwatch = watchClosed();
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -144,7 +141,7 @@ beforeEach(async () => {
 afterEach(() => {
   act(() => render(null, host));
   host.remove();
-  for (const t of document.querySelectorAll(".chat-toast")) t.remove();
+  for (const t of document.querySelectorAll(".chat-toast")) t.textContent = "";
   unwatch();
   chatsModule.value = null;
   db.close();
@@ -176,7 +173,8 @@ const ids = () => [...host.querySelectorAll<HTMLElement>(".list [data-id]")].map
 const bannerEl = () => host.querySelector(".chat-banner");
 const button = (label: string, root: ParentNode = host) =>
   [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === label || b.getAttribute("aria-label") === label);
-const toasts = () => [...document.querySelectorAll(".chat-toast")].map((t) => t.textContent);
+const toasts = () =>
+  [...document.querySelectorAll(".chat-toast")].map((t) => t.textContent).filter(Boolean);
 const field = () => host.querySelector<HTMLTextAreaElement>(".composer textarea");
 
 describe("switching chats", () => {
@@ -291,6 +289,21 @@ describe("switching chats", () => {
 });
 
 describe("the banner's ⋯", () => {
+  it("closes on Escape (back to ⋯) and on a tap outside, not on one inside", async () => {
+    show();
+    await go("a", "s2");
+    const more = button("More for this chat")!;
+    act(() => more.click());
+    act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    expect(button("Copy link")).toBeUndefined();
+    expect(document.activeElement).toBe(more);
+    act(() => more.click());
+    act(() => void host.querySelector(".chat-banner-menu")!.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+    expect(button("Copy link")).toBeDefined();
+    act(() => void document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+    expect(button("Copy link")).toBeUndefined();
+  });
+
   it("offers Archive and Copy link; Archive is absent for a running chat", async () => {
     const writeText = vi.fn(async () => {});
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
@@ -385,52 +398,49 @@ describe("chatClosed", () => {
 });
 
 describe("Activity", () => {
-  it("lists another chat's running task under its title, and its Stop names that chat", async () => {
+  const openActivity = async () => {
+    act(() => host.querySelector<HTMLButtonElement>(".activity-pill")!.click());
+    await flush();
+    await flush();
+    return host.querySelector(".activity-sheet")!;
+  };
+  const titles = (el: Element | null) => [...(el?.querySelectorAll(".task-title") ?? [])].map((t) => t.textContent);
+
+  it("lists every chat of the agent with a running task, none switched to, and opens and stops one", async () => {
     show();
-    await go("a", "s2");
-    await go("a", "");
     act(() => upsertTask(task({ id: "t:home", agentId: "a", title: "Home helper" })));
     act(() => upsertTask(task({ id: "t:s2", agentId: "a", sessionId: "s2", title: "Booking trains" })));
     act(() => upsertTask(task({ id: "t:done", agentId: "a", sessionId: "s2", state: "done", title: "Old one" })));
     act(() => upsertTask(task({ id: "t:b", agentId: "b", sessionId: "s9", title: "Other agent's" })));
-    const sheet = document.createElement("div");
-    document.body.appendChild(sheet);
-    let opened: Task | undefined;
-    act(() =>
-      render(
-        <ConnectionContext.Provider value={conn}>
-          <ActivitySheet agentId="a" onClose={() => {}} onOpenTask={(t) => (opened = t)} onJump={() => {}} />
-        </ConnectionContext.Provider>,
-        sheet,
-      ),
-    );
+    const sheet = await openActivity();
     const running = sheet.querySelector(".activity-section")!;
     expect(running.querySelector("h3")?.textContent).toBe("Running");
     expect([...running.querySelectorAll(".activity-chat")].map((l) => l.textContent)).toEqual(["Trip planning for April"]);
-    const titles = (el: Element | null) => [...(el?.querySelectorAll(".task-title") ?? [])].map((t) => t.textContent);
     expect(titles(running)).toEqual(["Home helper", "Booking trains"]);
     // Under its label.
     expect(titles(running.querySelector(".activity-chat")!.nextElementSibling)).toEqual(["Booking trains"]);
     expect(sheet.textContent).not.toContain("Old one");
     expect(sheet.textContent).not.toContain("Other agent's");
 
-    // Its sheet's Stop names that chat.
+    // Its sheet opens from here, and its Stop names that chat.
     act(() => running.querySelector<HTMLButtonElement>(".activity-chat + ul .task-card")!.click());
-    expect(opened?.id).toBe("t:s2");
-    act(() =>
-      render(
-        <ConnectionContext.Provider value={conn}>
-          <TaskSheet task={opened!} onClose={() => {}} />
-        </ConnectionContext.Provider>,
-        sheet,
-      ),
-    );
-    act(() => button("Stop", sheet)!.click());
-    act(() => button("Stop", sheet.querySelector(".task-confirm")!)!.click());
+    await flush();
+    const taskSheet = host.querySelector(".task-sheet")!;
+    expect(taskSheet.textContent).toContain("Booking trains");
+    act(() => button("Stop", taskSheet)!.click());
+    act(() => button("Stop", taskSheet.querySelector(".task-confirm")!)!.click());
     await flush();
     expect(sent.at(-1)).toMatchObject({ t: "task", taskId: "t:s2", agentId: "a", sessionId: "s2", action: "stop" });
-    act(() => render(null, sheet));
-    sheet.remove();
+  });
+
+  it("lists another chat's running task before the chats chunk is in", async () => {
+    chatsModule.value = null;
+    show();
+    act(() => upsertTask(task({ id: "t:home", agentId: "a", title: "Home helper" })));
+    act(() => upsertTask(task({ id: "t:s2", agentId: "a", sessionId: "s2", title: "Booking trains" })));
+    const sheet = await openActivity();
+    expect(titles(sheet)).toEqual(["Home helper", "Booking trains"]);
+    expect(sheet.querySelector(".activity-chat")?.textContent).toBeTruthy();
   });
 });
 

@@ -8,7 +8,7 @@ import { watchClosed } from "./switch";
 export { ChatComposer } from "./ChatBanner";
 export { chatTitle } from "./info";
 export { NavMenu } from "./NavMenu";
-export { chatsShown, switchChat } from "./switch";
+export { switchChat } from "./switch";
 
 installMenu();
 watchClosed();

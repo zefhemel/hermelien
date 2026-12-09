@@ -70,8 +70,9 @@ export function ChatView({ agentId, onSend, onDraft, loadHistory, onRetry, onLog
   const [editing, setEditing] = useState(false);
   const [updating, setUpdating] = useState(false);
   const Update = updateModule.value?.ServerUpdate;
-  // The task whose sheet is open (by id, so the sheet follows its updates).
-  const [openTask, setOpenTask] = useState<string | null>(null);
+  // The task whose sheet is open: its chat (Activity opens other chats'
+  // tasks too) and id, so the sheet follows its updates.
+  const [openTask, setOpenTask] = useState<[string, string] | null>(null);
   const cards = cardModule.value;
   const chat = currentChatKey(agentId);
   const waiting = upNext(chat).value.length > 0;
@@ -96,11 +97,10 @@ export function ChatView({ agentId, onSend, onDraft, loadHistory, onRetry, onLog
   }, [menu, online]);
   const Bottom = (chat !== agentId && Chats?.ChatComposer) || Composer;
   const taskList = tasks(chat).value;
-  const shownTask = openTask ? taskList.find((t) => t.id === openTask) : undefined;
   const [activity, setActivity] = useState(false);
   const attention = attentionOf(prompts(chat).value, taskList);
-  const openTaskSheet = (id: string) => {
-    setOpenTask(id);
+  const openTaskSheet = (id: string, c = chat) => {
+    setOpenTask([c, id]);
     void loadCards();
   };
 
@@ -197,7 +197,7 @@ export function ChatView({ agentId, onSend, onDraft, loadHistory, onRetry, onLog
         <cards.ActivitySheet
           agentId={agentId}
           onClose={() => setActivity(false)}
-          onOpenTask={(t) => openTaskSheet(t.id)}
+          onOpenTask={openTaskSheet}
           onJump={(id) => {
             setActivity(false);
             requestJump(id);
@@ -205,7 +205,7 @@ export function ChatView({ agentId, onSend, onDraft, loadHistory, onRetry, onLog
         />
       )}
       {/* After Activity, so a task opened from it sits on top. */}
-      {shownTask && cards && <cards.TaskSheet task={shownTask} onClose={() => setOpenTask(null)} />}
+      {openTask && cards && <cards.OpenTask at={openTask} onClose={() => setOpenTask(null)} />}
     </>
   );
 }

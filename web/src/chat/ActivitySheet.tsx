@@ -3,19 +3,18 @@
 // "Running" (live tasks, checklist turns included) and "Finished" (tasks that
 // ended in the last 24 hours, newest first). Each prompt can jump to its card
 // in the chat; each task opens its sheet. All of the chat shown; and under
-// Running, the running tasks of the agent's other chats shown this run (the
-// ones the server may hold open), under each chat's title, so they can
-// still be stopped. Those come from the chats chunk, in once a chat was
-// switched to.
+// Running, the running tasks of every other chat of the agent in the store
+// (whichever device opened it), under the chat's title (from the chats
+// chunk; a placeholder until it's in), so they can still be stopped.
 
-import { useContext, useRef } from "preact/hooks";
+import { useContext, useEffect, useRef } from "preact/hooks";
 import { isLiveTask } from "../model";
 import { timeOf } from "../time";
 import type { Prompt, Task } from "../protocol";
-import { connection, currentChatKey, prompts, tasks } from "../store/chat";
+import { connection, currentChatKey, promptChats, prompts, tasks } from "../store/chat";
 import { answerPrompt } from "../sync/cardActions";
 import { ConnectionContext } from "./ConnectionContext";
-import { chatsModule } from "./lazyChats";
+import { chatsModule, loadChats } from "./lazyChats";
 import { PromptCard } from "./PromptCard";
 import { Sheet } from "./Sheet";
 import { TaskCard } from "./TaskCard";
@@ -26,7 +25,8 @@ export const FINISHED_MS = 24 * 60 * 60 * 1000;
 export interface ActivitySheetProps {
   agentId: string;
   onClose: () => void;
-  onOpenTask: (t: Task) => void;
+  /** Opens a task's sheet: its id and chat key. */
+  onOpenTask: (id: string, chat: string) => void;
   /** Scrolls the chat to a prompt's card (and closes the sheet). */
   onJump: (promptId: string) => void;
 }
@@ -49,16 +49,21 @@ export function ActivitySheet({ agentId, onClose, onOpenTask, onJump }: Activity
     .filter((t) => !isLiveTask(t) && now - timeOf(t.endedAt ?? t.startedAt) < FINISHED_MS)
     .sort((a, b) => timeOf(b.endedAt ?? b.startedAt) - timeOf(a.endedAt ?? a.startedAt));
   const Chats = chatsModule.value;
-  const others = (Chats?.chatsShown(agentId) ?? [])
-    .filter((k) => k !== chat)
+  const others = promptChats()
+    .filter((k) => k !== chat && k.split("/")[0] === agentId)
     .map((k) => [k, tasks(k).value.filter(isLiveTask)] as const)
     .filter(([, list]) => list.length > 0);
+  // For the chats' titles.
+  const labels = others.length > 0;
+  useEffect(() => {
+    if (labels) void loadChats();
+  }, [labels]);
 
-  const taskList = (list: Task[]) => (
+  const taskList = (list: Task[], k = chat) => (
     <ul class="activity-items">
       {list.map((t) => (
         <li key={t.id}>
-          <TaskCard task={t} onOpen={() => onOpenTask(t)} />
+          <TaskCard task={t} onOpen={() => onOpenTask(t.id, k)} />
         </li>
       ))}
     </ul>
@@ -89,8 +94,8 @@ export function ActivitySheet({ agentId, onClose, onOpenTask, onJump }: Activity
           {running.length > 0 && taskList(running)}
           {others.map(([k, list]) => (
             <div key={k}>
-              <p class="activity-chat">{Chats!.chatTitle(k)}</p>
-              {taskList(list)}
+              <p class="activity-chat">{Chats ? Chats.chatTitle(k) : "…"}</p>
+              {taskList(list, k)}
             </div>
           ))}
         </section>

@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openDB as idbOpen } from "idb";
 import type { Event, Message, Prompt, Task, WireMessage } from "../protocol";
 import {
+  ackOutbox,
   applyEvents,
   applySnapshot,
+  failOutbox,
   getCursor,
   getMeta,
   getOutbox,
@@ -250,6 +252,21 @@ describe("db", () => {
     expect((await loadTasks(db, "default/s2")).map((x) => x.id)).toEqual(["t:s2"]);
     expect((await loadTasks(db, "default")).map((x) => x.id)).toEqual(["t:home"]);
   });
+
+  for (const [what, settle] of [
+    ["acked", (c: string) => ackOutbox(db, c, "m9")],
+    ["failed", (c: string) => failOutbox(db, c)],
+  ] as const) {
+    it(`a message of another chat ${what} with its cached copy gone stays in that chat`, async () => {
+      await putOutbox(db, sending({ ...msg("default", 9, { sessionId: "s2" }), id: "c9", clientId: "c9" }));
+      const tx = db.transaction("messages", "readwrite");
+      await tx.objectStore("messages").clear();
+      await tx.done;
+      expect((await settle("c9"))?.sessionId).toBe("s2");
+      expect((await loadRecent(db, "default/s2")).map((m) => m.text)).toEqual(["message 9"]);
+      expect(await loadRecent(db, "default")).toEqual([]);
+    });
+  }
 
   it("purge keeps per agent the Bot Chat and the 5 latest other chats, each trimmed", async () => {
     // The Bot Chat is older than every other chat, and still kept whole.

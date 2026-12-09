@@ -156,7 +156,8 @@ function memoryStore(shown: (chat: string, id: string) => Message | undefined): 
     getOutbox: async () => [...outbox.values()].sort((a, b) => a.n - b.n),
     putOutbox: async (m) => {
       const clientId = m.clientId!;
-      outbox.set(clientId, { ...m, clientId, n: ++n, msg: m });
+      const { agentId, sessionId, text, createdAt } = m;
+      outbox.set(clientId, { clientId, agentId, sessionId, text, createdAt, n: ++n, msg: m });
     },
     failOutbox: async (clientId) => {
       const item = take(clientId);

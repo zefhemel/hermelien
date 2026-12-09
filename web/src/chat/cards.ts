@@ -13,7 +13,7 @@ export { PromptCard } from "./PromptCard";
 export { TaskCard } from "./TaskCard";
 export { ReportCard } from "./ReportCard";
 export { NoticeRow } from "./NoticeRow";
-export { TaskSheet } from "./TaskSheet";
+export { OpenTask } from "./TaskSheet";
 export { ActivitySheet } from "./ActivitySheet";
 export { BotSheet } from "./BotSheet";
 export { UpNextTray } from "./UpNextTray";

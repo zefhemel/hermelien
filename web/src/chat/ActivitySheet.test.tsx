@@ -110,7 +110,7 @@ describe("ActivitySheet", () => {
     const onJump = vi.fn();
     show({ onOpenTask, onJump });
     act(() => host.querySelector<HTMLButtonElement>(".task-card")!.click());
-    expect(onOpenTask).toHaveBeenCalledWith(expect.objectContaining({ id: "t:sa1" }));
+    expect(onOpenTask).toHaveBeenCalledWith("t:sa1", "default");
     act(() => button("Jump to chat")!.click());
     expect(onJump).toHaveBeenCalledWith("p:1");
   });

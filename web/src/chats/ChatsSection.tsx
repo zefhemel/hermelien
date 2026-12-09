@@ -130,6 +130,8 @@ export function ChatsSection({ agentId, q, visible, onPick }: ChatsSectionProps)
   useEffect(() => {
     if (online) void load();
   }, [agentId, q, online]);
+  // Reloaded on chatClosed too, not only sessionsChanged: a closed chat's row
+  // loses its "open" mark (the server sends no sessionsChanged for that).
   useEffect(() => {
     if (frame && frame !== mountFrame.current && frame.agentId === agentId && online) void load();
   }, [frame]);

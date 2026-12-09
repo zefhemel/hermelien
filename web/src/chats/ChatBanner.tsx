@@ -12,7 +12,7 @@
 // Both read the chat shown from the store (currentAgent, visibleChat) and its
 // row from info.ts.
 
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { Composer, type ComposerProps } from "../chat/Composer";
 import { connection, currentAgent, menuOpen, visibleChat } from "../store/chat";
 import { archiveSession } from "./api";
@@ -35,6 +35,25 @@ export function chatLink(agentId: string, sessionId: string): string {
 export function ChatBanner() {
   const [agentId, sessionId] = useShown();
   const [more, setMore] = useState(false);
+  const banner = useRef<HTMLDivElement>(null);
+  // The ⋯ menu closes on Escape (back to ⋯) and on a tap outside the banner.
+  useEffect(() => {
+    if (!more) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setMore(false);
+      banner.current?.querySelector<HTMLElement>(".chat-banner-more")?.focus();
+    };
+    const tap = (e: Event) => {
+      if (!banner.current?.contains(e.target as Node)) setMore(false);
+    };
+    window.addEventListener("keydown", key);
+    document.addEventListener("pointerdown", tap);
+    return () => {
+      window.removeEventListener("keydown", key);
+      document.removeEventListener("pointerdown", tap);
+    };
+  }, [more]);
   if (!sessionId) return null;
   const info = infoOf(agentId, sessionId);
   const online = connection.value === "online";
@@ -59,7 +78,7 @@ export function ChatBanner() {
   };
 
   return (
-    <div class="chat-banner">
+    <div class="chat-banner" ref={banner}>
       <button type="button" class="chat-banner-home" onClick={() => switchChat(agentId, "")}>
         ‹ Bot Chat
       </button>

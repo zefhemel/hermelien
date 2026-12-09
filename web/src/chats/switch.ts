@@ -14,7 +14,7 @@
 
 import { effect } from "@preact/signals";
 import { drafts } from "../chat/drafts";
-import { agentOf, chatKey } from "../model";
+import { chatKey } from "../model";
 import type { ChatClosedReason } from "../protocol";
 import { chatsFrame, currentAgent, mergeMessages, visibleChat } from "../store/chat";
 import { cache } from "../store/db";
@@ -22,12 +22,6 @@ import { readMeta, writeMeta } from "./cache";
 import { loadChat } from "./load";
 import { toast } from "./toast";
 import { markViewed } from "./viewed";
-
-/** The chats shown this run, by key (Activity lists their running tasks). */
-const shown = new Set<string>();
-
-/** An agent's chats shown this run, by key. */
-export const chatsShown = (agentId: string) => [...shown].filter((k) => agentOf(k) === agentId);
 
 /** Shows the chat: sessionId "" is the agent's Bot Chat. */
 export function switchChat(agentId: string, sessionId: string): void {
@@ -58,7 +52,6 @@ function show(agentId: string, sessionId: string): void {
   markViewed(to);
   if (agentId !== was) writeMeta("lastAgent", agentId);
   if (from === to) return;
-  shown.add(from).add(to);
   // A keystroke in the new chat's composer cancels the old one's pending save.
   const d = drafts.get(from);
   if (d !== undefined) writeMeta(`draft:${from}`, d);

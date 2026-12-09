@@ -5,7 +5,7 @@
 import { useContext, useState } from "preact/hooks";
 import { isLiveTask } from "../model";
 import type { Task, TaskAction } from "../protocol";
-import { connection } from "../store/chat";
+import { connection, tasks } from "../store/chat";
 import { taskAction } from "../sync/cardActions";
 import { ConnectionContext } from "./ConnectionContext";
 import { Sheet } from "./Sheet";
@@ -19,6 +19,16 @@ export interface TaskSheetProps {
   online?: boolean;
   /** Sends a stop or steer; rejects with a SyncError (shown through errorCopy). Defaults to the connection's (sync/actions' taskAction). */
   onAction?: (t: Task, action: TaskAction, text?: string) => Promise<void>;
+}
+
+/**
+ * The sheet of the task ChatView has open, by chat key and id (Activity opens
+ * other chats' tasks too), so it follows the task's updates. Nothing while
+ * the task isn't in the store.
+ */
+export function OpenTask({ at: [chat, id], onClose }: { at: readonly [string, string]; onClose: () => void }) {
+  const task = tasks(chat).value.find((t) => t.id === id);
+  return task ? <TaskSheet task={task} onClose={onClose} /> : null;
 }
 
 const FALLBACK_ERROR = "Couldn't reach Hermes. Try again.";

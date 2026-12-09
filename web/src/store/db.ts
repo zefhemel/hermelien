@@ -349,6 +349,7 @@ export async function getOutbox(db: DB): Promise<OutboxItem[]> {
 const queuedCopy = (o: OutboxItem): Message => ({
   id: o.clientId,
   agentId: o.agentId,
+  sessionId: o.sessionId,
   clientId: o.clientId,
   role: "user",
   text: o.text,
