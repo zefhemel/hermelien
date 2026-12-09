@@ -1,4 +1,4 @@
-// One agent's chats in the menu (NavMenu.tsx), after its Bot Chat row: a page
+// One agent's chats in the menu (NavMenu.tsx), under its header (the Bot Chat): a page
 // of the sessions list, more on scrolling to the end, searched by title.
 // A row shows its title, a preview, where it started and when it was last
 // active, "● working" while a turn runs and a dot when unread. "⋯" offers

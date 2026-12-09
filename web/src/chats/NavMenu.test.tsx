@@ -186,7 +186,7 @@ describe("narrow screens", () => {
 });
 
 describe("the Chats section", () => {
-  it("has a group per served agent: the current one open, the others their face, name and Bot Chat", async () => {
+  it("has a group per served agent, headed by its Bot Chat: the current one open, the others their header only", async () => {
     const calls = stubApi(pages);
     showMenu();
     await flush();
@@ -196,30 +196,33 @@ describe("the Chats section", () => {
     expect(a.querySelector(".nav-agent .face")).not.toBeNull();
     expect(b.querySelector(".nav-agent-name")?.textContent).toBe("Ops");
     expect(b.querySelector(".nav-agent .face")).not.toBeNull();
-    // Bot Chat first, then the agent's chats (its home summary isn't listed twice).
-    expect(titles(a)).toEqual(["Bot Chat", "Trip planning", "Test conversation"]);
-    expect(titles(b)).toEqual(["Bot Chat"]);
+    // The header is the Bot Chat; under it the agent's other chats (its home summary isn't listed again).
+    expect(titles(a)).toEqual(["Trip planning", "Test conversation"]);
+    expect(titles(b)).toEqual([]);
     expect(calls.map((c) => c.path)).toEqual(["/api/agents/a/sessions"]);
 
     // Expanding a group fetches its chats.
-    act(() => b.querySelector<HTMLButtonElement>(".nav-agent")!.click());
+    act(() => b.querySelector<HTMLButtonElement>(".nav-toggle")!.click());
     await flush();
     expect(calls.map((c) => c.path)).toEqual(["/api/agents/a/sessions", "/api/agents/b/sessions"]);
-    expect(titles(b)).toEqual(["Bot Chat", "Deploy notes"]);
-    expect(b.querySelector(".nav-agent")?.getAttribute("aria-expanded")).toBe("true");
+    expect(titles(b)).toEqual(["Deploy notes"]);
+    expect(b.querySelector(".nav-toggle")?.getAttribute("aria-expanded")).toBe("true");
+    expect(b.querySelector(".nav-toggle")?.getAttribute("aria-label")).toBe("Hide Ops's chats");
+    // Expanding doesn't switch: the agent on screen stays.
+    expect(currentAgent.value).toBe("a");
   });
 
   it("switches agent and chat together when another agent's chat is tapped", async () => {
     stubApi(pages);
     showMenu();
-    act(() => groups()[1].querySelector<HTMLButtonElement>(".nav-agent")!.click());
+    act(() => groups()[1].querySelector<HTMLButtonElement>(".nav-toggle")!.click());
     await flush();
     act(() => button("Deploy notes")!.click());
     await flush();
     expect(currentAgent.value).toBe("b");
     expect(visibleChat.value.get("b")).toBe("s9");
-    // And to another agent's Bot Chat.
-    act(() => button("Bot Chat", groups()[0])!.click());
+    // And to another agent's Bot Chat: its header.
+    act(() => groups()[0].querySelector<HTMLButtonElement>(".nav-agent-pick")!.click());
     await flush();
     expect(currentAgent.value).toBe("a");
     expect(visibleChat.value.get("a")).toBeUndefined();
@@ -240,16 +243,20 @@ describe("the Chats section", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it("marks the visible chat's row \"✓ open\"", async () => {
+  it("marks the visible chat: its agent's header for the Bot Chat, else its row \"✓ open\"", async () => {
     stubApi(pages);
     showMenu();
     await flush();
-    const open = () => [...host.querySelectorAll(".nav-row")].filter((r) => r.querySelector(".nav-open")).map((r) => r.querySelector(".nav-title")?.textContent?.replace("★ ", ""));
-    expect(open()).toEqual(["Bot Chat"]);
-    expect(host.querySelector(".nav-open")?.textContent).toBe("✓ open");
+    const open = () => [...host.querySelectorAll(".nav-row")].filter((r) => r.querySelector(".nav-open")).map((r) => r.querySelector(".nav-title")?.textContent);
+    const header = () => groups()[0].querySelector(".nav-agent")!;
+    expect(open()).toEqual([]);
+    expect(header().classList.contains("is-open")).toBe(true);
+    expect(header().querySelector(".nav-agent-pick")?.getAttribute("aria-current")).toBe("true");
     act(() => switchChat("a", "s2"));
     await flush();
     expect(open()).toEqual(["Test conversation"]);
+    expect(host.querySelector(".nav-open")?.textContent).toBe("✓ open");
+    expect(header().classList.contains("is-open")).toBe(false);
   });
 
   it("keeps each agent's draft: typed for A stays A's, and B's composer starts from B's", async () => {

@@ -98,7 +98,7 @@ describe("ChatsSection search", () => {
     const calls = stubApi({ a: page(summary({ id: "s1" })), b: page(summary({ id: "s9" })) });
     replaceAgents([agent("a"), agent("b")]);
     act(() => render(<NavMenu />, host));
-    act(() => host.querySelectorAll<HTMLButtonElement>(".nav-agent")[1].click());
+    act(() => host.querySelectorAll<HTMLButtonElement>(".nav-toggle")[1].click());
     await act(() => tick(0));
     expect(calls.map((c) => c.params.get("q"))).toEqual([null, null]);
 

@@ -137,8 +137,17 @@
 .nav-agent {
   display: flex;
   align-items: center;
+  border-radius: 12px;
+}
+.nav-agent.is-open {
+  background: color-mix(in srgb, var(--tint, var(--ink)) 13%, transparent);
+}
+.nav-agent-pick {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
   gap: 10px;
-  width: 100%;
   min-height: 40px;
   padding: 4px 6px;
   border: 0;
@@ -150,6 +159,21 @@
   font-weight: 650;
   text-align: left;
   cursor: pointer;
+}
+.nav-toggle {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  cursor: pointer;
+}
+.nav-toggle .nav-chevron {
+  margin: 0;
 }
 .nav-agent .face {
   flex: none;
@@ -209,7 +233,8 @@
   text-align: left;
   cursor: pointer;
 }
-.nav-agent:hover,
+.nav-agent-pick:hover,
+.nav-toggle:hover,
 .nav-row:hover {
   background: color-mix(in srgb, var(--ink) 5%, transparent);
 }
