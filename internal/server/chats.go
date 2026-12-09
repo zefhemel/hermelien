@@ -312,14 +312,15 @@ func (s *Server) runOpen(a *agent, sid string, st *openChat, victim string, vict
 	st.opening, st.err = false, err
 	current := ac.open[sid] == st
 	var viewers []*session
-	closed := st.dropped // the close dropLocked decided, if any
+	// The close dropLocked decided, if any: a chat that left the set while
+	// it opened (not current) always has one, as only dropLocked removes
+	// an opening chat.
+	closed := st.dropped
 	switch {
 	case err != nil && current:
 		delete(ac.open, sid)
 		stopTimer(st)
 		viewers = c.viewersLocked(a.id, sid)
-		closed = c.closingLocked(a.id, sid)
-	case !current && closed == nil:
 		closed = c.closingLocked(a.id, sid)
 	case err == nil && current && !ac.viewed[sid]:
 		if st.leftAt.IsZero() {
