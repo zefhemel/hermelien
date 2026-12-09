@@ -102,6 +102,9 @@ const maxDetail = 120
 func (t *Translator) Apply(e hermes.Event) (events []protocol.Event, live []protocol.Live) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if tr, ok := t.turns.live(e.AdmissionID); ok {
+		tr.parked = false
+	}
 	switch b := e.Body.(type) {
 	case hermes.MessageStart:
 		adm := e.AdmissionID

@@ -25,6 +25,9 @@ type turn struct {
 	segUnits int // UTF-16 units of the current segment already applied
 	boundary bool
 	done     bool // the reply ended
+	// parked: journaled failed when its chat closed (CloseChat), until
+	// the turn's next event (a reopen's replay goes on with it).
+	parked bool
 }
 
 func (tr *turn) ended() bool { return tr.done }

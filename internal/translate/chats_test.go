@@ -106,3 +106,42 @@ func TestCloseChatExpiresPrompts(t *testing.T) {
 		t.Errorf("reopened prompts %+v", ps)
 	}
 }
+
+// Closing a chat mid-turn ends what it shows as running: the streaming reply
+// is journaled failed with its text so far (as a restart fails it) and the
+// turn's checklist task fails. The translator still follows the turn: a
+// reopen's replay completes the same reply and restarts the checklist.
+func TestCloseChatEndsStreamingRepliesAndTurnTasks(t *testing.T) {
+	tr := New("a", "s2")
+	tr.now = func() time.Time { return fixedNow }
+	tr.Apply(ev("message.start", "A", 1, `{}`))
+	tr.Apply(delta("A", "Hi", 0, 0))
+	tr.Apply(ev("todo.updated", "A", 1, `{"revision":1,"todos":[{"id":"1","content":"Read","status":"in_progress"}]}`))
+	tr.Apply(ev("subagent.start", "A", 1, `{"subagent_id":"sa-1","goal":"Look it up"}`))
+	evs := tr.CloseChat()
+	ms := messages(t, evs)
+	if len(ms) != 1 || ms[0].ID != MessageIDForAdmission("A") || ms[0].State != protocol.StateFailed || ms[0].Text != "Hi" || ms[0].SessionID != "s2" {
+		t.Fatalf("closing messages %+v", ms)
+	}
+	ts := tasks(t, evs)
+	if len(ts) != 1 || ts[0].ID != "t:turn:A" || ts[0].State != protocol.TaskFailed || ts[0].EndedAt == nil || ts[0].CanStop {
+		t.Fatalf("closing tasks %+v", ts)
+	}
+	if _, ok := tr.TaskTarget("t:sa-1"); !ok {
+		t.Error("the subagent task was dropped")
+	}
+	if again := tr.CloseChat(); len(again) != 0 {
+		t.Errorf("second close: %v", again)
+	}
+
+	// The reopen replays the rest of the turn.
+	evs, _ = tr.Apply(ev("todo.updated", "A", 1, `{"revision":2,"todos":[{"id":"1","content":"Read","status":"in_progress"}]}`))
+	if ts := tasks(t, evs); len(ts) != 1 || ts[0].ID != "t:turn:A" || ts[0].State != protocol.TaskRunning {
+		t.Fatalf("replayed checklist %+v", ts)
+	}
+	evs, _ = tr.Apply(ev("message.complete", "A", 1, `{"text":"Hi there","status":"complete"}`))
+	ms = messages(t, evs)
+	if len(ms) == 0 || ms[0].ID != MessageIDForAdmission("A") || ms[0].State != protocol.StateComplete || ms[0].Text != "Hi there" {
+		t.Fatalf("replayed reply %+v", ms)
+	}
+}
