@@ -31,7 +31,7 @@ export class ListModel {
   items: Item[] = NO_ITEMS;
   /** Range of the last render, to know when a re-render is needed. */
   rendered: Range = { start: 0, end: 0, padTop: 0, padBottom: 0 };
-  /** The last sync appended or replaced items at the end (not a first load or prepend). */
+  /** The last sync changed the last row: a new one, or a reply streaming in (not a first load, prepend or insert above it). */
   grewAtEnd = false;
   /** Content width of the list (px); estimates and the height cache depend on it. */
   width = 0;
@@ -78,9 +78,13 @@ export class ListModel {
       v.setItems(list.map(rowKey));
       if (sentNow && old.length > 0) v.pinToBottom();
     });
-    // Grew at the end unless this was a first load or older messages were
-    // prepended (the previous first row moved down).
-    this.grewAtEnd = old.length > 0 && !(list.length > old.length && v.indexOf(rowKey(old[0])) > 0);
+    // Grew at the end only if the last row changed: a new last row, or the
+    // last message changed (a reply streaming in; a message's row is one
+    // object per message object). Not a first load, older rows prepended,
+    // or rows coming in between (a history page merged at launch): easing
+    // to the bottom then reads as the list bouncing.
+    const was = old[old.length - 1];
+    this.grewAtEnd = !!was && was !== list[list.length - 1];
     // Restore the position saved before an update reload, once the cache is in.
     const a = this.#pendingAnchor;
     if (a && list.length > 0) {
