@@ -34,8 +34,8 @@ const (
 // for the id; "" when neither has it. A failed lookup answers what the
 // cache had, with the error.
 func (a *Agent) SessionTitle(ctx context.Context, id string) (string, error) {
-	title, err := a.titles.lookup(ctx, id, a.listTitles)
-	if title != "" || err != nil || id == "" {
+	title, found, err := a.titles.lookup(ctx, id, a.listTitles)
+	if found || err != nil || id == "" {
 		return title, err
 	}
 	return a.titles.find(ctx, id, a.findStoredTitle)
@@ -75,13 +75,10 @@ func (a *Agent) listTitles(ctx context.Context) (map[string]string, error) {
 }
 
 // titles maps each listed session's id, session_id and resolved_id to its
-// title (untitled sessions are left out).
+// title ("" for an untitled one: listed, so no stored lookup is needed).
 func (r sessionListResult) titles() map[string]string {
 	out := map[string]string{}
 	for _, s := range r.Sessions {
-		if s.Title == "" {
-			continue
-		}
 		for _, id := range []string{s.ID, s.SessionID, s.ResolvedID} {
 			if id != "" {
 				out[id] = s.Title
@@ -102,7 +99,8 @@ type titleCache struct {
 	tried  time.Time    // when the last list started
 	flight *titleFlight // the list running now, if any
 
-	found *boundedMap[string, foundTitle] // id → its stored lookup
+	found   *boundedMap[string, foundTitle] // id → its stored lookup
+	finding map[string]*titleFlight         // id → its stored lookup running now
 }
 
 // foundTitle is one stored lookup's answer ("" for none) and when it was
@@ -118,37 +116,67 @@ type titleFlight struct {
 }
 
 func newTitleCache() *titleCache {
-	return &titleCache{now: time.Now, found: newBoundedMap[string, foundTitle](titleFoundMax)}
+	return &titleCache{
+		now:     time.Now,
+		found:   newBoundedMap[string, foundTitle](titleFoundMax),
+		finding: map[string]*titleFlight{},
+	}
 }
 
 // find answers id's title from its last stored lookup while that is
 // fresh (titleTTL for a title, titleMissRefresh for none), else looks it up
-// again with find. A failed lookup answers what the last one had, with the
-// error.
+// again with find; one lookup per id runs at a time, and other callers wait
+// for it. A failed lookup answers what the last one had, with the error. A
+// waiting caller gives up with its ctx; the lookup runs on for the others,
+// bounded by find itself.
 func (c *titleCache) find(ctx context.Context, id string, find func(context.Context, string) (string, error)) (string, error) {
-	prev, ok := c.found.Get(id)
-	ttl := titleMissRefresh
-	if prev.title != "" {
-		ttl = titleTTL
+	c.mu.Lock()
+	f := c.finding[id]
+	if f == nil {
+		prev, ok := c.found.Get(id)
+		ttl := titleMissRefresh
+		if prev.title != "" {
+			ttl = titleTTL
+		}
+		if ok && c.now().Sub(prev.at) < ttl {
+			c.mu.Unlock()
+			return prev.title, nil
+		}
+		f = &titleFlight{done: make(chan struct{})}
+		c.finding[id] = f
+		go c.runFind(context.WithoutCancel(ctx), id, f, find)
 	}
-	if ok && c.now().Sub(prev.at) < ttl {
-		return prev.title, nil
+	c.mu.Unlock()
+
+	select {
+	case <-f.done:
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
-	title, err := find(ctx, id)
-	if err != nil {
-		return prev.title, err
-	}
-	c.found.Put(id, foundTitle{title: title, at: c.now()})
-	return title, nil
+	prev, _ := c.found.Get(id)
+	return prev.title, f.err
 }
 
-// lookup answers id's title from the cache, listing (with list) first when
-// the cache is older than titleTTL or lacks id, at most once per
+func (c *titleCache) runFind(ctx context.Context, id string, f *titleFlight, find func(context.Context, string) (string, error)) {
+	title, err := find(ctx, id)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err == nil {
+		c.found.Put(id, foundTitle{title: title, at: c.now()})
+	}
+	f.err = err
+	delete(c.finding, id)
+	close(f.done)
+}
+
+// lookup answers id's title from the cache, and whether the list has id
+// at all (an untitled session is found with ""), listing (with list) first
+// when the cache is older than titleTTL or lacks id, at most once per
 // titleMissRefresh. A waiting lookup gives up with its ctx; the list runs on
 // for the others, bounded by list itself.
-func (c *titleCache) lookup(ctx context.Context, id string, list func(context.Context) (map[string]string, error)) (string, error) {
+func (c *titleCache) lookup(ctx context.Context, id string, list func(context.Context) (map[string]string, error)) (title string, found bool, err error) {
 	if id == "" {
-		return "", nil
+		return "", false, nil
 	}
 	c.mu.Lock()
 	f := c.flight
@@ -159,7 +187,7 @@ func (c *titleCache) lookup(ctx context.Context, id string, list func(context.Co
 		due := c.tried.IsZero() || now.Sub(c.tried) >= titleMissRefresh
 		if (fresh && ok) || !due {
 			c.mu.Unlock()
-			return title, nil
+			return title, ok, nil
 		}
 		f = &titleFlight{done: make(chan struct{})}
 		c.flight, c.tried = f, now
@@ -170,11 +198,12 @@ func (c *titleCache) lookup(ctx context.Context, id string, list func(context.Co
 	select {
 	case <-f.done:
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return "", false, ctx.Err()
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.byID[id], f.err
+	title, found = c.byID[id]
+	return title, found, f.err
 }
 
 func (c *titleCache) run(ctx context.Context, f *titleFlight, list func(context.Context) (map[string]string, error)) {

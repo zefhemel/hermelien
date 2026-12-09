@@ -196,7 +196,7 @@ func TestSessionsReadOnly(t *testing.T) {
 	}
 	for src, want := range map[string]bool{
 		"desktop": true, "Desktop": true, "tui": true, "cli": true, "gui": true, "local": true,
-		"telegram": false, "discord": false, "slack": false,
+		"telegram": false, "discord": false, "slack": false, "": false, // unknown: fail closed
 	} {
 		if got := hermes.IsLocalSource(src); got != want {
 			t.Errorf("IsLocalSource(%q) = %v, want %v", src, got, want)
@@ -285,14 +285,17 @@ func TestArchiveRefusals(t *testing.T) {
 func TestSessionTitleFindsStored(t *testing.T) {
 	s, a := startCatalog(t,
 		"out", `{"jsonrpc":"2.0","id":4,"method":"session.list","params":{}}`,
-		"in", `{"jsonrpc":"2.0","id":4,"result":{"sessions":[{"id":"bc1","title":"Bot Chat"},{"id":"x1","title":"Trip planning"}]}}`,
+		"in", `{"jsonrpc":"2.0","id":4,"result":{"sessions":[{"id":"bc1","title":"Bot Chat"},{"id":"x1","title":"Trip planning"},{"id":"u1"}]}}`,
 	)
 	ctx := t.Context()
 	if got, err := a.SessionTitle(ctx, "x1"); got != "Trip planning" || err != nil {
 		t.Fatalf("SessionTitle(x1) = %q, %v", got, err)
 	}
+	if got, err := a.SessionTitle(ctx, "u1"); got != "" || err != nil {
+		t.Fatalf("SessionTitle(u1) = %q, %v; want the live session's empty title", got, err)
+	}
 	if n := len(listParams(t, s, "stored")); n != 0 {
-		t.Fatalf("a title the live list has looked in stored (%d lists)", n)
+		t.Fatalf("an id the live list has (titled or not) looked in stored (%d lists)", n)
 	}
 	for range 2 {
 		if got, err := a.SessionTitle(ctx, "zz9"); got != "Closed chat" || err != nil {

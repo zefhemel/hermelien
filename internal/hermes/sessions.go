@@ -67,10 +67,11 @@ type SessionPage struct {
 
 // IsLocalSource reports whether a session started in a local app
 // (Desktop, the terminal UI, the CLI, a GUI client), where Hermelien may
-// write. Messaging lanes (telegram, discord, …) are not.
+// write. Messaging lanes (telegram, discord, …) are not, and neither is an
+// unknown or missing source (fail closed).
 func IsLocalSource(source string) bool {
 	switch strings.ToLower(source) {
-	case "", "desktop", "local", "gui", "tui", "terminal", "cli":
+	case "desktop", "local", "gui", "tui", "terminal", "cli":
 		return true
 	}
 	return false
@@ -226,15 +227,20 @@ func (a *Agent) SessionTranscript(ctx context.Context, sid, before string, limit
 // revision_conflict is expected, and it is retried once with the revision
 // the conflict names. The Bot Chat is refused (ErrHomeChat).
 func (a *Agent) ArchiveSession(ctx context.Context, sid string, archived bool, requestID string) error {
-	if sid == "" || sid == a.BotChatID() {
+	if sid == "" {
+		return ErrHomeChat
+	}
+	c, home, err := a.link.conn(ctx, waitConn, nil)
+	if err != nil {
+		return fmt.Errorf("hermes archive: %w", err)
+	}
+	// Checked against the connection's Bot Chat: once connected its id is
+	// known, so the Bot Chat can't slip through as an id not yet learnt.
+	if sid == home {
 		return ErrHomeChat
 	}
 	if requestID == "" {
 		requestID = newRequestID()
-	}
-	c, _, err := a.link.conn(ctx, waitConn, nil)
-	if err != nil {
-		return fmt.Errorf("hermes archive: %w", err)
 	}
 	p := sessionMutateParams{
 		SessionID: sid, RequestID: requestID, ExpectedRevision: 0,
@@ -242,7 +248,8 @@ func (a *Agent) ArchiveSession(ctx context.Context, sid string, archived bool, r
 	}
 	err = c.Call(ctx, "session.mutate", p, nil)
 	if rev, ok := conflictRevision(err); ok {
-		// A new key: the first one is Hermes's record of the conflict.
+		// A new key: Hermes keys mutation receipts by request_id, so the
+		// first key would answer the recorded conflict again.
 		p.RequestID, p.ExpectedRevision = requestID+":retry", rev
 		err = c.Call(ctx, "session.mutate", p, nil)
 	}

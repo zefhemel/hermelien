@@ -40,7 +40,7 @@ func newTestTitles() (*titleCache, *time.Time) {
 
 func lookup(t *testing.T, c *titleCache, f *fakeLister, id string) string {
 	t.Helper()
-	got, _ := c.lookup(context.Background(), id, f.list)
+	got, _, _ := c.lookup(context.Background(), id, f.list)
 	return got
 }
 
@@ -85,12 +85,12 @@ func TestTitleCacheFailedListKeepsWhatItHad(t *testing.T) {
 	lookup(t, c, f, "x1")
 	*now = now.Add(titleTTL + time.Second)
 	f.err = errors.New("not connected")
-	got, err := c.lookup(context.Background(), "x1", f.list)
+	got, _, err := c.lookup(context.Background(), "x1", f.list)
 	if got != "Trip planning" || err == nil {
 		t.Fatalf("stale list, failed refresh: %q, %v; want the stale title and the error", got, err)
 	}
 	// A failure is not retried on every lookup either.
-	if got, err := c.lookup(context.Background(), "x1", f.list); got != "Trip planning" || err != nil || f.calls.Load() != 2 {
+	if got, _, err := c.lookup(context.Background(), "x1", f.list); got != "Trip planning" || err != nil || f.calls.Load() != 2 {
 		t.Fatalf("right after the failure: %q, %v after %d lists", got, err, f.calls.Load())
 	}
 }
@@ -104,7 +104,7 @@ func TestTitleCacheListsOnceForConcurrentLookups(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			got[i], _ = c.lookup(context.Background(), "x1", f.list)
+			got[i], _, _ = c.lookup(context.Background(), "x1", f.list)
 		}()
 	}
 	for f.calls.Load() == 0 {
@@ -133,7 +133,7 @@ func TestTitleCacheWaiterGivesUpWithItsContext(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := c.lookup(ctx, "x1", f.list); !errors.Is(err, context.DeadlineExceeded) {
+	if _, _, err := c.lookup(ctx, "x1", f.list); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want the waiter's deadline", err)
 	}
 }
@@ -145,8 +145,53 @@ func TestTitlesByEveryID(t *testing.T) {
 		listedSession{ID: "x4"},
 	)
 	got := res.titles()
-	if len(got) != 3 || got["x2"] != "Taxes" || got["s2"] != "Taxes" || got["x3"] != "Taxes" {
-		t.Fatalf("titles = %v", got)
+	if title, listed := got["x4"]; len(got) != 4 || got["x2"] != "Taxes" || got["s2"] != "Taxes" || got["x3"] != "Taxes" || title != "" || !listed {
+		t.Fatalf("titles = %v; want untitled x4 listed with \"\"", got)
+	}
+}
+
+// An id the live list has, titled or not, is found: no stored lookup.
+func TestTitleCacheLookupReportsFound(t *testing.T) {
+	c, _ := newTestTitles()
+	f := &fakeLister{titles: map[string]string{"x1": "Trip planning", "x4": ""}}
+	for id, want := range map[string]bool{"x1": true, "x4": true, "nope": false} {
+		if _, found, err := c.lookup(context.Background(), id, f.list); found != want || err != nil {
+			t.Errorf("lookup(%q) found = %v, %v; want %v", id, found, err, want)
+		}
+	}
+}
+
+func TestTitleCacheFindsOnceForConcurrentCallers(t *testing.T) {
+	c, _ := newTestTitles()
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	find := func(ctx context.Context, id string) (string, error) {
+		calls.Add(1)
+		<-gate
+		return "Closed chat", nil
+	}
+	var wg sync.WaitGroup
+	got := make([]string, 8)
+	for i := range got {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got[i], _ = c.find(context.Background(), "zz9", find)
+		}()
+	}
+	for calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond) // the others are waiting on the flight
+	close(gate)
+	wg.Wait()
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("%d stored lookups for concurrent callers, want 1", n)
+	}
+	for i, g := range got {
+		if g != "Closed chat" {
+			t.Errorf("caller %d = %q", i, g)
+		}
 	}
 }
 
